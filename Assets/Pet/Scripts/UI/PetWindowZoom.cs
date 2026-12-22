@@ -21,6 +21,9 @@ public class PetWindowZoom : MonoBehaviour
     private float scale = 1f;
     private bool dirty;
     private float dirtyAt;
+    // FindObjectOfType every frame was the only scene-wide search in the zoom path; cache the
+    // controller (re-looked up only if it is destroyed / not yet created).
+    private AvatarAnimatorController avatarAnimator;
 
     public float Scale { get { return scale; } }
 
@@ -39,8 +42,8 @@ public class PetWindowZoom : MonoBehaviour
             return;
         }
 
-        var anim = FindObjectOfType<AvatarAnimatorController>();
-        if (anim != null && anim.isDragging) { FlushSave(); return; }
+        if (avatarAnimator == null) avatarAnimator = FindObjectOfType<AvatarAnimatorController>();
+        if (avatarAnimator != null && avatarAnimator.isDragging) { FlushSave(); return; }
 
         float scroll = Input.mouseScrollDelta.y;
         if (Mathf.Abs(scroll) > 0.01f) ZoomBy(scroll);

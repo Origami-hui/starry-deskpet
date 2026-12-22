@@ -855,6 +855,24 @@ public static class PetUIFactory
     }
 
     /// <summary>
+    /// Label + single-line input row for the form-like config popups. The row is anchored at
+    /// <paramref name="top"/> inside a parent that lays children out manually (the editor
+    /// popups). Previously both API and DSH popups carried their own identical copy.
+    /// </summary>
+    public static InputField FormInputRow(Transform parent, string label, string placeholder,
+                                          float top, float labelWidth, bool password = false,
+                                          float rowHeight = RowH, int fontSize = 12)
+    {
+        var row = Row(parent, rowHeight, 2f, false);
+        AnchorTop(row, top, rowHeight);
+        var lab = Label(row, label, fontSize, TextMain, TextAnchor.MiddleLeft, false);
+        FixedWidth(lab.gameObject, labelWidth);
+        var input = Input(row, placeholder, password);
+        FlexibleWidth(input.gameObject);
+        return input;
+    }
+
+    /// <summary>
     /// Multi-line text box for prose (the personality prompt). Same skin as <see cref="Input"/>
     /// but wraps, top-aligns and scrolls vertically instead of being a single clipped line.
     /// </summary>

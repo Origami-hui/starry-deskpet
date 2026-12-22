@@ -59,7 +59,7 @@ public class SaveLoadHandler : MonoBehaviour
                 Directory.CreateDirectory(dir);
 
             string json = JsonConvert.SerializeObject(data, Formatting.Indented);
-            File.WriteAllText(FilePath, json);
+            PetFileUtil.WriteAllTextAtomic(FilePath, json, "SaveLoadHandler");
             Debug.Log("[SaveLoadHandler] Saved settings to: " + FilePath);
         }
         catch (Exception e)

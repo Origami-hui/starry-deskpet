@@ -43,40 +43,15 @@ public class PetDshConfigEditor : MonoBehaviour
 
     public void Build(RectTransform parent)
     {
-        scrim = PetUIFactory.Inset(parent, "DshConfigScrim", 0f, 0f, 0f, 0f);
-        PetUIFactory.MakeRaycastable(scrim.gameObject);
-        var scrimBtn = scrim.gameObject.AddComponent<Button>();
-        scrimBtn.transition = Selectable.Transition.None;
-        scrimBtn.onClick.AddListener(CommitAndClose);
-
-        root = PetUIFactory.Panel(parent, "DshConfigEditor", PetUIFactory.CardBg, 14, PetUIFactory.BorderColor);
-        root.anchorMin = new Vector2(0.5f, 0.5f);
-        root.anchorMax = new Vector2(0.5f, 0.5f);
-        root.pivot = new Vector2(0.5f, 0.5f);
-        root.sizeDelta = new Vector2(EditorW, EditorH);
-        root.anchoredPosition = Vector2.zero;
-
-        transition = root.gameObject.AddComponent<PetPanelTransition>();
-        transition.openFrom = 0.9f;
-        transition.openDuration = 0.13f;
-        transition.closeDuration = 0.1f;
-        transition.closeTo = 0.9f;
-
+        scrim = PetPopupChrome.CreateScrim(parent, "DshConfigScrim", CommitAndClose);
+        root = PetPopupChrome.CreateDialog(parent, "DshConfigEditor", EditorW, EditorH, out transition);
         var content = PetUIFactory.Inset(root, "Content", Inset, 0f, Inset, Inset);
-
-        var titleRow = PetUIFactory.Row(content, TitleH, 8f, false, false);
-        PetUIFactory.AnchorTop(titleRow, 0f, TitleH);
-        PetUIFactory.MakeRaycastable(titleRow.gameObject);
-        var title = PetUIFactory.Label(titleRow, "DSH 大脑配置（DeepSeek）", 14, PetUIFactory.TextMain,
-            TextAnchor.MiddleLeft, false, true);
-        PetUIFactory.FlexibleWidth(title.gameObject);
-        PetUIFactory.Height(title.gameObject, TitleH);
-        PetUIFactory.CloseBtn(titleRow, CommitAndClose, 26f);
+        PetPopupChrome.CreateTitle(content, TitleH, "DSH 大脑配置（DeepSeek）", 14, CommitAndClose);
 
         var body = PetUIFactory.Inset(content, "Body", 0f, TitleH + 8f, 0f, FooterH + 6f);
-        keyField = InputRow(body, "DSH API Key", "sk-...（DeepSeek 专用，独立保存）", 2f, true);
+        keyField = PetUIFactory.FormInputRow(body, "DSH API Key", "sk-...（DeepSeek 专用，独立保存）", 2f, 92f, true);
         PetSecretInput.Attach(keyField);
-        modelField = InputRow(body, "DSH 模型", "deepseek-flash（支持看图）", RowH + 8f, false);
+        modelField = PetUIFactory.FormInputRow(body, "DSH 模型", "deepseek-flash（支持看图）", RowH + 8f, 92f);
 
         // ---- runtime on-demand install row ------------------------------------------------
         // The 149 MB runtime is not shipped any more: first time DSH is enabled it is downloaded
@@ -106,7 +81,7 @@ public class PetDshConfigEditor : MonoBehaviour
         PetUIFactory.FixedWidth(toolsToggleBtn.gameObject, 70f);
 
         y += RowH + 4f;
-        pythonField = InputRow(body, "Python 路径", "留空自动检测（运行工具桥接）", y, false);
+        pythonField = PetUIFactory.FormInputRow(body, "Python 路径", "留空自动检测（运行工具桥接）", y, 92f);
 
         y += RowH + 12f;
         var listLabel = PetUIFactory.Label(body, "已安装工具（点击切换启用）：", 10,
@@ -122,27 +97,10 @@ public class PetDshConfigEditor : MonoBehaviour
         y += 18f;
         toolsList = PetUIFactory.Inset(body, "ToolsList", 0f, y, 0f, 0f);
 
-        var footer = PetUIFactory.Row(content, FooterH, 8f, false);
-        PetUIFactory.AnchorBottom(footer, 0f, FooterH);
-        var spacer = new GameObject("Spacer", typeof(RectTransform));
-        spacer.transform.SetParent(footer, false);
-        PetUIFactory.FlexibleWidth(spacer, 1f);
-        var keep = PetUIFactory.PrimaryBtn(footer, "保持并关闭", CommitAndClose, 12);
-        PetUIFactory.FixedWidth(keep.gameObject, 100f);
+        PetPopupChrome.CreateFooter(content, FooterH, CommitAndClose);
 
         scrim.gameObject.SetActive(false);
         root.gameObject.SetActive(false);
-    }
-
-    private InputField InputRow(Transform parent, string label, string placeholder, float top, bool password)
-    {
-        var row = PetUIFactory.Row(parent, RowH, 2f, false);
-        PetUIFactory.AnchorTop(row, top, RowH);
-        var lab = PetUIFactory.Label(row, label, 12, PetUIFactory.TextMain, TextAnchor.MiddleLeft, false);
-        PetUIFactory.FixedWidth(lab.gameObject, 92f);
-        var input = PetUIFactory.Input(row, placeholder, password);
-        PetUIFactory.FlexibleWidth(input.gameObject);
-        return input;
     }
 
     /// <summary>Open the editor. Tool state comes from config; ToolRegistry must be configured first.</summary>
@@ -198,34 +156,8 @@ public class PetDshConfigEditor : MonoBehaviour
 
     private void RefreshRuntimeRow()
     {
-        if (runtimeLabel == null) return;
-        var installer = PetDshRuntimeInstaller.Instance;
-        string text = installer.StatusText();
-        bool ready = installer.IsInstalled;
-        bool busy = installer.IsBusy;
-        bool failed = installer.Phase == DshRuntimeInstallPhase.Failed;
-        string key = text + "|" + busy + "|" + ready + "|" + failed;
-        if (key == lastRuntimeText) return;
-        lastRuntimeText = key;
-
-        runtimeLabel.text = text;
-        runtimeLabel.color = ready ? PetUIFactory.Ok
-            : (failed ? PetUIFactory.Danger : (busy ? PetUIFactory.Accent : PetUIFactory.TextFaint));
-        if (runtimeBtnLabel != null)
-            runtimeBtnLabel.text = ready ? "已安装" : (busy ? "…" : (failed ? "重试" : "下载并初始化"));
-        if (runtimeBtn != null)
-        {
-            runtimeBtn.interactable = !busy && !ready;
-            var cg = runtimeBtn.GetComponent<CanvasGroup>();
-            if (cg == null) cg = runtimeBtn.gameObject.AddComponent<CanvasGroup>();
-            cg.alpha = (!busy && !ready) ? 1f : 0.45f;
-            if (failed && !string.IsNullOrEmpty(installer.Error))
-            {
-                var hint = runtimeBtn.GetComponent<PetHintHover>();
-                if (hint == null) hint = runtimeBtn.gameObject.AddComponent<PetHintHover>();
-                hint.Bind(installer.Error);
-            }
-        }
+        lastRuntimeText = PetDshRuntimeRowUi.Refresh(runtimeLabel, runtimeBtn, runtimeBtnLabel,
+            true, "", "", "下载并初始化", true, lastRuntimeText);
     }
 
     private void RefreshToolsToggle()
@@ -294,14 +226,7 @@ public class PetDshConfigEditor : MonoBehaviour
 
     private void FitToParent()
     {
-        var parent = root.parent as RectTransform;
-        float w = EditorW, h = EditorH;
-        if (parent != null && parent.rect.width > 1f && parent.rect.height > 1f)
-        {
-            w = Mathf.Min(EditorW, parent.rect.width - Inset * 2f);
-            h = Mathf.Min(EditorH, parent.rect.height - Inset * 2f);
-        }
-        root.sizeDelta = new Vector2(Mathf.Max(230f, w), Mathf.Max(200f, h));
+        PetPopupChrome.FitToParent(root, EditorW, EditorH, Inset, 230f, 200f);
     }
 
     private void CommitAndClose()

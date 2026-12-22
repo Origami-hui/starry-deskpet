@@ -84,36 +84,12 @@ public class PetMotionLibraryEditor : MonoBehaviour
 
     public void Build(RectTransform parent)
     {
-        scrim = PetUIFactory.Inset(parent, "MotionLibraryScrim", 0f, 0f, 0f, 0f);
-        PetUIFactory.MakeRaycastable(scrim.gameObject);
-        var scrimBtn = scrim.gameObject.AddComponent<Button>();
-        scrimBtn.transition = Selectable.Transition.None;
-        scrimBtn.onClick.AddListener(Close);
-
-        root = PetUIFactory.Panel(parent, "MotionLibraryEditor", PetUIFactory.CardBg, 14, PetUIFactory.BorderColor);
-        root.anchorMin = new Vector2(0.5f, 0.5f);
-        root.anchorMax = new Vector2(0.5f, 0.5f);
-        root.pivot = new Vector2(0.5f, 0.5f);
-        root.sizeDelta = new Vector2(EditorW, 360f);
-        root.anchoredPosition = Vector2.zero;
-
-        transition = root.gameObject.AddComponent<PetPanelTransition>();
-        transition.openFrom = 0.9f;
-        transition.openDuration = 0.13f;
-        transition.closeDuration = 0.1f;
-        transition.closeTo = 0.9f;
-
+        scrim = PetPopupChrome.CreateScrim(parent, "MotionLibraryScrim", Close);
+        root = PetPopupChrome.CreateDialog(parent, "MotionLibraryEditor", EditorW, 360f, out transition);
         var content = PetUIFactory.Inset(root, "Content", Inset, 0f, Inset, Inset);
 
         // ---- title ---------------------------------------------------------
-        var titleRow = PetUIFactory.Row(content, TitleH, 8f, false, false);
-        PetUIFactory.AnchorTop(titleRow, 0f, TitleH);
-        PetUIFactory.MakeRaycastable(titleRow.gameObject);
-        var title = PetUIFactory.Label(titleRow, "动作库", 14, PetUIFactory.TextMain,
-            TextAnchor.MiddleLeft, false, true);
-        PetUIFactory.FlexibleWidth(title.gameObject);
-        PetUIFactory.Height(title.gameObject, TitleH);
-        PetUIFactory.CloseBtn(titleRow, Close, 26f);
+        PetPopupChrome.CreateTitle(content, TitleH, "动作库", 14, Close);
 
         var body = PetUIFactory.Inset(content, "Body", 0f, TitleH + 8f, 0f, FooterH + 6f);
 
@@ -843,14 +819,7 @@ public class PetMotionLibraryEditor : MonoBehaviour
 
     private void FitToParent()
     {
-        var parent = root.parent as RectTransform;
-        float w = root.sizeDelta.x, h = root.sizeDelta.y;
-        if (parent != null && parent.rect.width > 1f && parent.rect.height > 1f)
-        {
-            w = Mathf.Min(w, parent.rect.width - Inset * 2f);
-            h = Mathf.Min(h, parent.rect.height - Inset * 2f);
-        }
-        root.sizeDelta = new Vector2(Mathf.Max(250f, w), Mathf.Max(260f, h));
+        PetPopupChrome.FitToParent(root, EditorW, 360f, Inset, 250f, 260f);
     }
 
     public void Close()

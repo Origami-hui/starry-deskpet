@@ -11,8 +11,9 @@ import ctypes, json, os, subprocess, sys, time
 ctypes.windll.shcore.SetProcessDpiAwareness(2)
 u = ctypes.windll.user32
 
-BASE = r"E:/projects/Starry Desk Pet/Build"
-CFG = r"C:/Users/17005/AppData/LocalLow/DefaultCompany/Starry Desk Pet/pet-config.json"
+BASE = os.path.dirname(os.path.abspath(__file__))
+CFG = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Low", "DefaultCompany",
+                   "Starry Desk Pet", "pet-config.json")
 LOG = os.path.join(BASE, "drag_axis.log")
 KEYS = ("windowWidth", "windowHeight", "windowX", "windowY")
 

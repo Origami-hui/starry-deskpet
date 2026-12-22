@@ -23,7 +23,7 @@ import sys
 import time
 import zipfile
 
-ROOT = r"E:/projects/Starry Desk Pet"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _find_runtime_exe():
@@ -47,8 +47,9 @@ STAGING = os.path.join(ROOT, "Build", "wechat_profile_build")
 PLUGIN = "@xmanrui/dsh-im@5.14.1"
 REGISTRY = "https://registry.npmjs.org/"
 
-DESKTOP_DEPS = (r"C:\Users\17005\AppData\Local\Programs\DeepSeek Harness\resources\runtime"
-                r"\primary-runtime\dependencies")
+DESKTOP_DEPS = os.path.join(
+    os.environ.get("LOCALAPPDATA", ""), "Programs", "DeepSeek Harness", "resources",
+    "runtime", "primary-runtime", "dependencies")
 
 
 def ensure_pnpm_shim():

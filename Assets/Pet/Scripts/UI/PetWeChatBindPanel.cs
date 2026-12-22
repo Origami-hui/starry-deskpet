@@ -39,36 +39,12 @@ public class PetWeChatBindPanel : MonoBehaviour
 
     public void Build(RectTransform parent)
     {
-        scrim = PetUIFactory.Inset(parent, "WeChatBindScrim", 0f, 0f, 0f, 0f);
-        PetUIFactory.MakeRaycastable(scrim.gameObject);
-        var scrimBtn = scrim.gameObject.AddComponent<Button>();
-        scrimBtn.transition = Selectable.Transition.None;
-        scrimBtn.onClick.AddListener(Close);
-
-        root = PetUIFactory.Panel(parent, "WeChatBindPanel", PetUIFactory.CardBg, 14, PetUIFactory.BorderColor);
-        root.anchorMin = new Vector2(0.5f, 0.5f);
-        root.anchorMax = new Vector2(0.5f, 0.5f);
-        root.pivot = new Vector2(0.5f, 0.5f);
-        root.sizeDelta = new Vector2(PanelW, PanelH);
-        root.anchoredPosition = Vector2.zero;
-
-        transition = root.gameObject.AddComponent<PetPanelTransition>();
-        transition.openFrom = 0.92f;
-        transition.openDuration = 0.13f;
-        transition.closeDuration = 0.1f;
-        transition.closeTo = 0.92f;
-
+        scrim = PetPopupChrome.CreateScrim(parent, "WeChatBindScrim", Close);
+        root = PetPopupChrome.CreateDialog(parent, "WeChatBindPanel", PanelW, PanelH, out transition, 0.92f);
         var content = PetUIFactory.Inset(root, "Content", Inset, 0f, Inset, Inset);
 
         // ---- title row ----
-        var titleRow = PetUIFactory.Row(content, TitleH, 8f, false);
-        PetUIFactory.AnchorTop(titleRow, 0f, TitleH);
-        PetUIFactory.MakeRaycastable(titleRow.gameObject);
-        var title = PetUIFactory.Label(titleRow, "微信远程聊天", 14, PetUIFactory.TextMain,
-            TextAnchor.MiddleLeft, false, true);
-        PetUIFactory.FlexibleWidth(title.gameObject);
-        PetUIFactory.Height(title.gameObject, TitleH);
-        PetUIFactory.CloseBtn(titleRow, Close, 26f);
+        PetPopupChrome.CreateTitle(content, TitleH, "微信远程聊天", 14, Close);
 
         // ---- body (between title and footer) ----
         var body = PetUIFactory.Inset(content, "Body", 0f, TitleH + 6f, 0f, FooterH + 8f);
@@ -234,14 +210,7 @@ public class PetWeChatBindPanel : MonoBehaviour
 
     private void FitToParent()
     {
-        var parent = root.parent as RectTransform;
-        float w = PanelW, h = PanelH;
-        if (parent != null && parent.rect.width > 1f && parent.rect.height > 1f)
-        {
-            w = Mathf.Min(PanelW, parent.rect.width - Inset * 2f);
-            h = Mathf.Min(PanelH, parent.rect.height - Inset * 2f);
-        }
-        root.sizeDelta = new Vector2(Mathf.Max(240f, w), Mathf.Max(360f, h));
+        PetPopupChrome.FitToParent(root, PanelW, PanelH, Inset, 240f, 360f);
     }
 
     private void Refresh()

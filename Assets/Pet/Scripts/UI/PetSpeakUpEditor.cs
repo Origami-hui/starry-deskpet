@@ -71,35 +71,10 @@ public class PetSpeakUpEditor : MonoBehaviour
 
     public void Build(RectTransform parent)
     {
-        scrim = PetUIFactory.Inset(parent, "SpeakUpScrim", 0f, 0f, 0f, 0f);
-        PetUIFactory.MakeRaycastable(scrim.gameObject);
-        var scrimBtn = scrim.gameObject.AddComponent<Button>();
-        scrimBtn.transition = Selectable.Transition.None;
-        scrimBtn.onClick.AddListener(CommitAndClose);
-
-        root = PetUIFactory.Panel(parent, "SpeakUpEditor", PetUIFactory.CardBg, 14, PetUIFactory.BorderColor);
-        root.anchorMin = new Vector2(0.5f, 0.5f);
-        root.anchorMax = new Vector2(0.5f, 0.5f);
-        root.pivot = new Vector2(0.5f, 0.5f);
-        root.sizeDelta = new Vector2(EditorW, EditorH);
-        root.anchoredPosition = Vector2.zero;
-
-        transition = root.gameObject.AddComponent<PetPanelTransition>();
-        transition.openFrom = 0.9f;
-        transition.openDuration = 0.13f;
-        transition.closeDuration = 0.1f;
-        transition.closeTo = 0.9f;
-
+        scrim = PetPopupChrome.CreateScrim(parent, "SpeakUpScrim", CommitAndClose);
+        root = PetPopupChrome.CreateDialog(parent, "SpeakUpEditor", EditorW, EditorH, out transition);
         var content = PetUIFactory.Inset(root, "Content", Inset, 0f, Inset, Inset);
-
-        var titleRow = PetUIFactory.Row(content, TitleH, 8f, false, false);
-        PetUIFactory.AnchorTop(titleRow, 0f, TitleH);
-        PetUIFactory.MakeRaycastable(titleRow.gameObject);
-        var title = PetUIFactory.Label(titleRow, "主动搭话", 14, PetUIFactory.TextMain,
-            TextAnchor.MiddleLeft, false, true);
-        PetUIFactory.FlexibleWidth(title.gameObject);
-        PetUIFactory.Height(title.gameObject, TitleH);
-        PetUIFactory.CloseBtn(titleRow, CommitAndClose, 26f);
+        PetPopupChrome.CreateTitle(content, TitleH, "主动搭话", 14, CommitAndClose);
 
         var body = PetUIFactory.Inset(content, "Body", 0f, TitleH + 6f, 0f, FooterH + 6f);
 
@@ -167,13 +142,7 @@ public class PetSpeakUpEditor : MonoBehaviour
         var forceBtn = PetUIFactory.GhostBtn(actionRow, "真发一次", ForceSpeak, 12);
         PetUIFactory.FlexibleWidth(forceBtn.gameObject);
 
-        var footer = PetUIFactory.Row(content, FooterH, 8f, false);
-        PetUIFactory.AnchorBottom(footer, 0f, FooterH);
-        var spacer = new GameObject("Spacer", typeof(RectTransform));
-        spacer.transform.SetParent(footer, false);
-        PetUIFactory.FlexibleWidth(spacer, 1f);
-        var keep = PetUIFactory.PrimaryBtn(footer, "保持并关闭", CommitAndClose, 12);
-        PetUIFactory.FixedWidth(keep.gameObject, 100f);
+        PetPopupChrome.CreateFooter(content, FooterH, CommitAndClose);
 
         root.gameObject.SetActive(false);
     }
@@ -337,14 +306,7 @@ public class PetSpeakUpEditor : MonoBehaviour
 
     private void FitToParent()
     {
-        var parent = root.parent as RectTransform;
-        float w = EditorW, h = EditorH;
-        if (parent != null && parent.rect.width > 1f && parent.rect.height > 1f)
-        {
-            w = Mathf.Min(EditorW, parent.rect.width - Inset * 2f);
-            h = Mathf.Min(EditorH, parent.rect.height - Inset * 2f);
-        }
-        root.sizeDelta = new Vector2(Mathf.Max(250f, w), Mathf.Max(220f, h));
+        PetPopupChrome.FitToParent(root, EditorW, EditorH, Inset, 250f, 220f);
     }
 
     // ---- state <-> config -------------------------------------------------

@@ -132,7 +132,7 @@ public class PetDshSessionBridge
             if (error != null)
             {
                 turnActive = false;
-                string why = "prompt failed: " + (Str(error["message"]) ?? "unknown");
+                string why = "prompt failed: " + (PetJson.StrOrNull(error["message"]) ?? "unknown");
                 emit?.Invoke(new StatusChangedEvent(HarnessStatus.Error));
                 // Surface the real failure to the panel instead of only degrading silently.
                 emit?.Invoke(new HarnessTraceEvent(HarnessTraceKind.Error, "发送请求失败", why));
@@ -140,7 +140,7 @@ public class PetDshSessionBridge
                 emit?.Invoke(new BackendUnavailableEvent("prompt_failed"));
                 return;
             }
-            pendingMessageId = Str(result?["messageId"]);
+            pendingMessageId = PetJson.StrOrNull(result?["messageId"]);
             // Note: receipt is a queue ack, not a model result. Activity completes on status idle.
         });
     }
@@ -155,14 +155,14 @@ public class PetDshSessionBridge
 
     private void HandleNotificationInner(JObject note)
     {
-        string method = Str(note["method"]);
+        string method = PetJson.StrOrNull(note["method"]);
         var ps = note["params"] as JObject;
         if (ps == null) return;
 
         if (method == "session.status")
         {
-            if (Str(ps["sessionId"]) != sessionId) return;
-            string status = Str(ps["status"]);
+            if (PetJson.StrOrNull(ps["sessionId"]) != sessionId) return;
+            string status = PetJson.StrOrNull(ps["status"]);
             // Receipt is only a queue ack; the turn is over when the session goes idle. Requiring
             // the receipt here meant a missing/late agent-inbox frame hung the bubble forever.
             if (status == "idle" && turnActive)
@@ -171,10 +171,10 @@ public class PetDshSessionBridge
         }
 
         if (method != "session.event") return;
-        if (Str(ps["sessionId"]) != sessionId) return;
+        if (PetJson.StrOrNull(ps["sessionId"]) != sessionId) return;
         var ev = ps["event"] as JObject;
         if (ev == null) return;
-        string type = Str(ev["type"]);
+        string type = PetJson.StrOrNull(ev["type"]);
 
         // Receipt detection: the first event of this turn is agent/inbox/spliced containing our messageId.
         if (!receiptSeen && type == "agent/inbox/spliced" && !string.IsNullOrEmpty(pendingMessageId))
@@ -183,7 +183,7 @@ public class PetDshSessionBridge
             if (inserted != null)
             {
                 foreach (var m in inserted)
-                    if (Str(m?["id"]) == pendingMessageId) { receiptSeen = true; break; }
+                    if (PetJson.StrOrNull(m?["id"]) == pendingMessageId) { receiptSeen = true; break; }
             }
         }
 
@@ -198,24 +198,24 @@ public class PetDshSessionBridge
             if (content == null) return;
             foreach (var block in content)
             {
-                string bt = Str(block?["type"]);
+                string bt = PetJson.StrOrNull(block?["type"]);
                 if (bt == "text")
                 {
-                    string txt = Str(block["text"]);
+                    string txt = PetJson.StrOrNull(block["text"]);
                     if (!string.IsNullOrEmpty(txt)) assistantTexts.Add(txt);
                 }
                 else if (bt == "reasoning")
                 {
                     // dsh-llm ReasoningBlock: { type:"reasoning", text }. Deep thinking is
                     // never shown in the answer bubble, only in the process card.
-                    string txt = Str(block["text"]);
+                    string txt = PetJson.StrOrNull(block["text"]);
                     if (!string.IsNullOrEmpty(txt))
                         EmitTrace(HarnessTraceKind.Reasoning, "深度思考", Compact(txt, 2000));
                 }
                 else if (bt == "tool-call")
                 {
-                    string name = Str(block["name"]);
-                    string args = Str(block["arguments"]);
+                    string name = PetJson.StrOrNull(block["name"]);
+                    string args = PetJson.StrOrNull(block["arguments"]);
                     ParseToolCall(name, args);
                     EmitToolCall(name, args);
                 }
@@ -232,23 +232,6 @@ public class PetDshSessionBridge
     /// ("Can not convert Object to String"), which is exactly what killed the turn handler:
     /// turn/end carries data.reason as {kind:"completed"} / {kind:"error",error:{...}}.
     /// </summary>
-    private static string Str(JToken t)
-    {
-        if (t == null) return null;
-        switch (t.Type)
-        {
-            case JTokenType.String: return (string)t;
-            case JTokenType.Integer:
-            case JTokenType.Float:
-            case JTokenType.Boolean:
-                return t.ToString();
-            case JTokenType.Null:
-            case JTokenType.Undefined:
-                return null;
-            default: return null;
-        }
-    }
-
     /// <summary>
     /// Translate DSH's dsh-session event vocabulary into normalized trace entries.
     /// Verified against packages/core/session/src/known-event-types.ts and
@@ -260,8 +243,8 @@ public class PetDshSessionBridge
         switch (type)
         {
             case "tool/call":
-                string name = Str(d?["name"]);
-                string args = Str(d?["arguments"]) ?? "";
+                string name = PetJson.StrOrNull(d?["name"]);
+                string args = PetJson.StrOrNull(d?["arguments"]) ?? "";
                 // Emotion / motion tools may arrive as a standalone session event.
                 ParseToolCall(name, args);
                 EmitToolCall(name, args);
@@ -283,11 +266,11 @@ public class PetDshSessionBridge
                 // The old (string) cast threw here and killed the whole notification handler.
                 var reasonTok = d?["reason"];
                 var reasonObj = reasonTok as JObject;
-                string kind = Str(reasonObj != null ? reasonObj["kind"] : reasonTok);
-                string failure = Str(reasonObj?["error"]?["message"]) ?? Str(reasonObj?["error"]?["code"]);
-                if (string.IsNullOrEmpty(failure)) failure = Str(reasonObj?["error"]);
+                string kind = PetJson.StrOrNull(reasonObj != null ? reasonObj["kind"] : reasonTok);
+                string failure = PetJson.StrOrNull(reasonObj?["error"]?["message"]) ?? PetJson.StrOrNull(reasonObj?["error"]?["code"]);
+                if (string.IsNullOrEmpty(failure)) failure = PetJson.StrOrNull(reasonObj?["error"]);
                 if (string.IsNullOrEmpty(failure) && reasonTok != null && reasonObj == null)
-                    failure = Str(reasonTok);
+                    failure = PetJson.StrOrNull(reasonTok);
                 if (!string.IsNullOrEmpty(failure))
                 {
                     turnEndError = failure;
@@ -329,15 +312,15 @@ public class PetDshSessionBridge
         if (blocks != null)
             foreach (var b in blocks)
             {
-                string t = Str(b?["text"]);
+                string t = PetJson.StrOrNull(b?["text"]);
                 if (!string.IsNullOrEmpty(t)) texts.Add(t);
             }
         var err = data?["error"] as JObject;
         bool failed = err != null || (bool?)msg?["isError"] == true;
-        string reason = Str(err?["reason"]);
-        if (string.IsNullOrEmpty(reason)) reason = Str(err?["code"]);
-        if (string.IsNullOrEmpty(reason)) reason = Str(err?["name"]);
-        if (string.IsNullOrEmpty(reason)) reason = Str(err?["message"]);
+        string reason = PetJson.StrOrNull(err?["reason"]);
+        if (string.IsNullOrEmpty(reason)) reason = PetJson.StrOrNull(err?["code"]);
+        if (string.IsNullOrEmpty(reason)) reason = PetJson.StrOrNull(err?["name"]);
+        if (string.IsNullOrEmpty(reason)) reason = PetJson.StrOrNull(err?["message"]);
         string detail = string.Join("\n", texts);
         if (!string.IsNullOrEmpty(reason)) detail = reason + (detail.Length > 0 ? " · " + detail : "");
         EmitTrace(failed ? HarnessTraceKind.Error : HarnessTraceKind.ToolResult,
@@ -373,13 +356,13 @@ public class PetDshSessionBridge
         }
         if (n == "set_emotion")
         {
-            mood = Str(args?["emotion"]) ?? Str(args?["mood"]);
+            mood = PetJson.StrOrNull(args?["emotion"]) ?? PetJson.StrOrNull(args?["mood"]);
             float.TryParse(args?["intensity"]?.ToString(), out intensity);
             if (intensity <= 0f) intensity = 0.7f;
         }
         else if (n == "play_motion")
         {
-            string motion = Str(args?["name"]) ?? Str(args?["motion"]);
+            string motion = PetJson.StrOrNull(args?["name"]) ?? PetJson.StrOrNull(args?["motion"]);
             if (!string.IsNullOrEmpty(motion)) motions.Add(motion);
         }
         else if (n == "remember_memory" || n == "recall_memory" || n == "update_memory" ||

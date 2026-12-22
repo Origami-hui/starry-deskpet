@@ -57,39 +57,17 @@ public class PetMemoryPanel : MonoBehaviour
 
     public void Build(RectTransform parent)
     {
-        scrim = PetUIFactory.Inset(parent, "MemoryScrim", 0f, 0f, 0f, 0f);
-        PetUIFactory.MakeRaycastable(scrim.gameObject);
-        var scrimBtn = scrim.gameObject.AddComponent<Button>();
-        scrimBtn.transition = Selectable.Transition.None;
-        scrimBtn.onClick.AddListener(Close);
-
-        root = PetUIFactory.Panel(parent, "MemoryPanel", PetUIFactory.CardBg, 14, PetUIFactory.BorderColor);
-        root.anchorMin = new Vector2(0.5f, 0.5f);
-        root.anchorMax = new Vector2(0.5f, 0.5f);
-        root.pivot = new Vector2(0.5f, 0.5f);
-        root.sizeDelta = new Vector2(PanelW, PanelH);
-        root.anchoredPosition = Vector2.zero;
-
-        transition = root.gameObject.AddComponent<PetPanelTransition>();
-        transition.openFrom = 0.92f;
-        transition.openDuration = 0.13f;
-        transition.closeDuration = 0.1f;
-        transition.closeTo = 0.92f;
-
+        scrim = PetPopupChrome.CreateScrim(parent, "MemoryScrim", Close);
+        root = PetPopupChrome.CreateDialog(parent, "MemoryPanel", PanelW, PanelH, out transition, 0.92f);
         var content = PetUIFactory.Inset(root, "Content", Inset, 0f, Inset, Inset);
 
         // ---- title ---------------------------------------------------------
-        var titleRow = PetUIFactory.Row(content, TitleH, 8f, false, false);
-        PetUIFactory.AnchorTop(titleRow, 0f, TitleH);
-        PetUIFactory.MakeRaycastable(titleRow.gameObject);
-        var title = PetUIFactory.Label(titleRow, "长期记忆", 14, PetUIFactory.TextMain,
-            TextAnchor.MiddleLeft, false, true);
-        PetUIFactory.FlexibleWidth(title.gameObject);
-        PetUIFactory.Height(title.gameObject, TitleH);
-        countLabel = PetUIFactory.Label(titleRow, "", 11, PetUIFactory.TextFaint,
-            TextAnchor.MiddleRight, false);
-        PetUIFactory.FixedWidth(countLabel.gameObject, 56f);
-        PetUIFactory.CloseBtn(titleRow, Close, 26f);
+        PetPopupChrome.CreateTitle(content, TitleH, "长期记忆", 14, Close, decorate: titleRow =>
+        {
+            countLabel = PetUIFactory.Label(titleRow, "", 11, PetUIFactory.TextFaint,
+                TextAnchor.MiddleRight, false);
+            PetUIFactory.FixedWidth(countLabel.gameObject, 56f);
+        });
 
         // ---- scroll list ---------------------------------------------------
         list = PetUIFactory.Scroll(content, out scroll);
@@ -350,14 +328,7 @@ public class PetMemoryPanel : MonoBehaviour
 
     private void FitToParent()
     {
-        var parent = root.parent as RectTransform;
-        float w = PanelW, h = PanelH;
-        if (parent != null && parent.rect.width > 1f && parent.rect.height > 1f)
-        {
-            w = Mathf.Min(PanelW, parent.rect.width - Inset * 2f);
-            h = Mathf.Min(PanelH, parent.rect.height - Inset * 2f);
-        }
-        root.sizeDelta = new Vector2(Mathf.Max(260f, w), Mathf.Max(240f, h));
+        PetPopupChrome.FitToParent(root, PanelW, PanelH, Inset, 260f, 240f);
     }
 
     private static void DestroyGo(GameObject go)

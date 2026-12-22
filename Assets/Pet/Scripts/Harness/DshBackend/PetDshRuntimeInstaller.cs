@@ -51,6 +51,11 @@ public class PetDshRuntimeInstaller : MonoBehaviour
     private const float StallTimeoutSeconds = 45f;
 
     private static PetDshRuntimeInstaller instance;
+    // Cached result of DiskInstalled(): the settings row and the config popup poll IsInstalled
+    // every frame / every 0.15 s, which used to re-read and parse installed.json from disk each
+    // time. Refreshed on Awake, on manual/auto EnsureInstalled when not yet installed, and after
+    // a successful install. External changes are still picked up by EnsureInstalled.
+    private bool installed;
 
     /// <summary>True after the lazy singleton has been created (safe to unsubscribe on destroy).</summary>
     public static bool hasInstance { get { return instance != null; } }
@@ -83,7 +88,7 @@ public class PetDshRuntimeInstaller : MonoBehaviour
                    Phase == DshRuntimeInstallPhase.Extracting;
         }
     }
-    public bool IsInstalled { get { return DiskInstalled(); } }
+    public bool IsInstalled { get { return installed; } }
 
     public string InstallDir { get { return PetDshRuntime.InstalledDir; } }
 
@@ -105,7 +110,8 @@ public class PetDshRuntimeInstaller : MonoBehaviour
         DontDestroyOnLoad(gameObject);
         Detail = "";
         Error = "";
-        Phase = DiskInstalled() ? DshRuntimeInstallPhase.Installed : DshRuntimeInstallPhase.NotInstalled;
+        installed = DiskInstalled();
+        Phase = installed ? DshRuntimeInstallPhase.Installed : DshRuntimeInstallPhase.NotInstalled;
     }
 
     /// <summary>
@@ -116,7 +122,11 @@ public class PetDshRuntimeInstaller : MonoBehaviour
     public void EnsureInstalled(bool manual = false)
     {
         if (IsBusy) return;
-        if (DiskInstalled())
+        // EnsureInstalled is only called on explicit actions (open config / enable DSH / backend
+        // init), so a disk check here is cheap and keeps external changes (manual delete or copy
+        // of dsh-runtime) in sync; the per-frame IsInstalled poll stays fully cached.
+        installed = DiskInstalled();
+        if (installed)
         {
             if (Phase != DshRuntimeInstallPhase.Installed) SetPhase(DshRuntimeInstallPhase.Installed);
             return;
@@ -189,145 +199,160 @@ public class PetDshRuntimeInstaller : MonoBehaviour
         string tmpDir = Path.Combine(Application.persistentDataPath, "dsh-runtime.tmp-" + Guid.NewGuid().ToString("N").Substring(0, 8));
         bool success = false;
 
-        try { Directory.CreateDirectory(Application.temporaryCachePath); } catch { }
-        try { Directory.CreateDirectory(Application.persistentDataPath); } catch { }
-        try { if (File.Exists(part)) File.Delete(part); } catch { }
+        // Every failure path leaves the coroutine via `yield break`; the finally below removes
+        // the partial download and any half-extracted temp dir instead of expecting each branch
+        // to remember the cleanup itself.
         try
         {
-            foreach (var stale in Directory.GetDirectories(Application.persistentDataPath, "dsh-runtime.tmp-*"))
-            {
-                try { Directory.Delete(stale, true); } catch { }
-            }
-        }
-        catch { }
-        Debug.Log("[DshInstaller] downloading runtime " + RuntimeVersion + " from " + WheelUrl);
-        SetPhase(DshRuntimeInstallPhase.Downloading, "准备下载…");
-
-        // ---- 1) download the wheel to a temp file (streamed, never fully in memory) -------------
-        using (var req = UnityWebRequest.Get(WheelUrl))
-        {
-            req.downloadHandler = new DownloadHandlerFile(part);
-            req.timeout = 0; // large file; stall detection below guards against a dead connection
-            var op = req.SendWebRequest();
-            float lastProgress = -1f;
-            float lastChangeAt = Time.realtimeSinceStartup;
-            while (!op.isDone)
-            {
-                float p = req.downloadProgress;
-                if (p > lastProgress + 0.0005f || lastProgress < 0f)
-                {
-                    lastProgress = p;
-                    lastChangeAt = Time.realtimeSinceStartup;
-                }
-                Progress = Mathf.Clamp01(p);
-                double gotMb = req.downloadedBytes / 1048576.0;
-                Detail = string.Format("{0:F1} / {1:F1} MB", gotMb, WheelSizeBytes / 1048576.0);
-                if (Time.realtimeSinceStartup - lastChangeAt > StallTimeoutSeconds)
-                {
-                    req.Abort();
-                    Debug.LogWarning("[DshInstaller] download stalled; aborting");
-                    FailWith("下载超时（长时间没有进度），请检查网络后重试");
-                    yield break;
-                }
-                yield return null;
-            }
-
-            if (req.result != UnityWebRequest.Result.Success)
-            {
-                string why = string.IsNullOrEmpty(req.error) ? ("HTTP " + req.responseCode) : req.error;
-                Debug.LogWarning("[DshInstaller] download failed: " + why);
-                FailWith("下载失败：" + why);
-                yield break;
-            }
-        }
-
-        // ---- 2) verify size + SHA-256 off the main thread -------------------------------------
-        SetPhase(DshRuntimeInstallPhase.Verifying, "校验文件…");
-        string hash = null;
-        string hashError = null;
-        long fileSize = 0;
-        try { fileSize = new FileInfo(part).Length; } catch { }
-        var hashTask = Task.Run(() =>
-        {
+            try { Directory.CreateDirectory(Application.temporaryCachePath); } catch { }
+            try { Directory.CreateDirectory(Application.persistentDataPath); } catch { }
+            try { if (File.Exists(part)) File.Delete(part); } catch { }
             try
             {
-                using (var sha = SHA256.Create())
-                using (var fs = File.OpenRead(part))
+                foreach (var stale in Directory.GetDirectories(Application.persistentDataPath, "dsh-runtime.tmp-*"))
                 {
-                    var bytes = sha.ComputeHash(fs);
-                    var sb = new StringBuilder(bytes.Length * 2);
-                    foreach (byte b in bytes) sb.Append(b.ToString("x2"));
-                    hash = sb.ToString();
+                    try { Directory.Delete(stale, true); } catch { }
                 }
             }
-            catch (Exception e) { hashError = e.Message; }
-        });
-        while (!hashTask.IsCompleted) yield return null;
-        if (hashError != null)
-        {
-            FailWith("校验下载文件失败：" + hashError);
-            yield break;
-        }
-        if (fileSize != WheelSizeBytes || !string.Equals(hash, WheelSha256, StringComparison.OrdinalIgnoreCase))
-        {
-            Debug.LogWarning("[DshInstaller] hash/size mismatch: size=" + fileSize + " sha256=" + hash);
-            FailWith("运行时文件校验失败，请重试下载");
-            yield break;
-        }
+            catch { }
+            Debug.Log("[DshInstaller] downloading runtime " + RuntimeVersion + " from " + WheelUrl);
+            SetPhase(DshRuntimeInstallPhase.Downloading, "准备下载…");
 
-        // ---- 3) extract runtime payload + licenses off the main thread -------------------------
-        SetPhase(DshRuntimeInstallPhase.Extracting, "解压初始化…");
-        Exception extractError = null;
-        var extractTask = Task.Run(() =>
-        {
-            try { ExtractWheel(part, tmpDir); }
-            catch (Exception e) { extractError = e; }
-        });
-        while (!extractTask.IsCompleted) yield return null;
-        if (extractError != null)
-        {
-            Debug.LogWarning("[DshInstaller] extract failed: " + extractError);
-            FailWith("解压运行时失败：" + extractError.Message);
-            yield break;
-        }
-        if (PetDshRuntime.FindRuntime(tmpDir) == null)
-        {
-            FailWith("解压后未找到运行时主程序");
-            yield break;
-        }
-
-        // ---- 4) swap the new payload into place and write the version marker -------------------
-        try
-        {
-            string target = InstallDir;
-            if (Directory.Exists(target)) Directory.Delete(target, true);
-            Directory.Move(tmpDir, target);
-            var marker = new JObject
+            // ---- 1) download the wheel to a temp file (streamed, never fully in memory) -------------
+            using (var req = UnityWebRequest.Get(WheelUrl))
             {
-                ["version"] = RuntimeVersion,
-                ["sha256"] = WheelSha256,
-                ["source"] = WheelUrl,
-                ["installedAt"] = DateTime.Now.ToString("o")
-            };
-            File.WriteAllText(Path.Combine(target, "installed.json"), marker.ToString(Formatting.Indented), new UTF8Encoding(false));
-            success = true;
+                req.downloadHandler = new DownloadHandlerFile(part);
+                req.timeout = 0; // large file; stall detection below guards against a dead connection
+                var op = req.SendWebRequest();
+                float lastProgress = -1f;
+                float lastChangeAt = Time.realtimeSinceStartup;
+                while (!op.isDone)
+                {
+                    float p = req.downloadProgress;
+                    if (p > lastProgress + 0.0005f || lastProgress < 0f)
+                    {
+                        lastProgress = p;
+                        lastChangeAt = Time.realtimeSinceStartup;
+                    }
+                    Progress = Mathf.Clamp01(p);
+                    double gotMb = req.downloadedBytes / 1048576.0;
+                    Detail = string.Format("{0:F1} / {1:F1} MB", gotMb, WheelSizeBytes / 1048576.0);
+                    if (Time.realtimeSinceStartup - lastChangeAt > StallTimeoutSeconds)
+                    {
+                        req.Abort();
+                        Debug.LogWarning("[DshInstaller] download stalled; aborting");
+                        FailWith("下载超时（长时间没有进度），请检查网络后重试");
+                        yield break;
+                    }
+                    yield return null;
+                }
+
+                if (req.result != UnityWebRequest.Result.Success)
+                {
+                    string why = string.IsNullOrEmpty(req.error) ? ("HTTP " + req.responseCode) : req.error;
+                    Debug.LogWarning("[DshInstaller] download failed: " + why);
+                    FailWith("下载失败：" + why);
+                    yield break;
+                }
+            }
+
+            // ---- 2) verify size + SHA-256 off the main thread -------------------------------------
+            SetPhase(DshRuntimeInstallPhase.Verifying, "校验文件…");
+            string hash = null;
+            string hashError = null;
+            long fileSize = 0;
+            try { fileSize = new FileInfo(part).Length; } catch { }
+            var hashTask = Task.Run(() =>
+            {
+                try
+                {
+                    using (var sha = SHA256.Create())
+                    using (var fs = File.OpenRead(part))
+                    {
+                        var bytes = sha.ComputeHash(fs);
+                        var sb = new StringBuilder(bytes.Length * 2);
+                        foreach (byte b in bytes) sb.Append(b.ToString("x2"));
+                        hash = sb.ToString();
+                    }
+                }
+                catch (Exception e) { hashError = e.Message; }
+            });
+            while (!hashTask.IsCompleted) yield return null;
+            if (hashError != null)
+            {
+                FailWith("校验下载文件失败：" + hashError);
+                yield break;
+            }
+            if (fileSize != WheelSizeBytes || !string.Equals(hash, WheelSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                Debug.LogWarning("[DshInstaller] hash/size mismatch: size=" + fileSize + " sha256=" + hash);
+                FailWith("运行时文件校验失败，请重试下载");
+                yield break;
+            }
+
+            // ---- 3) extract runtime payload + licenses off the main thread -------------------------
+            SetPhase(DshRuntimeInstallPhase.Extracting, "解压初始化…");
+            Exception extractError = null;
+            var extractTask = Task.Run(() =>
+            {
+                try { ExtractWheel(part, tmpDir); }
+                catch (Exception e) { extractError = e; }
+            });
+            while (!extractTask.IsCompleted) yield return null;
+            if (extractError != null)
+            {
+                Debug.LogWarning("[DshInstaller] extract failed: " + extractError);
+                FailWith("解压运行时失败：" + extractError.Message);
+                yield break;
+            }
+            if (PetDshRuntime.FindRuntime(tmpDir) == null)
+            {
+                FailWith("解压后未找到运行时主程序");
+                yield break;
+            }
+
+            // ---- 4) swap the new payload into place and write the version marker -------------------
+            try
+            {
+                string target = InstallDir;
+                if (Directory.Exists(target)) Directory.Delete(target, true);
+                Directory.Move(tmpDir, target);
+                var marker = new JObject
+                {
+                    ["version"] = RuntimeVersion,
+                    ["sha256"] = WheelSha256,
+                    ["source"] = WheelUrl,
+                    ["installedAt"] = DateTime.Now.ToString("o")
+                };
+                File.WriteAllText(Path.Combine(target, "installed.json"), marker.ToString(Formatting.Indented), new UTF8Encoding(false));
+                success = true;
+                installed = true;
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[DshInstaller] install swap failed: " + e);
+                FailWith("写入运行时失败：" + e.Message);
+                yield break;
+            }
+
+            // The wheel cache is only needed during extraction; free the ~85 MB temp file.
+            try { if (File.Exists(part)) File.Delete(part); } catch { }
+
+            Progress = 1f;
+            Detail = "";
+            Phase = DshRuntimeInstallPhase.Installed;
+            Debug.Log("[DshInstaller] runtime installed at " + InstallDir + " (v" + RuntimeVersion + ")");
+            if (Changed != null) Changed();
+            if (Installed != null) Installed();
         }
-        catch (Exception e)
+        finally
         {
-            Debug.LogWarning("[DshInstaller] install swap failed: " + e);
-            FailWith("写入运行时失败：" + e.Message);
-            yield break;
+            if (!success)
+            {
+                PetFileUtil.DeleteQuietly(part);
+                PetFileUtil.DeleteQuietly(tmpDir);
+            }
         }
-
-        // The wheel cache is only needed during extraction; free the ~85 MB temp file.
-        try { if (File.Exists(part)) File.Delete(part); } catch { }
-
-        Progress = 1f;
-        Detail = "";
-        Phase = DshRuntimeInstallPhase.Installed;
-        Debug.Log("[DshInstaller] runtime installed at " + InstallDir + " (v" + RuntimeVersion + ")");
-        if (Changed != null) Changed();
-        if (Installed != null) Installed();
     }
 
     /// <summary>

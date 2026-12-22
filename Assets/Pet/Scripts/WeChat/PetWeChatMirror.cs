@@ -262,7 +262,7 @@ public class PetWeChatMirror : MonoBehaviour
             if (line.Length == 0) continue;
             JObject o;
             try { o = JObject.Parse(line); } catch { continue; }
-            string type = Str(o["type"]) ?? "";
+            string type = PetJson.StrOrNull(o["type"]) ?? "";
             var d = o["data"] as JObject;
             long eventTime = 0;
             try { if (o["time"] != null) eventTime = o["time"].Value<long>(); } catch { }
@@ -275,7 +275,7 @@ public class PetWeChatMirror : MonoBehaviour
                 string content = ExtractText(d["content"]);
                 if (string.IsNullOrWhiteSpace(content)) continue;
                 if (content.TrimStart().StartsWith("<system-reminder>", StringComparison.Ordinal)) continue;
-                string id = Str(d["id"]);
+                string id = PetJson.StrOrNull(d["id"]);
                 if (!string.IsNullOrEmpty(id) && !st.seenUserIds.Add(id)) continue;
                 FinalizeAssistant(st);
                 st.data.messages.Add(new ChatMessage("user", content.Trim()) { ts = eventTime });
@@ -299,24 +299,24 @@ public class PetWeChatMirror : MonoBehaviour
                 {
                     var b = tok as JObject;
                     if (b == null) continue;
-                    string bt = Str(b["type"]) ?? "";
+                    string bt = PetJson.StrOrNull(b["type"]) ?? "";
                     if (bt == "reasoning")
                     {
-                        string rt = Str(b["text"]);
+                        string rt = PetJson.StrOrNull(b["text"]);
                         if (string.IsNullOrEmpty(rt)) continue;
                         EnsureAssistant(st, eventTime);
                         AddTrace(st, "Reasoning", "深度思考", Compact(rt, 2000));
                     }
                     else if (bt == "tool-call")
                     {
-                        string name = Str(b["name"]);
-                        string args = Str(b["arguments"]);
+                        string name = PetJson.StrOrNull(b["name"]);
+                        string args = PetJson.StrOrNull(b["arguments"]);
                         EnsureAssistant(st, eventTime);
                         RecordToolCall(st, name, args);
                     }
                     else if (bt == "text")
                     {
-                        string tx = Str(b["text"]);
+                        string tx = PetJson.StrOrNull(b["text"]);
                         if (string.IsNullOrWhiteSpace(tx)) continue;
                         EnsureAssistant(st, eventTime);
                         st.texts.Add(tx);
@@ -326,7 +326,7 @@ public class PetWeChatMirror : MonoBehaviour
             else if (type == "tool/call" && d != null)
             {
                 EnsureAssistant(st, eventTime);
-                RecordToolCall(st, Str(d["name"]), Str(d["arguments"]));
+                RecordToolCall(st, PetJson.StrOrNull(d["name"]), PetJson.StrOrNull(d["arguments"]));
             }
             else if (type == "tool/result" && d != null)
             {
@@ -339,7 +339,7 @@ public class PetWeChatMirror : MonoBehaviour
             }
             else if (type == "session/title" && d != null)
             {
-                string t = Str(d["title"]);
+                string t = PetJson.StrOrNull(d["title"]);
                 if (!string.IsNullOrWhiteSpace(t)) st.data.title = t.Trim();
             }
         }
@@ -391,7 +391,7 @@ public class PetWeChatMirror : MonoBehaviour
             try
             {
                 var args = string.IsNullOrEmpty(arguments) ? null : JObject.Parse(arguments);
-                if (args != null) path = Str(args["path"]);
+                if (args != null) path = PetJson.StrOrNull(args["path"]);
             }
             catch { }
             if (!string.IsNullOrEmpty(path) && st.seenFileCalls.Add(path)) AddReplyFile(st, path);
@@ -428,7 +428,7 @@ public class PetWeChatMirror : MonoBehaviour
             foreach (var tok in blocks)
             {
                 var b = tok as JObject;
-                string t = Str(b?["text"]);
+                string t = PetJson.StrOrNull(b?["text"]);
                 if (!string.IsNullOrEmpty(t)) texts.Add(t);
             }
         }
@@ -439,10 +439,10 @@ public class PetWeChatMirror : MonoBehaviour
         }
         var err = data["error"] as JObject;
         bool failed = err != null || (msg?["isError"] != null && msg["isError"].Type == JTokenType.Boolean && (bool)msg["isError"]);
-        string reason = Str(err?["reason"]);
-        if (string.IsNullOrEmpty(reason)) reason = Str(err?["code"]);
-        if (string.IsNullOrEmpty(reason)) reason = Str(err?["name"]);
-        if (string.IsNullOrEmpty(reason)) reason = Str(err?["message"]);
+        string reason = PetJson.StrOrNull(err?["reason"]);
+        if (string.IsNullOrEmpty(reason)) reason = PetJson.StrOrNull(err?["code"]);
+        if (string.IsNullOrEmpty(reason)) reason = PetJson.StrOrNull(err?["name"]);
+        if (string.IsNullOrEmpty(reason)) reason = PetJson.StrOrNull(err?["message"]);
         string detail = string.Join("\n", texts);
         if (!string.IsNullOrEmpty(reason)) detail = reason + (detail.Length > 0 ? " · " + detail : "");
         AddTrace(st, failed ? "Error" : "ToolResult",
@@ -481,20 +481,6 @@ public class PetWeChatMirror : MonoBehaviour
     }
 
     /// <summary>Safe JToken -> string: explicit (string) casts throw on objects/arrays.</summary>
-    private static string Str(JToken t)
-    {
-        if (t == null) return null;
-        switch (t.Type)
-        {
-            case JTokenType.String: return (string)t;
-            case JTokenType.Integer:
-            case JTokenType.Float:
-            case JTokenType.Boolean:
-                return t.ToString();
-            default: return null;
-        }
-    }
-
     private static string Compact(string s, int max)
     {
         if (string.IsNullOrEmpty(s)) return "";

@@ -1073,6 +1073,21 @@ public class PetWeChatHost : MonoBehaviour
     // (value, error) — value is result.value (an object) on success.
     private Tuple<JObject, string> RpcSync(string method, JObject payload)
     {
+        return PostRpcSync(RpcPath, RpcMethod, method, payload);
+    }
+
+    private Tuple<JObject, string> DeliveryRpcSync(string method, JObject payload)
+    {
+        return PostRpcSync(DeliveryRpcPath, DeliveryRpcMethod, method, payload);
+    }
+
+    /// <summary>
+    /// POST one client-request envelope to a local DSH HTTP RPC endpoint and unwrap
+    /// {result:{ok,value|error}}. Shared by the management RPC and the proactive-delivery RPC,
+    /// which used to be two copy-pasted ~50-line methods that had already drifted apart.
+    /// </summary>
+    private Tuple<JObject, string> PostRpcSync(string path, string rpcMethod, string method, JObject payload)
+    {
         if (http == null) return Tuple.Create<JObject, string>(null, "本地服务未连接");
         try
         {
@@ -1080,14 +1095,14 @@ public class PetWeChatHost : MonoBehaviour
             {
                 ["type"] = "client-request",
                 ["rpcId"] = "pet-" + Guid.NewGuid().ToString("N").Substring(0, 12),
-                ["method"] = RpcMethod,
+                ["method"] = rpcMethod,
                 ["payload"] = new JObject
                 {
                     ["method"] = method,
                     ["payload"] = payload ?? new JObject()
                 }
             };
-            using (var req = new HttpRequestMessage(HttpMethod.Post, baseUrl + RpcPath))
+            using (var req = new HttpRequestMessage(HttpMethod.Post, baseUrl + path))
             {
                 req.Content = new StringContent(body.ToString(Newtonsoft.Json.Formatting.None), Encoding.UTF8, "application/json");
                 req.Headers.TryAddWithoutValidation("Origin", baseUrl);
@@ -1105,6 +1120,8 @@ public class PetWeChatHost : MonoBehaviour
                     return Tuple.Create<JObject, string>(result["value"] as JObject, null);
                 var err = result["error"] as JObject;
                 string msg = err != null ? (string)err["message"] : null;
+                string code = err != null ? (string)err["code"] : null;
+                if (string.IsNullOrEmpty(msg)) msg = code;
                 return Tuple.Create<JObject, string>(null, string.IsNullOrEmpty(msg) ? "请求失败" : msg);
             }
         }
@@ -1144,51 +1161,6 @@ public class PetWeChatHost : MonoBehaviour
 
     /// <summary>True when the IM host is up and a WeChat bot is connected.</summary>
     public bool CanPushToWeChat { get { return Phase == WeChatHostPhase.Ready && BotConnected; } }
-
-    private Tuple<JObject, string> DeliveryRpcSync(string method, JObject payload)
-    {
-        if (http == null) return Tuple.Create<JObject, string>(null, "本地服务未连接");
-        try
-        {
-            var body = new JObject
-            {
-                ["type"] = "client-request",
-                ["rpcId"] = "pet-" + Guid.NewGuid().ToString("N").Substring(0, 12),
-                ["method"] = DeliveryRpcMethod,
-                ["payload"] = new JObject
-                {
-                    ["method"] = method,
-                    ["payload"] = payload ?? new JObject()
-                }
-            };
-            using (var req = new HttpRequestMessage(HttpMethod.Post, baseUrl + DeliveryRpcPath))
-            {
-                req.Content = new StringContent(body.ToString(Newtonsoft.Json.Formatting.None), Encoding.UTF8, "application/json");
-                req.Headers.TryAddWithoutValidation("Origin", baseUrl);
-                req.Headers.TryAddWithoutValidation("Referer", baseUrl + "/");
-                var resp = http.SendAsync(req).GetAwaiter().GetResult();
-                string text = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-                if (!resp.IsSuccessStatusCode)
-                    return Tuple.Create<JObject, string>(null, "HTTP " + (int)resp.StatusCode);
-                JObject o;
-                try { o = JObject.Parse(text); }
-                catch { return Tuple.Create<JObject, string>(null, "响应无法解析"); }
-                var result = o["result"] as JObject;
-                if (result == null) return Tuple.Create<JObject, string>(null, "响应缺少 result");
-                if (result["ok"] != null && result["ok"].Value<bool>())
-                    return Tuple.Create<JObject, string>(result["value"] as JObject, null);
-                var err = result["error"] as JObject;
-                string msg = err != null ? (string)err["message"] : null;
-                string code = err != null ? (string)err["code"] : null;
-                if (string.IsNullOrEmpty(msg)) msg = code;
-                return Tuple.Create<JObject, string>(null, string.IsNullOrEmpty(msg) ? "请求失败" : msg);
-            }
-        }
-        catch (Exception e)
-        {
-            return Tuple.Create<JObject, string>(null, e.GetBaseException().Message);
-        }
-    }
 
     /// <summary>Resolve the bound bot id and owner WeChat user id for proactive delivery.</summary>
     private string ResolveDeliveryAccount(out string ownerUserId)

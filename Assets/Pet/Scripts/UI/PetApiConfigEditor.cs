@@ -41,34 +41,10 @@ public class PetApiConfigEditor : MonoBehaviour
 
     public void Build(RectTransform parent)
     {
-        scrim = PetUIFactory.Inset(parent, "ApiConfigScrim", 0f, 0f, 0f, 0f);
-        PetUIFactory.MakeRaycastable(scrim.gameObject);
-        var scrimBtn = scrim.gameObject.AddComponent<Button>();
-        scrimBtn.transition = Selectable.Transition.None;
-        scrimBtn.onClick.AddListener(CommitAndClose);
-
-        root = PetUIFactory.Panel(parent, "ApiConfigEditor", PetUIFactory.CardBg, 14, PetUIFactory.BorderColor);
-        root.anchorMin = root.anchorMax = new Vector2(0.5f, 0.5f);
-        root.pivot = new Vector2(0.5f, 0.5f);
-        root.sizeDelta = new Vector2(EditorW, EditorH);
-        root.anchoredPosition = Vector2.zero;
-
-        transition = root.gameObject.AddComponent<PetPanelTransition>();
-        transition.openFrom = 0.9f;
-        transition.openDuration = 0.13f;
-        transition.closeDuration = 0.1f;
-        transition.closeTo = 0.9f;
-
+        scrim = PetPopupChrome.CreateScrim(parent, "ApiConfigScrim", CommitAndClose);
+        root = PetPopupChrome.CreateDialog(parent, "ApiConfigEditor", EditorW, EditorH, out transition);
         var content = PetUIFactory.Inset(root, "Content", Inset, 0f, Inset, Inset);
-
-        var titleRow = PetUIFactory.Row(content, TitleH, 8f, false, false);
-        PetUIFactory.AnchorTop(titleRow, 0f, TitleH);
-        PetUIFactory.MakeRaycastable(titleRow.gameObject);
-        var title = PetUIFactory.Label(titleRow, "对话 API 配置（「大脑 = 无」时生效）", 13,
-            PetUIFactory.TextMain, TextAnchor.MiddleLeft, false, true);
-        PetUIFactory.FlexibleWidth(title.gameObject);
-        PetUIFactory.Height(title.gameObject, TitleH);
-        PetUIFactory.CloseBtn(titleRow, CommitAndClose, 26f);
+        PetPopupChrome.CreateTitle(content, TitleH, "对话 API 配置（「大脑 = 无」时生效）", 13, CommitAndClose);
 
         var body = PetUIFactory.Inset(content, "Body", 0f, TitleH + 8f, 0f, FooterH + 6f);
 
@@ -93,34 +69,17 @@ public class PetApiConfigEditor : MonoBehaviour
         chevronRt.sizeDelta = new Vector2(16f, 0f);
         chevronRt.anchoredPosition = new Vector2(-3f, 0f);
 
-        modelField = InputRow(body, "对话模型", "deepseek-flash", RowH + 6f, false);
-        keyField = InputRow(body, "对话 API Key", "sk-...", RowH * 2f + 12f, true);
+        modelField = PetUIFactory.FormInputRow(body, "对话模型", "deepseek-flash", RowH + 6f, 72f);
+        keyField = PetUIFactory.FormInputRow(body, "对话 API Key", "sk-...", RowH * 2f + 12f, 72f, true);
         PetSecretInput.Attach(keyField);
-        baseUrlField = InputRow(body, "接口地址", "https://api.deepseek.com", RowH * 3f + 18f, false);
+        baseUrlField = PetUIFactory.FormInputRow(body, "接口地址", "https://api.deepseek.com", RowH * 3f + 18f, 72f);
 
-        var footer = PetUIFactory.Row(content, FooterH, 8f, false);
-        PetUIFactory.AnchorBottom(footer, 0f, FooterH);
-        var spacer = new GameObject("Spacer", typeof(RectTransform));
-        spacer.transform.SetParent(footer, false);
-        PetUIFactory.FlexibleWidth(spacer, 1f);
-        var keep = PetUIFactory.PrimaryBtn(footer, "保持并关闭", CommitAndClose, 12);
-        PetUIFactory.FixedWidth(keep.gameObject, 100f);
+        PetPopupChrome.CreateFooter(content, FooterH, CommitAndClose);
 
         // 下拉挂在卡片根上、最后创建，保证盖在其它行之上且不被裁剪。
         BuildProviderDropdown(root);
         root.gameObject.SetActive(false);
         scrim.gameObject.SetActive(false);
-    }
-
-    private InputField InputRow(Transform parent, string label, string placeholder, float top, bool password)
-    {
-        var row = PetUIFactory.Row(parent, RowH, 2f, false);
-        PetUIFactory.AnchorTop(row, top, RowH);
-        var lab = PetUIFactory.Label(row, label, 12, PetUIFactory.TextMain, TextAnchor.MiddleLeft, false);
-        PetUIFactory.FixedWidth(lab.gameObject, 72f);
-        var input = PetUIFactory.Input(row, placeholder, password);
-        PetUIFactory.FlexibleWidth(input.gameObject);
-        return input;
     }
 
     private void BuildProviderDropdown(RectTransform host)
@@ -300,14 +259,7 @@ public class PetApiConfigEditor : MonoBehaviour
 
     private void FitToParent()
     {
-        var parent = root.parent as RectTransform;
-        float w = EditorW, h = EditorH;
-        if (parent != null && parent.rect.width > 1f && parent.rect.height > 1f)
-        {
-            w = Mathf.Min(EditorW, parent.rect.width - Inset * 2f);
-            h = Mathf.Min(EditorH, parent.rect.height - Inset * 2f);
-        }
-        root.sizeDelta = new Vector2(Mathf.Max(260f, w), Mathf.Max(220f, h));
+        PetPopupChrome.FitToParent(root, EditorW, EditorH, Inset, 260f, 220f);
     }
 
     private void Notify(string message)

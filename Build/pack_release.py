@@ -1,9 +1,10 @@
 import os, zipfile, shutil
 
-root = r"E:\projects\Starry Desk Pet\Release"
-build = r"E:\projects\Starry Desk Pet\Build"
-out = r"E:\projects\Starry Desk Pet\StarryDeskPet-Windows-x64.zip"
-test_dir = r"E:\projects\Starry Desk Pet\StarryDeskPet-Windows-x64\StarryDeskPet"
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+root = os.path.join(PROJECT_ROOT, "Release")
+build = os.path.join(PROJECT_ROOT, "Build")
+out = os.path.join(PROJECT_ROOT, "StarryDeskPet-Windows-x64.zip")
+test_dir = os.path.join(PROJECT_ROOT, "StarryDeskPet-Windows-x64", "StarryDeskPet")
 skip_dirs = {"Shots"}
 # User owns these two; never repackage or overwrite them.
 skip_files = {"SplashLauncher.exe", "启动桌宠.txt",

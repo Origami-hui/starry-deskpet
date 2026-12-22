@@ -637,7 +637,7 @@ public class PetConfig
             // moved). DefaultValueHandling.Ignore is deliberately NOT used: it would drop every
             // `false`, silently losing choices like harness.enabled=false on the next load.
             var settings = new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore };
-            File.WriteAllText(FilePath, JsonConvert.SerializeObject(this, Formatting.Indented, settings));
+            PetFileUtil.WriteAllTextAtomic(FilePath, JsonConvert.SerializeObject(this, Formatting.Indented, settings), "PetConfig");
         }
         catch (Exception e)
         {

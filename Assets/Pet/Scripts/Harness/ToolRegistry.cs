@@ -300,7 +300,7 @@ public static class ToolRegistry
         string n = (name ?? "").ToLowerInvariant();
         if (n == "set_emotion")
         {
-            string mood = Str(args["emotion"]) ?? Str(args["mood"]) ?? "neutral";
+            string mood = PetJson.StrStrict(args["emotion"]) ?? PetJson.StrStrict(args["mood"]) ?? "neutral";
             float intensity = 0.7f;
             var tok = args["intensity"];
             if (tok != null) float.TryParse(tok.ToString(), out intensity);
@@ -310,22 +310,22 @@ public static class ToolRegistry
         }
         if (n == "play_motion")
         {
-            string motion = Str(args["name"]) ?? Str(args["motion"]) ?? "dance";
+            string motion = PetJson.StrStrict(args["name"]) ?? PetJson.StrStrict(args["motion"]) ?? "dance";
             emit?.Invoke(new ActionRequestedEvent("play_motion",
                 new Dictionary<string, string> { ["name"] = motion }));
             return "{\"ok\":true,\"motion\":\"" + motion + "\"}";
         }
         if (n == "remember_memory")
         {
-            string content = Str(args["content"]) ?? Str(args["memory"]) ?? Str(args["text"]) ?? "";
+            string content = PetJson.StrStrict(args["content"]) ?? PetJson.StrStrict(args["memory"]) ?? PetJson.StrStrict(args["text"]) ?? "";
             var entry = new MemoryEntry
             {
                 text = content,
-                kind = Str(args["kind"]) ?? "preference",
+                kind = PetJson.StrStrict(args["kind"]) ?? "preference",
                 importance = Int(args["importance"], 3),
                 pinned = Bool(args["pinned"], false),
                 tags = StrList(args["tags"]),
-                valid_until = Str(args["valid_until"]) ?? "",
+                valid_until = PetJson.StrStrict(args["valid_until"]) ?? "",
                 source = "tool"
             };
             string error;
@@ -341,13 +341,13 @@ public static class ToolRegistry
         }
         if (n == "recall_memory")
         {
-            string query = Str(args["query"]) ?? Str(args["q"]) ?? "";
-            return RecallMemories(query, Str(args["kind"]), Str(args["from"]), Str(args["to"]),
+            string query = PetJson.StrStrict(args["query"]) ?? PetJson.StrStrict(args["q"]) ?? "";
+            return RecallMemories(query, PetJson.StrStrict(args["kind"]), PetJson.StrStrict(args["from"]), PetJson.StrStrict(args["to"]),
                                   Int(args["limit"], 8));
         }
         if (n == "update_memory")
         {
-            string id = Str(args["id"]) ?? "";
+            string id = PetJson.StrStrict(args["id"]) ?? "";
             string error;
             bool ok = PetMemoryStore.Update(id, args, out error);
             return new JObject { ["ok"] = ok, ["note"] = ok ? "记忆已更新" : (error ?? "更新失败") }
@@ -356,14 +356,14 @@ public static class ToolRegistry
         if (n == "forget_memory")
         {
             string error;
-            bool ok = PetMemoryStore.Forget(Str(args["id"]) ?? "", out error);
+            bool ok = PetMemoryStore.Forget(PetJson.StrStrict(args["id"]) ?? "", out error);
             return new JObject { ["ok"] = ok, ["note"] = ok ? "记忆已归档，不再使用" : (error ?? "归档失败") }
                 .ToString(Formatting.None);
         }
         if (n == "pin_memory")
         {
             string error;
-            bool ok = PetMemoryStore.Pin(Str(args["id"]) ?? "", Bool(args["pinned"], false), out error);
+            bool ok = PetMemoryStore.Pin(PetJson.StrStrict(args["id"]) ?? "", Bool(args["pinned"], false), out error);
             return new JObject { ["ok"] = ok, ["note"] = ok ? "常驻状态已更新" : (error ?? "操作失败") }
                 .ToString(Formatting.None);
         }
@@ -416,12 +416,6 @@ public static class ToolRegistry
         var d = new Dictionary<string, string>();
         foreach (var p in obj.Properties()) d[p.Name] = p.Value != null ? p.Value.ToString() : "";
         return d;
-    }
-
-    private static string Str(JToken t)
-    {
-        if (t == null) return null;
-        return t.Type == JTokenType.String ? (string)t : null;
     }
 
     /// <summary>Normalize a mood string to the canonical set the router understands.</summary>

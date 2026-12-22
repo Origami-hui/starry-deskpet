@@ -578,26 +578,7 @@ public static class PetMemoryStore
 
     private static void AtomicWrite(string path, string content)
     {
-        string tmp = path + ".tmp." + Guid.NewGuid().ToString("N");
-        try
-        {
-            File.WriteAllText(tmp, content, new UTF8Encoding(false));
-            if (File.Exists(path))
-            {
-                try { File.Replace(tmp, path, null); }
-                catch
-                {
-                    File.Copy(tmp, path, true);
-                    File.Delete(tmp);
-                }
-            }
-            else File.Move(tmp, path);
-        }
-        catch (Exception e)
-        {
-            Debug.LogWarning("[Memory] write " + Path.GetFileName(path) + " failed: " + e.Message);
-            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-        }
+        PetFileUtil.WriteAllTextAtomic(path, content, "Memory");
     }
 
     private static MemoryEntry NewEntry(string text, string kind, int importance, List<string> tags,

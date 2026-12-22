@@ -10,7 +10,7 @@ import os
 import shutil
 import hashlib
 
-ROOT = r"E:\projects\Starry Desk Pet"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, "Build")
 TARGETS = [
     os.path.join(ROOT, "Release"),
@@ -18,7 +18,7 @@ TARGETS = [
 ]
 # Build-only files that must never be copied into a player folder.
 SKIP_TOP = {
-    "Shots", "build", "build_tmp", "dist", "asar_extract", "iconsrc", "vrm_backup",
+    "Shots", "build", "build_tmp", "dist", "asar_extract", "iconsrc", "vrm_backup", "trim-backup", "wechat_profile_build", "trim-backup", "wechat_profile_build",
     "backup_host_20261219", "audio_probe", "dsh-runtime-cache", "SplashLauncher.exe", "SplashLauncher.spec",
     "InsideOut.ico", "ProjectSettings.before_icon.asset",
     "AvatarAnimatorControllerV2.backup.controller", "starry_expr_2048_backup.vrm",

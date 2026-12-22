@@ -54,7 +54,30 @@ sysinfo.txt
 # Runtime temp files under StreamingAssets
 /Assets/StreamingAssets/pet-tools/__pycache__/
 /Assets/StreamingAssets/pet-tools/pet_mcp_debug.log
+/Assets/StreamingAssets/pet-tools/pet_mcp_debug.log.meta
 /Assets/StreamingAssets/voice/tmp/
+
+# Python bytecode caches (MCP tool scripts run inside StreamingAssets)
+__pycache__/
+*.pyc
+*.pyo
+
+# Secrets / local credentials — never commit API keys or private material.
+# Runtime config with user keys lives in persistentDataPath (outside the repo) and
+# .workbuddy/ local memory; these patterns are a second line of defence.
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+id_rsa*
+id_ed25519*
+secrets.json
+credentials.json
+local.settings.json
+*.secret
+api-keys*.txt
 
 # WorkBuddy local memory (may contain personal notes / API keys)
 /.workbuddy/

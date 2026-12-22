@@ -123,28 +123,9 @@ public static class ChatStore
 
     private static void SaveFile(ChatFile data)
     {
-        // Write to a temp file and swap it in: chats.json now carries every turn's process
-        // card and can be >100KB, so a crash mid-write must not truncate the whole history.
-        string tmp = FilePath + ".tmp";
-        try
-        {
-            File.WriteAllText(tmp, JsonConvert.SerializeObject(data, Formatting.Indented));
-            if (File.Exists(FilePath))
-            {
-                try { File.Replace(tmp, FilePath, null); }
-                catch
-                {
-                    File.Copy(tmp, FilePath, true);
-                    File.Delete(tmp);
-                }
-            }
-            else File.Move(tmp, FilePath);
-        }
-        catch (Exception e)
-        {
-            Debug.LogWarning("[ChatStore] save failed: " + e.Message);
-            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-        }
+        // chats.json carries every turn's process card and can be >100KB; atomic replace keeps
+        // a crash / force-kill mid-write from truncating the whole history.
+        PetFileUtil.WriteAllTextAtomic(FilePath, JsonConvert.SerializeObject(data, Formatting.Indented), "ChatStore");
     }
 
     /// <summary>Conversations ordered by recency (newest first).</summary>

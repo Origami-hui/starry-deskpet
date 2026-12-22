@@ -1567,46 +1567,9 @@ public class PetSettingsPanel : MonoBehaviour
     /// <summary>Refresh the 「DSH 运行时」 row: install state, progress and action button.</summary>
     private void RefreshDshRuntimeRow()
     {
-        if (dshRuntimeLabel == null) return;
         bool dshOn = config != null && config.BrainEnabled;
-        var installer = PetDshRuntimeInstaller.Instance;
-        bool ready = installer.IsInstalled;
-        bool busy = installer.IsBusy;
-        bool failed = installer.Phase == DshRuntimeInstallPhase.Failed;
-
-        string status = installer.StatusText();
-        string key = dshOn + "|" + status + "|" + ready + "|" + busy + "|" + failed;
-        if (key == lastRuntimeText) return;
-        lastRuntimeText = key;
-
-        if (!dshOn)
-        {
-            dshRuntimeLabel.text = ready ? "已就绪（DSH 未启用）" : "未启用 DSH";
-            dshRuntimeLabel.color = PetUIFactory.TextFaint;
-        }
-        else
-        {
-            dshRuntimeLabel.text = status;
-            dshRuntimeLabel.color = ready ? PetUIFactory.Ok
-                : (failed ? PetUIFactory.Danger : (busy ? PetUIFactory.Accent : PetUIFactory.TextFaint));
-        }
-
-        if (dshRuntimeBtnLabel != null)
-        {
-            if (!dshOn) dshRuntimeBtnLabel.text = "初始化";
-            else if (ready) dshRuntimeBtnLabel.text = "已安装";
-            else if (busy) dshRuntimeBtnLabel.text = "…";
-            else if (failed) dshRuntimeBtnLabel.text = "重试";
-            else dshRuntimeBtnLabel.text = "初始化";
-        }
-        if (dshRuntimeBtn != null)
-        {
-            bool clickable = dshOn && !busy && !ready;
-            dshRuntimeBtn.interactable = clickable;
-            var cg = dshRuntimeBtn.GetComponent<CanvasGroup>();
-            if (cg == null) cg = dshRuntimeBtn.gameObject.AddComponent<CanvasGroup>();
-            cg.alpha = clickable ? 1f : (dshOn ? 0.45f : 0.35f);
-        }
+        lastRuntimeText = PetDshRuntimeRowUi.Refresh(dshRuntimeLabel, dshRuntimeBtn, dshRuntimeBtnLabel,
+            dshOn, "已就绪（DSH 未启用）", "未启用 DSH", "初始化", false, lastRuntimeText);
     }
 
     private static void SetButtonEnabled(Button btn, bool enabled)

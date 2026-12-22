@@ -26,6 +26,8 @@ public class ChatController : MonoBehaviour
     public event Action<string> OnSpokenText;                // final clean text to speak (TTS)
     public event Action<string, Dictionary<string, string>> OnAction; // play_motion / open_url ...
     public event Action<HarnessStatus> OnBackendStatus;
+    /// <summary>User-facing toast from the backend registry, e.g. "已切换到本地大模型…" (title, message).</summary>
+    public event Action<string, string> OnBackendNotice;
     /// <summary>Normalized in-turn process entries (reasoning / tool calls / errors / status).</summary>
     public event Action<HarnessTraceEvent> OnTrace;
     /// <summary>
@@ -224,7 +226,7 @@ public class ChatController : MonoBehaviour
             {
                 if (config.harness.sessionId != id) { config.harness.sessionId = id; config.Save(); }
             },
-            Notify = (title, msg) => OnBackendStatus?.Invoke(HarnessStatus.Error)
+            Notify = (title, msg) => OnBackendNotice?.Invoke(title, msg)
         };
     }
 

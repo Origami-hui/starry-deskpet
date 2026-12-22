@@ -163,11 +163,11 @@ public static class VolcengineAsr
             try { o = JObject.Parse(msg); }
             catch { continue; }
 
-            string type = Str(o["type"]);
+            string type = PetJson.Str(o["type"]);
             if (type == "session.created") return true;
             if (type == "error" || type == "session.failed")
             {
-                result.Error = Explain("火山流式识别错误", Str((o["error"] as JObject)?["message"]));
+                result.Error = Explain("火山流式识别错误", PetJson.Str((o["error"] as JObject)?["message"]));
                 return false;
             }
         }
@@ -187,15 +187,15 @@ public static class VolcengineAsr
             try { o = JObject.Parse(msg); }
             catch { continue; }
 
-            string type = Str(o["type"]);
+            string type = PetJson.Str(o["type"]);
             if (type == "conversation.item.input_audio_transcription.completed")
             {
-                string t = Str(o["transcript"]);
+                string t = PetJson.Str(o["transcript"]);
                 if (!string.IsNullOrEmpty(t)) sb.Append(t);
             }
             else if (type == "conversation.item.input_audio_transcription.partial")
             {
-                partial = Str(o["partial_transcript"]);
+                partial = PetJson.Str(o["partial_transcript"]);
             }
             else if (type == "session.closed")
             {
@@ -204,7 +204,7 @@ public static class VolcengineAsr
             else if (type == "error" || type == "session.failed")
             {
                 if (string.IsNullOrEmpty(result.Error))
-                    result.Error = Explain("火山流式识别错误", Str((o["error"] as JObject)?["message"]));
+                    result.Error = Explain("火山流式识别错误", PetJson.Str((o["error"] as JObject)?["message"]));
                 break;
             }
         }
@@ -246,11 +246,6 @@ public static class VolcengineAsr
     }
 
     // ---------------------------------------------------------------- helpers
-
-    private static string Str(JToken token)
-    {
-        return token == null || token.Type == JTokenType.Null ? "" : token.ToString();
-    }
 
     /// <summary>Turns Volcano's numeric codes into an actionable sentence for the chat panel.</summary>
     public static string Translate(int code, string message)

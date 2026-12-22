@@ -1,0 +1,67 @@
+# ---------------------------------------------------------------
+# Starry Desk Pet - Git ignore
+# ---------------------------------------------------------------
+
+# Unity generated caches / IDE / logs
+[Ll]ibrary/
+[Tt]emp/
+[Oo]bj/
+[Ll]ogs/
+[Uu]ser[Ss]ettings/
+[Mm]emoryCaptures/
+[Rr]ecordings/
+*.csproj
+*.unityproj
+*.sln
+*.suo
+*.user
+*.userprefs
+*.pidb
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+sysinfo.txt
+*.log
+
+# Build output, release packages and local test folders
+# (Build/*.py, *.sh, *.spec stay tracked as build tooling)
+/Build/*
+!/Build/*.py
+!/Build/*.spec
+!/Build/*.sh
+!/Build/*.md
+/Release/
+/StarryDeskPet-Windows-x64/
+/*.zip
+/DevAnimBundles/
+/Shots/
+
+# Raw / staging animation sources (hundreds of MB).
+# Imported clips, controllers and the bundled pet-animations are tracked.
+/Assets/Pet/Animations/Dev/
+/Assets/Pet/Animations/IMPORT_ANIM/
+/Assets/Pet/Animations/Dev.meta
+/Assets/Pet/Animations/IMPORT_ANIM.meta
+
+# Runtime temp files under StreamingAssets
+/Assets/StreamingAssets/pet-tools/__pycache__/
+/Assets/StreamingAssets/pet-tools/pet_mcp_debug.log
+/Assets/StreamingAssets/voice/tmp/
+
+# WorkBuddy local memory (may contain personal notes / API keys)
+/.workbuddy/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+
+# Local editor backups
+*.bak
+*.bak_*
+ProjectSettings/*.bak*

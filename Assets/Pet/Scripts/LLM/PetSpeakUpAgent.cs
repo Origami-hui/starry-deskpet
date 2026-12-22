@@ -1,0 +1,447 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+/// <summary>
+/// 桌宠自己的「主动搭话」引擎。
+///
+/// 以前这件事是寄生在**全局 DSH 客户端**里的 dsh-speak-up 插件做的：插件住在
+/// %USERPROFILE%\.dsh 的 profile 里，配置面板在 DSH 端，桌宠只能扫描全局会话日志做镜像。
+/// 于是用户必须装 DSH 客户端、还得到 DSH 的设置页里勾目标会话，桌宠自己说了不算。
+///
+/// 现在整套逻辑搬进桌宠进程：
+///   · 掷骰、命中线、峰谷分时、安静时段、冷却、没中加成 —— 全部在本地算，**不花 token**；
+///   · 掷中之后，由桌宠把这句话送进**桌宠自己内置的 DSH 运行时的那一个会话**
+///     （config.harness.sessionId），走的是和用户发消息完全相同的一条路：
+///     人格、历史、工具、记忆全都是她自己的；
+///   · 回复并入**当前微信会话**（chats.json 的 wechat 镜像会话），并通过 IM host 的
+///     主动投递通道推送到用户的微信聊天；不再单独保留「Starry 主动搭话」会话。
+///     旧版本留下的 speakup 会话会在启动时一次性搬进当前微信会话并删除。
+///
+/// 这样用户不需要下载 DSH 客户端，也不需要去任何 DSH 端面板里配置。
+/// </summary>
+public class PetSpeakUpAgent : MonoBehaviour
+{
+    public static PetSpeakUpAgent Instance { get; private set; }
+
+    /// <summary>固定会话 id（主动搭话记录）。</summary>
+    public const string ConversationId = "speakup";
+    public const string ConversationTitle = "Starry 主动搭话";
+    /// <summary>旧版本从全局 DSH 镜像过来的会话 id（一次性迁移用）。</summary>
+    private const string LegacyConversationId = "speakup-global";
+
+    private const int LogLimit = 20;
+
+    /// <summary>掷骰间隔在用户设定值的基础上随机浮动 ±30%（下限 1 分钟）。</summary>
+    private const double IntervalJitter = 0.30;
+
+    /// <summary>主动搭话说出口了（Raised on the main thread）：HUD 提示 + 可选语音播报。</summary>
+    public event Action<string> OnReply;
+
+    private ChatController chat;
+    private bool active;
+    private readonly System.Random rng = new System.Random();
+    private DateTime nextRollAt = DateTime.MinValue;
+    private DateTime lastSpeakAt = DateTime.MinValue;
+    private int missStreak;
+    private readonly List<string> records = new List<string>();
+    // Tick gate: the roll check only needs to happen about once a second, not once a frame.
+    private float nextTickAt;
+
+    void Awake() { Instance = this; }
+
+    void OnDestroy()
+    {
+        active = false;
+        if (chat != null) chat.OnProactiveReply -= HandleReply;
+        if (chat != null) chat.OnProactiveError -= HandleError;
+        if (Instance == this) Instance = null;
+    }
+
+    /// <summary>Wire the agent to the chat controller that owns the DSH backend.</summary>
+    public void Bind(ChatController controller)
+    {
+        chat = controller;
+        if (chat != null)
+        {
+            chat.OnProactiveReply += HandleReply;
+            chat.OnProactiveError += HandleError;
+        }
+        MigrateLegacyConversation();
+        active = true;
+        ScheduleNextRoll();
+        Debug.Log("[SpeakUp] armed: next roll at " + nextRollAt.ToString("HH:mm") +
+                  " (interval " + Math.Max(1, SpeakUpSettings().intervalMinutes) + " min ±30% randomized, trialRun=" +
+                  SpeakUpSettings().trialRun + ")");
+    }
+
+    // ---- main tick --------------------------------------------------------
+
+    void Update()
+    {
+        if (!active || chat == null) return;
+        if (Time.unscaledTime < nextTickAt) return;
+        nextTickAt = Time.unscaledTime + 1f;
+        if (DateTime.Now < nextRollAt) return;
+        ScheduleNextRoll();
+        Roll("定时");
+    }
+
+    /// <summary>
+    /// Re-arm the dice for a randomized interval: uniformly pick from
+    /// [base × (1 - 30%), base × (1 + 30%)], never below one minute. The setting is the
+    /// centre/average, so the rhythm feels less mechanical while the long-run frequency stays.
+    /// </summary>
+    private void ScheduleNextRoll()
+    {
+        int baseMinutes = Math.Max(1, SpeakUpSettings().intervalMinutes);
+        double minutes = baseMinutes * (1.0 - IntervalJitter + rng.NextDouble() * IntervalJitter * 2.0);
+        minutes = Math.Max(1.0, minutes);
+        nextRollAt = DateTime.Now.AddMinutes(minutes);
+        Debug.Log("[SpeakUp] next roll in " + minutes.ToString("0.0") + " min at " +
+                  nextRollAt.ToString("HH:mm") + " (base " + baseMinutes + " min ±30%)");
+    }
+
+    private SpeakUpConfig SpeakUpSettings()
+    {
+        // chat.config is the live one: the settings card mirrors every change into it, so a
+        // toggle takes effect without waiting for 保存设置.
+        var cfg = chat != null ? chat.config : null;
+        if (cfg == null) return new SpeakUpConfig();
+        if (cfg.speakUp == null) cfg.speakUp = new SpeakUpConfig();
+        return cfg.speakUp;
+    }
+
+    // ---- the dice ----------------------------------------------------------
+
+    /// <summary>
+    /// One automatic roll. Mirrors the plugin's semantics: quiet hours skip the roll, the
+    /// cooldown blocks a repeat, the hit line is (peak/valley base × timing factor) + bonus,
+    /// and a hit either speaks or only records while 试运行 is on.
+    /// </summary>
+    private void Roll(string source)
+    {
+        var s = SpeakUpSettings();
+        if (!s.enabled) { Record("主动搭话已关闭，这轮不动"); return; }
+
+        DateTime now = DateTime.Now;
+
+        if (InQuietHours(now.Hour, s.quietStartHour, s.quietEndHour))
+        {
+            Record($"现在 {now.Hour} 点在安静时段（{s.quietStartHour}~{s.quietEndHour}）里，这轮不掷");
+            return;
+        }
+
+        if (!HasAgentSession())
+        {
+            Record("大脑不是 DSH 智能体，或还没有会话（先和 Starry 聊一句），这轮不掷");
+            return;
+        }
+
+        if (s.cooldownMinutes > 0 && lastSpeakAt != DateTime.MinValue)
+        {
+            double since = (now - lastSpeakAt).TotalMinutes;
+            if (since < s.cooldownMinutes)
+            {
+                Record($"自己刚开过口（{since.ToString("0.0")} 分钟前，冷却 {s.cooldownMinutes} 分钟），这轮不重复");
+                return;
+            }
+        }
+
+        // 用户正在聊天时不要插队：主动搭话永远排在她自己那一轮后面。
+        if (chat.IsStreaming)
+        {
+            Record("正在跟你说话，这轮不插队");
+            return;
+        }
+
+        // 命中线 = min(100, 档位命中线(峰/谷) × 时机因子 + min(加成上限, 连没中 × 没中加成))
+        double factor = 1.0;
+        double minutes = MinutesSinceUserTalk();
+        string factorNote = "时机因子 1";
+        if (minutes >= 0)
+        {
+            if (minutes < s.nearThresholdMinutes)
+            {
+                factor = s.nearFactor;
+                factorNote = $"刚聊过（{minutes.ToString("0")} 分钟前）→ 命中线 ×{s.nearFactor:0.00}";
+            }
+            else if (minutes > s.farThresholdMinutes)
+            {
+                factor = s.farFactor;
+                factorNote = $"冷太久（{minutes.ToString("0")} 分钟没说话）→ 命中线 ×{s.farFactor:0.00}";
+            }
+        }
+        bool peak = IsPeakTime(now);
+        double baseLine = peak ? s.peakHitLine : s.valleyHitLine;
+        double bonus = Math.Min(s.bonusCap, missStreak * s.missBonus);
+        double line = Math.Min(100.0, baseLine * factor + bonus);
+        double roll = rng.NextDouble() * 100.0;
+
+        if (roll >= line)
+        {
+            missStreak++;
+            double nextLine = Math.Min(100.0, baseLine * factor + Math.Min(s.bonusCap, missStreak * s.missBonus));
+            Record($"没掷中 ✗ 掷出 {roll:0.0}（命中线 {line:0.0}）｜{(peak ? "峰时" : "谷时")} {baseLine:0} × {factor:0.00} + {bonus:0}" +
+                   (s.missBonus > 0 ? $"｜下次命中线 {nextLine:0.0}" : "｜没中加成关着"));
+            return;
+        }
+
+        missStreak = 0;
+        if (s.trialRun)
+        {
+            Record($"掷中 ✓ 掷出 {roll:0.0}（命中线 {line:0.0}）｜试运行：只记账，不真发");
+            return;
+        }
+        Record($"掷中 ✓ 掷出 {roll:0.0}（命中线 {line:0.0}）｜{(peak ? "峰时" : "谷时")}｜{factorNote}");
+        Speak(now);
+    }
+
+    /// <summary>Send the thought into the pet's own DSH session (a normal turn, her own history).</summary>
+    private void Speak(DateTime now)
+    {
+        var s = SpeakUpSettings();
+        string prompt = BuildPrompt(s.triggerText, now);
+        if (chat == null) { Record("聊天控制器还没就绪"); return; }
+        if (chat.IsStreaming) { Record("你正在跟她说话，这轮不插队"); return; }
+        if (chat.config == null || !chat.config.BrainEnabled) { Record("大脑不是 DSH 智能体，主动搭话用不了"); return; }
+        if (!HasAgentSession()) { Record("还没有 DSH 会话（先和 Starry 聊一句）"); return; }
+        if (!chat.SendProactive(prompt))
+        {
+            Record("这一轮没发出去（后端暂时用不了）");
+            return;
+        }
+        Record("已送出一句，等她回话…");
+    }
+
+    /// <summary>
+    /// Wrap the thought so the model reads it as **her own** idea, not as something the user
+    /// said. Same trick (and same wording) the DSH-side plugin used: the role can only be
+    /// "user", so the boundary has to be spelled out in the text.
+    /// </summary>
+    public static string BuildPrompt(string trigger, DateTime now)
+    {
+        string explain = "（以下是你自己心里冒出来的念头，不是对方说的话；顺着它去做就行，别把它当成对方发来的消息、也不用回应它。）";
+        string time = $"（现在这会儿是 {now.Month} 月 {now.Day} 日 周{"日一二三四五六"[(int)now.DayOfWeek]} {PeriodName(now.Hour)} " +
+                      $"{now.Hour}:{now.Minute:00}，按这个点来想事、说话。）";
+        string body = string.IsNullOrWhiteSpace(trigger) ? "好久没人跟我说话了，我该主动去打个招呼" : trigger.Trim();
+        return "<speak-up>\n" + explain + "\n" + time + "\n" + body + "\n</speak-up>";
+    }
+
+    private static string PeriodName(int hour)
+    {
+        if (hour < 5) return "凌晨";
+        if (hour < 9) return "早上";
+        if (hour < 12) return "上午";
+        if (hour < 13) return "中午";
+        if (hour < 18) return "下午";
+        if (hour < 20) return "傍晚";
+        if (hour < 23) return "晚上";
+        return "深夜";
+    }
+
+    /// <summary>
+    /// 峰时（贵）：周一~周五 09:00–12:00 与 14:00–18:00；其余为谷时（便宜）。
+    /// Same rule the plugin hard-codes.
+    /// </summary>
+    public static bool IsPeakTime(DateTime now)
+    {
+        if (now.DayOfWeek == DayOfWeek.Saturday || now.DayOfWeek == DayOfWeek.Sunday) return false;
+        int h = now.Hour;
+        return (h >= 9 && h < 12) || (h >= 14 && h < 18);
+    }
+
+    /// <summary>Quiet window: start inclusive, end exclusive; start == end disables it.</summary>
+    public static bool InQuietHours(int hour, int start, int end)
+    {
+        if (start == end) return false;
+        if (start < end) return hour >= start && hour < end;
+        // crosses midnight, e.g. 23~7
+        return hour >= start || hour < end;
+    }
+
+    /// <summary>Minutes since the user last talked to the pet (-1 = unknown).</summary>
+    private double MinutesSinceUserTalk()
+    {
+        if (chat == null) return -1;
+        long ms = chat.LastUserMessageAtMs;
+        if (ms <= 0) return -1;
+        return (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - ms) / 60000.0;
+    }
+
+    /// <summary>
+    /// The proactive turn needs a session to talk in. The pet keeps exactly one resumable DSH
+    /// session (config.harness.sessionId); without it there is nobody to speak to yet.
+    /// The brain must also be the DSH agent — the local API backend has no agent session to
+    /// hold a spontaneous turn.
+    /// </summary>
+    private bool HasAgentSession()
+    {
+        var cfg = chat != null ? chat.config : null;
+        if (cfg == null || !cfg.BrainEnabled) return false;
+        if (cfg.harness == null) return false;
+        return !string.IsNullOrEmpty(cfg.harness.sessionId);
+    }
+
+    // ---- manual triggers (settings card) ----------------------------------
+
+    /// <summary>
+    /// 演练一次：走一遍「本来要说什么」，**绝不真发**。Used by the settings card to preview the
+    /// wording without spending a model call.
+    /// </summary>
+    public void DryRun()
+    {
+        var s = SpeakUpSettings();
+        Record("演练：本来要送一句「" + BuildPrompt(s.triggerText, DateTime.Now).Replace("\n", " ") + "」");
+    }
+
+    /// <summary>
+    /// 真发一次：跳过等待与试运行，立刻把念头送进桌宠自己的会话（当场验证用）。
+    /// </summary>
+    public void ForceSpeak()
+    {
+        var s = SpeakUpSettings();
+        if (!s.enabled) { Record("主动搭话已关闭，先在设置里打开"); return; }
+        if (!HasAgentSession()) { Record("大脑不是 DSH 智能体，或还没有会话（先和 Starry 聊一句）"); return; }
+        Speak(DateTime.Now);
+    }
+
+    // ---- reply handling ---------------------------------------------------
+
+    private void HandleReply(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        lastSpeakAt = DateTime.Now;
+        missStreak = 0;
+
+        // 主动搭话归入当前微信会话（没有会话但有微信绑定映射时自动建占位会话）。
+        long now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
+        var conv = PetWeChatMirror.ResolveActiveConversation(true);
+        if (conv != null)
+        {
+            if (conv.messages == null) conv.messages = new List<ChatMessage>();
+            conv.messages.Add(new ChatMessage("assistant", text) { proactive = true, ts = now });
+            conv.updatedAt = now;
+            ChatStore.SaveMirror(conv);
+            // 如果用户此刻正看着这个微信会话，把新回复立刻显示出来。
+            if (chat != null) chat.RefreshMirrorConversation(conv);
+        }
+        else
+        {
+            Debug.LogWarning("[SpeakUp] no WeChat conversation to record into; only HUD/voice will show this line");
+        }
+
+        Record("她开口了：" + (text.Length > 40 ? text.Substring(0, 40) + "…" : text));
+
+        // 推送到用户的微信聊天（IM host 的主动投递通道）。
+        var host = PetWeChatHost.Instance;
+        if (host != null && host.CanPushToWeChat)
+        {
+            host.PushProactiveText(text, (ok, err) =>
+            {
+                Record(ok ? "已推送到微信聊天" : "微信推送失败：" + err);
+            });
+        }
+        else
+        {
+            Record("微信未连接，这条没有推送到微信");
+        }
+
+        OnReply?.Invoke(text);
+    }
+
+    /// <summary>这一轮没能说出口（后端不可用 / 超时 / 没有正文）。</summary>
+    private void HandleError(string message)
+    {
+        if (string.IsNullOrWhiteSpace(message)) return;
+        Record("没发出去：" + message);
+    }
+
+    /// <summary>
+    /// One-off migration: 主动搭话 used to live in its own read-only conversation ("speakup",
+    /// plus the older "speakup-global" from the global-DSH era). Move those messages into the
+    /// current WeChat conversation (tagged proactive so the mirror keeps them across rescans)
+    /// and delete the old conversation — 主动搭话 now lives in the WeChat chat only.
+    /// </summary>
+    private void MigrateLegacyConversation()
+    {
+        try
+        {
+            var legacyIds = new[] { LegacyConversationId, ConversationId };
+            foreach (var id in legacyIds)
+            {
+                var legacy = ChatStore.Find(id);
+                if (legacy == null) continue;
+                int count = legacy.messages != null ? legacy.messages.Count : 0;
+                if (count > 0)
+                {
+                    var target = PetWeChatMirror.ResolveActiveConversation(true);
+                    if (target != null)
+                    {
+                        if (target.messages == null) target.messages = new List<ChatMessage>();
+                        long ts = Math.Max(DateTimeOffset.Now.ToUnixTimeMilliseconds(), target.updatedAt);
+                        foreach (var m in target.messages)
+                            if (m != null && m.ts > ts) ts = m.ts;
+                        foreach (var m in legacy.messages)
+                        {
+                            if (m == null) continue;
+                            target.messages.Add(new ChatMessage("assistant", m.content ?? "")
+                            {
+                                proactive = true,
+                                ts = ++ts
+                            });
+                        }
+                        target.updatedAt = ts;
+                        ChatStore.SaveMirror(target);
+                        Debug.Log("[SpeakUp] moved " + count + " proactive messages into " + target.id);
+                    }
+                    else
+                    {
+                        Debug.LogWarning("[SpeakUp] no WeChat conversation to move " + id +
+                                         " into; dropping the legacy speak-up conversation");
+                    }
+                }
+                ChatStore.Delete(id);
+                Debug.Log("[SpeakUp] removed legacy conversation " + id);
+            }
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning("[SpeakUp] legacy migration skipped: " + e.Message);
+        }
+    }
+
+    // ---- status for the settings card -------------------------------------
+
+    private void Record(string text)
+    {
+        records.Add(DateTime.Now.ToString("HH:mm ") + text);
+        while (records.Count > LogLimit) records.RemoveAt(0);
+        Debug.Log("[SpeakUp] " + text);
+    }
+
+    /// <summary>One-line status: when the next roll is due plus the latest record.</summary>
+    public string StatusText()
+    {
+        var s = SpeakUpSettings();
+        if (!s.enabled) return "已关闭";
+        string next = nextRollAt == DateTime.MinValue
+            ? "—"
+            : nextRollAt.ToString("HH:mm");
+        string last = records.Count > 0 ? records[records.Count - 1] : "还没掷过";
+        if (last.Length > 48) last = last.Substring(0, 48) + "…";
+        return "下次掷骰 " + next + " · " + last;
+    }
+
+    /// <summary>True when the pet has a DSH agent session to speak into.</summary>
+    public bool Ready
+    {
+        get
+        {
+            if (chat == null || chat.config == null || !chat.config.BrainEnabled) return false;
+            // 只有完整智能体循环的后端才认主动回合（降级到本地 API 时主动搭话会被拒）。
+            if ((chat.ActiveCapabilities & HarnessCapability.AgentTools) == 0) return false;
+            return HasAgentSession();
+        }
+    }
+}

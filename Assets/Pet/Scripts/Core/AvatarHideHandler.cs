@@ -1,0 +1,518 @@
+using UnityEngine;
+
+/// <summary>
+/// Edge hide: carrying the pet to the OUTER left or right edge of the desktop plays the
+/// edge-cling clip (PET_HIDE_SHOW_LOOP_LEFT / PET_HIDE_SHOW_LOOP_RIGHT, wired as the animator's
+/// Hide Left / Hide Right states through the HideLeft / HideRight bools), keeps the character
+/// flush against that edge, then hides the pet window to the tray. Showing it again from the
+/// tray steps it inwards so it does not immediately hide itself again.
+///
+/// With multiple monitors only the leftmost monitor's left edge and the rightmost monitor's
+/// right edge count; inner borders between monitors are ignored.
+///
+/// The old implementation of this component moved the native window and snapped to window
+/// rectangles. That belonged to the single-monitor window era; the host now covers the whole
+/// virtual desktop and the character lives in a logical rectangle (PetWindowLayout), so the
+/// edge test and the placement are both done in desktop pixels through the layout.
+/// </summary>
+public class AvatarHideHandler : MonoBehaviour
+{
+    [Tooltip("How close (desktop px) the character's silhouette has to come to the outer screen edge while being carried before it clings and hides. Sub-pixel on purpose: the edge should only catch a character that is dragged right up to the border.")]
+    public float snapThresholdPx = 0.5f;
+
+    [Tooltip("Fallback seconds used only when the Hide state's clip length cannot be read from the animator. Normally the full edge-cling clip plays before the pet is hidden.")]
+    public float hideDelaySeconds = 2.0f;
+
+    [Tooltip("How far (desktop px) the pet is moved inward when shown again from the tray, so the edge trigger does not fire again immediately. Generous because the cling pose sits further inward than the standing pose: the restore also has to undo that shift.")]
+    public float restoreInsetPx = 170f;
+
+    [Tooltip("Extra push towards the screen edge while clinging, in desktop px. Positive = further out (closer to the border), negative = back in. Mirrors PetConfig.edgeAlignOffsetPx and is applied on top of the hips-anchor compensation. Fixed at 120 px now that the debug slider is gone.")]
+    public float alignOffsetPx = 0f;
+
+    // Silhouette drift under this many desktop pixels is ignored while hanging on the edge,
+    // so sub-pixel bound jitter cannot make the character tremble.
+    private const float EdgeAlignDeadbandPx = 0.5f;
+
+    // How far (desktop px) the pet has to be carried AWAY from the edge during a drag before
+    // the edge catch arms itself. A drag that starts inside the trigger zone (pet restored
+    // from the tray, or launched at a saved edge position) must not re-cling until the user
+    // has pulled it clear first.
+    private const float RearmClearancePx = 24f;
+
+    private enum Side { None, Left, Right }
+
+    private Animator animator;
+    private AvatarAnimatorController controller;
+    private PetBodyDragHandle dragHandle;
+
+    private readonly int hideLeftHash = Animator.StringToHash("HideLeft");
+    private readonly int hideRightHash = Animator.StringToHash("HideRight");
+
+    private Side side = Side.None;          // active cling sequence (window still visible)
+    private Side hiddenSide = Side.None;    // side recorded when the window was hidden
+    private bool hiddenByEdge;
+    private bool restorePending;            // FinishHide already moved the origin inward
+    private bool snapArmed;                 // drag has carried the pet clear of the edge
+    // The drag that was already holding the pet when the edge caught it stays pinned: it is the
+    // gesture that triggered the cling. A NEW drag while the cling/hide clip is playing means
+    // the user changed their mind and must cancel the hide and hand the pet back to the pointer.
+    private bool dragAtCatch;
+    private float hideAt;
+    private bool hideClockStarted;          // the Hide Left/Right state has been entered
+    private float hideFallbackAt;           // start the fallback clock if the state never arrives
+    private float hideClipLength;
+    private Vector2 edgeOrigin;
+
+    private float leftEdge, rightEdge;
+    private bool edgesValid;
+    private float nextEdgeCheckAt;
+    private float nextSideLog;
+
+    // Hips screen anchor captured at the instant the edge catch fires. The cling clip is
+    // authored around a different root (RootT.x ~0.376 vs standing ~-0.32) and with a slight
+    // body rotation, so the visible body slides inward once the clip blends in. Pinning the
+    // hips back to this anchor cancels that slide exactly, regardless of the model's layer or
+    // whether SkinnedMeshRenderer.bounds tracks the animation.
+    private bool hipsAnchorValid;
+    private float hipsAnchorDesktopX;
+
+    // edgeOrigin is the BASE origin: the pose-compensated position before the user's extra
+    // alignOffsetPx is added. The offset is applied as an absolute value each frame.
+    private bool edgeBaseValid;
+    private float appliedPushPx;
+
+    void Start()
+    {
+        // This component is injected onto the model by VRMLoader AFTER PetHUD.Start has
+        // already called ApplyAlign(config.edgeAlignOffsetPx), so that call missed this
+        // instance and the saved fine-tune stayed at the template's 0. Pull it here too.
+        var bootCfg = PetConfig.Load();
+        if (bootCfg != null) alignOffsetPx = bootCfg.edgeAlignOffsetPx;
+        Bind();
+        Debug.Log("[AvatarHideHandler] ready threshold=" + snapThresholdPx + "px delay=" + hideDelaySeconds +
+                  "s offset=" + alignOffsetPx.ToString("0") + "px bound=" + (animator != null && controller != null && dragHandle != null));
+    }
+
+    void OnEnable()
+    {
+        PetVisibility.Shown += OnPetShown;
+    }
+
+    void OnDisable()
+    {
+        PetVisibility.Shown -= OnPetShown;
+        ClearHideFlags();
+        side = Side.None;
+        hipsAnchorValid = false;
+        edgeBaseValid = false;
+        hideClockStarted = false;
+        hiddenSide = Side.None;
+        hiddenByEdge = false;
+        restorePending = false;
+        snapArmed = false;
+        dragAtCatch = false;
+    }
+
+    private void Bind()
+    {
+        if (animator == null) animator = GetComponent<Animator>();
+        if (animator == null) animator = FindObjectOfType<Animator>();
+        if (controller == null) controller = GetComponent<AvatarAnimatorController>();
+        if (controller == null) controller = FindObjectOfType<AvatarAnimatorController>();
+        if (dragHandle == null) dragHandle = FindObjectOfType<PetBodyDragHandle>();
+    }
+
+    private float nextBindAt;
+
+    void Update()
+    {
+        if (animator == null || controller == null || dragHandle == null)
+        {
+            // Runtime-injected avatar components may not exist yet on the first frames; poll
+            // for them at 4 Hz instead of running three full-scene FindObjectOfType scans every frame.
+            if (Time.unscaledTime < nextBindAt) return;
+            nextBindAt = Time.unscaledTime + 0.25f;
+            Bind();
+            if (animator == null || controller == null || dragHandle == null) return;
+        }
+
+        // The window was shown again (tray toggle, or anything else calling PetVisibility).
+        if (hiddenByEdge && PetVisibility.IsVisible)
+        {
+            OnPetShown();
+            return;
+        }
+
+        if (side != Side.None)
+        {
+            // User takeover: a fresh drag while the cling/hide clip is playing cancels the
+            // edge sequence. The drag that originally carried the pet into the edge is still
+            // pinned (dragAtCatch), because that is the gesture which triggered the cling;
+            // it must not cancel itself. Releasing that drag and pressing again starts a new
+            // one, which is exactly the "I changed my mind" gesture we want to honour.
+            if (!dragHandle.IsDragging)
+                dragAtCatch = false;
+            else if (!dragAtCatch)
+            {
+                CancelEdgeByDrag();
+                return;
+            }
+
+            // Keep the character pinned while the clip plays, even if the pointer moves or is
+            // released mid-animation.
+            //
+            // The cling clip is authored around its own root: compared with the standing pose
+            // that triggered the hide, its body sits noticeably further inward (the hide/show
+            // loop's RootT.x is ~0.32 units off the standing root, i.e. tens of desktop px on a
+            // 385 px tall pet). Pinning the trigger-time origin therefore left a big visible gap
+            // between the character and the screen border for the whole clip. Follow the current
+            // silhouette instead: whenever the pose pulls the outline away from the edge, slide
+            // the origin back out by exactly that gap. Motion that swings past the edge is fine -
+            // the desktop-sized host clips it at the monitor border, which reads as leaning into
+            // the edge rather than floating beside it.
+            var layout = PetWindowLayout.Instance;
+            float lastGap = float.NaN;
+            if (layout != null)
+            {
+                Vector2 baseOrigin = edgeOrigin;
+                float correction = 0f;
+                float pushNow = side == Side.Left ? -alignOffsetPx : alignOffsetPx;
+
+                // Primary: keep the hips bone pinned where it was the moment we caught the
+                // edge. The clip pulls the body inward by ~0.7 root units; the resulting
+                // on-screen drift is measured on a real bone, so it works for any avatar and
+                // any layer.
+                //
+                // The anchor is stored WITHOUT the user's fine-tune (base space) and the
+                // current push is subtracted from the live reading. That keeps the offset
+                // strictly additive: without this, the push shows up as "drift" on the very
+                // next frame and the compensation walks the origin right back, cancelling
+                // the slider completely.
+                if (animator != null && animator.isHuman)
+                {
+                    Transform hips = animator.GetBoneTransform(HumanBodyBones.Hips);
+                    Vector2 hipsNow;
+                    if (hips != null && layout.WorldToDesktop(hips.position, out hipsNow))
+                    {
+                        if (!hipsAnchorValid)
+                        {
+                            // Sample on the first cling frame instead of inside StartEdge:
+                            // the camera follows PetOrigin one frame behind, so sampling at
+                            // trigger time would read a stale hips position when the offset
+                            // moved the layout on the same frame.
+                            hipsAnchorDesktopX = hipsNow.x - pushNow;
+                            hipsAnchorValid = true;
+                        }
+                        float drift = hipsAnchorDesktopX - (hipsNow.x - pushNow);
+                        lastGap = drift;
+                        if (Mathf.Abs(drift) > EdgeAlignDeadbandPx) correction = drift;
+                    }
+                }
+
+                // Fallback: silhouette rect, for non-humanoid avatars only. When the hips
+                // anchor is active the body is already held in place, and a deliberate gap
+                // (a negative offset pulling the pet back in) must not be mistaken for drift.
+                if (!hipsAnchorValid && Mathf.Abs(correction) <= EdgeAlignDeadbandPx)
+                {
+                    Rect reach;
+                    if (layout.TryGetPetDesktopRect(out reach))
+                    {
+                        float gap = side == Side.Left ? reach.xMin - leftEdge : rightEdge - reach.xMax;
+                        lastGap = gap;
+                        if (gap > EdgeAlignDeadbandPx)
+                            correction = side == Side.Left ? -gap : gap;
+                    }
+                }
+
+                if (Mathf.Abs(correction) > EdgeAlignDeadbandPx)
+                    baseOrigin.x += correction;
+                edgeOrigin = baseOrigin;
+                edgeBaseValid = true;
+                // The user's fine-tune is applied as an absolute value, so moving the slider
+                // updates the pose immediately without ever accumulating into the base origin.
+                ApplyOffsetToLayout(layout);
+            }
+            if (dragHandle.IsDragging)
+                dragHandle.PinAt(layout != null ? layout.PetOrigin : edgeOrigin);
+
+            // Hide only after the whole cling clip has played once. The clip is authored as a
+            // loop, so the library's default transition is short and a fixed 2 s timer used to
+            // cut it off mid-gesture. Wait for the animator to actually enter Hide Left/Right,
+            // then run for the state's own length. If the controller has no such state (custom
+            // rigs), fall back to hideDelaySeconds.
+            if (!hideClockStarted)
+            {
+                AnimatorStateInfo st = animator.GetCurrentAnimatorStateInfo(0);
+                if (st.IsName("Hide Left") || st.IsName("Hide Right"))
+                {
+                    hideClockStarted = true;
+                    hideClipLength = st.length > 0.05f ? st.length : Mathf.Max(0.05f, hideDelaySeconds);
+                    hideAt = Time.unscaledTime + hideClipLength;
+                    Debug.Log("[AvatarHideHandler] hide clip started state=" + st.IsName("Hide Left") +
+                              " length=" + hideClipLength.ToString("0.00") + "s -> hide at +" + hideClipLength.ToString("0.00") + "s");
+                }
+                else if (Time.unscaledTime >= hideFallbackAt)
+                {
+                    hideClockStarted = true;
+                    hideClipLength = Mathf.Max(0.05f, hideDelaySeconds);
+                    hideAt = Time.unscaledTime + hideClipLength;
+                    Debug.LogWarning("[AvatarHideHandler] Hide state not reached, fallback timer " + hideClipLength.ToString("0.00") + "s");
+                }
+            }
+
+            if (Time.unscaledTime >= nextSideLog)
+            {
+                nextSideLog = Time.unscaledTime + 0.5f;
+                Debug.Log("[AvatarHideHandler] clinging side=" + side + " t=" + Time.unscaledTime.ToString("0.00") +
+                          (hideClockStarted ? " hideIn=" + (hideAt - Time.unscaledTime).ToString("0.00") + "s" : " hideIn=waiting-state") +
+                          " dragging=" + dragHandle.IsDragging +
+                          " edge=" + leftEdge.ToString("0") + "/" + rightEdge.ToString("0") +
+                          " gap=" + (float.IsNaN(lastGap) ? "no-bounds" : lastGap.ToString("0.0")) +
+                          " push=" + appliedPushPx.ToString("0.0") +
+                          " originX=" + (layout != null ? layout.PetOrigin.x.ToString("0") : "-") +
+                          "/" + edgeOrigin.x.ToString("0"));
+            }
+
+            if (hideClockStarted && Time.unscaledTime >= hideAt)
+            {
+                Debug.Log("[AvatarHideHandler] full hide clip finished (" + hideClipLength.ToString("0.00") + "s), hiding");
+                FinishHide();
+            }
+            return;
+        }
+
+        if (hiddenByEdge) return;
+        if (!dragHandle.IsDragging) { snapArmed = false; return; }
+        var l = PetWindowLayout.Instance;
+        if (l == null) return;
+
+        if (!edgesValid || Time.unscaledTime >= nextEdgeCheckAt) RefreshEdges();
+        if (!edgesValid) return;
+
+        Rect visual;
+        if (!l.TryGetPetDesktopRect(out visual))
+        {
+            Vector2 o = l.PetOrigin;
+            Vector2 sz = l.PetSize;
+            visual = new Rect(o.x, o.y, sz.x, sz.y);
+        }
+
+        float leftGap = visual.xMin - leftEdge;
+        float rightGap = rightEdge - visual.xMax;
+        float threshold = Mathf.Max(0f, snapThresholdPx);
+
+        // Re-snap guard: the edge only catches a pet that is carried INTO it. If the drag
+        // starts with the pet already inside the trigger zone, the user has to pull it clear
+        // (more than RearmClearancePx away) before the catch is armed again - otherwise a
+        // tiny nudge right after showing from the tray would immediately re-trigger the hide.
+        if (!snapArmed)
+        {
+            if (Mathf.Min(leftGap, rightGap) > RearmClearancePx)
+                snapArmed = true;
+            else
+                return;
+        }
+
+        if (leftGap <= threshold && leftGap <= rightGap)
+            StartEdge(Side.Left, leftEdge - visual.xMin, l);
+        else if (rightGap <= threshold)
+            StartEdge(Side.Right, rightEdge - visual.xMax, l);
+    }
+
+    private void RefreshEdges()
+    {
+        nextEdgeCheckAt = Time.unscaledTime + 0.5f;
+        var rects = PetMonitorInfo.Rects();
+        if (rects.Count == 0) { edgesValid = false; return; }
+        float min = float.PositiveInfinity, max = float.NegativeInfinity;
+        for (int i = 0; i < rects.Count; i++)
+        {
+            min = Mathf.Min(min, rects[i].xMin);
+            max = Mathf.Max(max, rects[i].xMax);
+        }
+        leftEdge = min;
+        rightEdge = max;
+        edgesValid = true;
+    }
+
+    private void StartEdge(Side which, float deltaX, PetWindowLayout layout)
+    {
+        Bind();
+        Vector2 origin = layout.PetOrigin;
+        origin.x += deltaX;
+        edgeOrigin = origin;          // base origin, before the user's fine-tune
+        edgeBaseValid = true;
+        snapArmed = false;
+        dragAtCatch = dragHandle != null && dragHandle.IsDragging;
+        side = which;
+        // Apply the fine-tune before sampling the hips so the anchor is captured at the final
+        // resting position (with the offset already baked in).
+        ApplyOffsetToLayout(layout);
+        if (dragHandle != null && dragHandle.IsDragging) dragHandle.PinAt(layout.PetOrigin);
+
+        // The anchor is sampled on the first cling frame (Update) rather than here, so the
+        // camera has caught up with the reposition above before the hips reading is taken.
+        hipsAnchorValid = false;
+
+        if (animator != null)
+        {
+            animator.SetBool(hideLeftHash, which == Side.Left);
+            animator.SetBool(hideRightHash, which == Side.Right);
+        }
+        hideClockStarted = false;
+        hideClipLength = 0f;
+        hideAt = float.MaxValue;
+        hideFallbackAt = Time.unscaledTime + 2.0f;
+        Debug.Log("[AvatarHideHandler] edge touch side=" + which + " base=" + origin +
+                  " final=" + layout.PetOrigin + " push=" + appliedPushPx.ToString("0.0") +
+                  " -> playing Hide " + which + " until its clip finishes" +
+                  " hipsAnchor=pending");
+    }
+
+    /// <summary>
+    /// A new drag interrupts the cling/hide sequence: stop the hide animation, leave the pet
+    /// where the user grabbed it (no positional jump) and let the drag handle follow the pointer
+    /// again. The animator's Hide Left/Right bools are cleared so the controller blends back to
+    /// the normal carried pose; PetDragBridge already reports isDragging from the live handle.
+    /// </summary>
+    private void CancelEdgeByDrag()
+    {
+        Side which = side;
+        Debug.Log("[AvatarHideHandler] drag interrupted edge animation side=" + which +
+                  " -> resume drag, hide cancelled");
+        side = Side.None;
+        hipsAnchorValid = false;
+        edgeBaseValid = false;
+        appliedPushPx = 0f;
+        hideClockStarted = false;
+        hideClipLength = 0f;
+        hideAt = float.MaxValue;
+        hideFallbackAt = 0f;
+        hiddenByEdge = false;
+        hiddenSide = Side.None;
+        restorePending = false;
+        dragAtCatch = false;
+        // Do not re-catch the same gesture: the user has to pull away from the edge first.
+        snapArmed = false;
+        ClearHideFlags();
+        if (dragHandle != null) dragHandle.ResumeFromPin();
+    }
+
+    private void FinishHide()
+    {
+        Side which = side;
+        side = Side.None;
+        hipsAnchorValid = false;
+        edgeBaseValid = false;
+        appliedPushPx = 0f;
+        hideClockStarted = false;
+        dragAtCatch = false;
+        hiddenSide = which;
+        hiddenByEdge = true;
+        restorePending = true;
+
+        // Move the pet to its "shown again" spot right now, while it is still invisible:
+        // the geometry keeper then persists the inward position instead of the clinging
+        // one (which sits past the border because of the align offset). Otherwise the next
+        // launch would start hugging the edge and any tiny drag would re-trigger the hide.
+        var layout = PetWindowLayout.Instance;
+        if (layout != null)
+        {
+            Vector2 restored = RestoredOrigin(layout, layout.PetOrigin, which);
+            layout.PetOrigin = restored;
+            Debug.Log("[AvatarHideHandler] restore point " + restored + " side=" + which +
+                      " push=" + alignOffsetPx.ToString("0") + " (recorded before hiding)");
+        }
+
+        Debug.Log("[AvatarHideHandler] hide clip finished, hiding to tray side=" + which);
+        if (dragHandle != null) dragHandle.CancelDrag();
+        PetVisibility.SetVisible(false);
+        Debug.Log("[AvatarHideHandler] hidden to tray at " + which + " edge visible=" + PetVisibility.IsVisible);
+    }
+
+    /// <summary>
+    /// Where the pet sits when shown again from the tray: moved inward from the given
+    /// (clinging) origin by restoreInsetPx. The user's align offset pushed the pet further
+    /// towards the border, so it has to be added back too, otherwise the restored spot ends
+    /// up almost on the trigger line and a small drag re-clings immediately.
+    /// </summary>
+    private Vector2 RestoredOrigin(PetWindowLayout layout, Vector2 from, Side which)
+    {
+        float inset = Mathf.Max(restoreInsetPx, layout.PetSize.x * 0.2f) + Mathf.Abs(alignOffsetPx);
+        Vector2 origin = from;
+        origin.x += which == Side.Left ? inset : -inset;
+        return origin;
+    }
+
+    /// <summary>Raised by PetVisibility when the window becomes visible again.</summary>
+    private void OnPetShown()
+    {
+        if (!hiddenByEdge && side == Side.None) return;
+        bool alreadyRestored = restorePending;
+
+        hiddenByEdge = false;
+        restorePending = false;
+        side = Side.None;
+        hipsAnchorValid = false;
+        edgeBaseValid = false;
+        hideClockStarted = false;
+        snapArmed = false;
+        dragAtCatch = false;
+        appliedPushPx = 0f;
+        ClearHideFlags();
+        if (dragHandle != null) dragHandle.CancelDrag();
+
+        var layout = PetWindowLayout.Instance;
+        if (layout != null && hiddenSide != Side.None && !alreadyRestored)
+        {
+            Vector2 origin = RestoredOrigin(layout, layout.PetOrigin, hiddenSide);
+            layout.PetOrigin = origin;
+            Debug.Log("[AvatarHideHandler] restored from " + hiddenSide + " edge, moved inward to " + origin);
+        }
+        hiddenSide = Side.None;
+    }
+
+    /// <summary>
+    /// True while the pet is being held at an edge (real cling). The geometry keeper ignores
+    /// positions during this window: they are transient pose-compensated positions past the
+    /// border and must not become the saved resting spot.
+    /// </summary>
+    public bool IsEdgeBusy { get { return side != Side.None; } }
+
+    /// <summary>
+    /// Applies the saved fine-tune offset. Positive pushes towards the active edge, negative
+    /// pulls back in. Takes effect on the next frame without a restart.
+    /// </summary>
+    public void ApplyAlign(float offsetPx)
+    {
+        alignOffsetPx = offsetPx;
+        if (side != Side.None && edgeBaseValid)
+        {
+            var layout = PetWindowLayout.Instance;
+            if (layout != null) ApplyOffsetToLayout(layout);
+        }
+    }
+
+    /// <summary>
+    /// Writes the base origin plus the user's fine-tune to the layout. Positive always means
+    /// "towards the border", so one slider works for both edges.
+    /// </summary>
+    private void ApplyOffsetToLayout(PetWindowLayout layout)
+    {
+        float push = side == Side.Left ? -alignOffsetPx : alignOffsetPx;
+        Vector2 desired = edgeOrigin;
+        desired.x += push;
+        // The hips anchor lives in base space and the frame loop subtracts the current push,
+        // so it needs no adjustment here: the offset stays additive across slider changes.
+        appliedPushPx = push;
+        if ((layout.PetOrigin - desired).sqrMagnitude > 0.0001f)
+            layout.PetOrigin = desired;
+    }
+
+    private void ClearHideFlags()
+    {
+        if (animator == null) return;
+        animator.SetBool(hideLeftHash, false);
+        animator.SetBool(hideRightHash, false);
+    }
+}

@@ -1,0 +1,363 @@
+using System;
+using System.IO;
+using System.Text;
+using UnityEngine;
+using Process = System.Diagnostics.Process;
+using ProcessStartInfo = System.Diagnostics.ProcessStartInfo;
+
+/// <summary>
+/// Owns the hidden DSH SDK runtime subprocess: locate the bundled exe, pass credentials only via
+/// environment variables, start with no window, supervise, and guarantee clean shutdown with no
+/// orphan process. If the exe is missing, availability is false so the registry degrades to Local.
+/// Launch contract (verified from python/sdk-runtime/README.md): the shipped exe is
+/// deepseek-harness-sdk-runtime-windows-x64[.exe]; it requires a non-empty DSH_HOME and reads
+/// DEEPSEEK_API_KEY from the environment. We drive it with `--profile sdk`.
+/// </summary>
+public class PetDshRuntime : IDisposable
+{
+    private Process process;
+    private Stream stdin;
+    private Stream stdout;
+    private string exePath;
+    private bool started;
+    private IntPtr runtimeJob = IntPtr.Zero;
+    private string pidFile;
+
+    public bool IsRunning { get { return started && process != null && !process.HasExited; } }
+    public Stream Stdin { get { return stdin; } }
+    public Stream Stdout { get { return stdout; } }
+
+    /// <summary>Locate the bundled runtime exe. Returns null if not shipped (=> graceful degrade).</summary>
+    public static string FindRuntime(string dir)
+    {
+        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return null;
+        string[] candidates =
+        {
+            "deepseek-harness-sdk-runtime-win-x64.exe",   // published wheel (0.2.3a3)
+            "deepseek-harness-sdk-runtime-windows-x64.exe",
+            "deepseek-harness-sdk-runtime-win-x64",
+            "deepseek-harness-sdk-runtime-windows-x64",
+            "dsh.exe",
+            "dsh"
+        };
+        foreach (var name in candidates)
+        {
+            string p = Path.Combine(dir, name);
+            if (File.Exists(p)) return p;
+        }
+        // Also check one level down (wheel layout: runtime/<platform>/).
+        foreach (var sub in Directory.GetDirectories(dir))
+        {
+            foreach (var name in candidates)
+            {
+                string p = Path.Combine(sub, name);
+                if (File.Exists(p)) return p;
+            }
+        }
+        return null;
+    }
+
+    public bool Start(string dir, string homeDir, string apiKey, string permissionMode,
+                      string personaPrompt = null, string toolsJson = null, string pythonOverride = null)
+    {
+        exePath = FindRuntime(dir);
+        if (exePath == null)
+        {
+            Debug.LogWarning("[DshRuntime] runtime exe not found in '" + dir + "'; DSH backend unavailable.");
+            return false;
+        }
+        if (!Directory.Exists(homeDir))
+        {
+            try { Directory.CreateDirectory(homeDir); }
+            catch (Exception e) { Debug.LogWarning("[DshRuntime] cannot create DSH_HOME: " + e.Message); return false; }
+        }
+
+        // The persona can only reach the runtime through a profile patch overlay: `initialize`
+        // has no system-prompt field (params are cwd/provider/model/approvalRequests), and the
+        // runtime ships its own prefix "You are a coding agent powered by the {{model}} model."
+        // Left alone, the pet answers "告诉我你的设定" by dumping env vars and config tables.
+        string patchPath = WritePersonaPatch(homeDir, personaPrompt);
+
+        // MCP tool bridge: mount a tiny stdio MCP server so the DSH agent can call set_emotion /
+        // play_motion via function calling. Fully optional - if no Python interpreter is found
+        // the DSH side simply has no extra tools (Local backend still has its own function calling).
+        string mcpPatchPath = WriteMcpPatch(homeDir, toolsJson, pythonOverride);
+
+        // --patch is repeatable; pass persona and tool patches together.
+        string patches = "";
+        if (!string.IsNullOrEmpty(patchPath)) patches += " --patch \"" + patchPath + "\"";
+        if (!string.IsNullOrEmpty(mcpPatchPath)) patches += " --patch \"" + mcpPatchPath + "\"";
+
+        pidFile = Path.Combine(homeDir, "dsh-sdk.pid");
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = exePath,
+                Arguments = "--profile sdk" + patches,
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+                WorkingDirectory = homeDir
+            };
+            psi.EnvironmentVariables["DSH_HOME"] = homeDir;
+            psi.EnvironmentVariables["DEEPSEEK_API_KEY"] = apiKey ?? "";
+            // Full access + no approval (拍板 D8/D9). Permission preset also applied on resume.
+            psi.EnvironmentVariables["DSH_PERMISSION_MODE"] = string.IsNullOrEmpty(permissionMode)
+                ? "danger-full-access" : permissionMode;
+
+            process = new Process { StartInfo = psi, EnableRaisingEvents = true };
+            process.ErrorDataReceived += (s, e) =>
+            {
+                if (!string.IsNullOrEmpty(e.Data) && !ContainsKey(e.Data))
+                    Debug.Log("[DSH] " + e.Data);
+            };
+            process.Exited += (s, e) => { started = false; };
+            PetProcessJob.ReapStalePid(pidFile);
+            bool ok = process.Start();
+            if (!ok) return false;
+            runtimeJob = PetProcessJob.Attach(process);
+            PetProcessJob.WritePidFile(pidFile, process);
+
+            stdin = process.StandardInput.BaseStream;
+            stdout = process.StandardOutput.BaseStream;
+            process.BeginErrorReadLine();
+            started = true;
+            Debug.Log("[DshRuntime] started: " + Path.GetFileName(exePath) + " pid=" + process.Id);
+            return true;
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning("[DshRuntime] start failed: " + e.Message);
+            Cleanup();
+            return false;
+        }
+    }
+
+    private static bool ContainsKey(string s)
+    {
+        return s != null && (s.IndexOf("sk-", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             s.IndexOf("api_key", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             s.IndexOf("apikey", StringComparison.OrdinalIgnoreCase) >= 0);
+    }
+
+    /// <summary>
+    /// Writes the per-launch profile patch that carries the pet's persona into the DSH runtime.
+    /// The patch is regenerated on every start (and therefore on every 保存设置), so editing it
+    /// by hand is pointless. Returns null when there is no persona to apply.
+    /// </summary>
+    internal static string WritePersonaPatch(string homeDir, string persona)
+    {
+        if (string.IsNullOrEmpty(persona) || persona.Trim().Length == 0) return null;
+        try
+        {
+            string path = Path.Combine(homeDir, "starry-persona.patch.yml");
+            var sb = new StringBuilder();
+            sb.AppendLine("# Generated by Starry Desk Pet on every launch — manual edits are overwritten.");
+            sb.AppendLine("# Baseline profile says \"You are a coding agent powered by the {{model}} model.\",");
+            sb.AppendLine("# which is why the pet sounded like a CLI tool. personaPrefix is the one supported");
+            sb.AppendLine("# hook for replacing that sentence with the user's 性格设定 (systemPrompt).");
+            sb.AppendLine("- id: system-prompt");
+            sb.AppendLine("  config:");
+            sb.Append("    personaPrefix: ").AppendLine(YamlQuote(persona.Trim()));
+            // No BOM: the Cordis entry-list YAML parser chokes on one.
+            File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+            return path;
+        }
+        catch (Exception e)
+        {
+            // A missing persona is cosmetic; the backend must still boot.
+            Debug.LogWarning("[DshRuntime] persona patch skipped: " + e.Message);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Generate the MCP patch that mounts pet_mcp_server.py as a stdio tool server for the DSH
+    /// agent. Writes the tool catalog to DSH_HOME and quotes all paths. Returns null (no tools)
+    /// when there is no Python interpreter or script - DSH degrades gracefully to no extra tools.
+    /// </summary>
+    private static string WriteMcpPatch(string homeDir, string toolsJson, string pythonOverride)
+    {
+        if (string.IsNullOrEmpty(toolsJson)) return null;
+
+        string python = FindPython(pythonOverride);
+        if (string.IsNullOrEmpty(python))
+        {
+            Debug.LogWarning("[DshRuntime] no Python found; DSH MCP tools not mounted (Local function calling still active).");
+            return null;
+        }
+
+        string script = Path.Combine(Application.streamingAssetsPath, "pet-tools", "pet_mcp_server.py");
+        if (!File.Exists(script))
+        {
+            Debug.LogWarning("[DshRuntime] pet_mcp_server.py missing at '" + script + "'; MCP tools not mounted.");
+            return null;
+        }
+
+        try
+        {
+            // Tool catalog consumed by the MCP server's tools/list.
+            string catalogPath = Path.Combine(homeDir, "pet-tools.json");
+            File.WriteAllText(catalogPath, toolsJson, new UTF8Encoding(false));
+
+            string patchPath = Path.Combine(homeDir, "starry-mcp.patch.yml");
+            var sb = new StringBuilder();
+            sb.AppendLine("# Generated by Starry Desk Pet on every launch - mounts the pet tool MCP server.");
+            sb.AppendLine("- id: mcp-manager");
+            sb.AppendLine("  config:");
+            sb.AppendLine("    servers:");
+            sb.AppendLine("      starry:");
+            sb.AppendLine("        transport: stdio");
+            sb.Append("        command: ").AppendLine(YamlQuote(NormalizePath(python)));
+            sb.Append("        args:").AppendLine();
+            sb.Append("          - ").AppendLine(YamlQuote(NormalizePath(script)));
+            sb.Append("          - ").AppendLine(YamlQuote(NormalizePath(catalogPath)));
+            // argv[2]: the single authoritative memory file (memories.jsonl).
+            sb.Append("          - ").AppendLine(YamlQuote(NormalizePath(PetMemoryStore.FilePath)));
+            sb.AppendLine("        enabled: true");
+            sb.AppendLine("        toolLoading: eager");
+            File.WriteAllText(patchPath, sb.ToString(), new UTF8Encoding(false));
+            Debug.Log("[DshRuntime] MCP tools patch written (python=" + python + ").");
+            return patchPath;
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning("[DshRuntime] MCP patch skipped: " + e.Message);
+            return null;
+        }
+    }
+
+    /// <summary>Forward slashes avoid YAML/Windows escaping surprises in the profile parser.</summary>
+    private static string NormalizePath(string p)
+    {
+        return (p ?? "").Replace('\\', '/');
+    }
+
+    /// <summary>
+    /// Find a usable Python interpreter. Order: explicit config override (set via env by the
+    /// settings panel), `py` launcher, PATH `python`, common WorkBuddy/system locations.
+    /// Returns an absolute path or null when none is available.
+    /// </summary>
+    private static string FindPython(string overridePath)
+    {
+        // Explicit override from settings (harness.pythonPath).
+        if (!string.IsNullOrEmpty(overridePath) && File.Exists(overridePath)) return overridePath;
+
+        // py launcher (Windows) - `py -3` resolves to any installed Python.
+        try
+        {
+            var py = new ProcessStartInfo("py", "-3 -c \"import sys;print(sys.executable)\"")
+            {
+                UseShellExecute = false, RedirectStandardOutput = true,
+                RedirectStandardError = true, CreateNoWindow = true
+            };
+            using (var p = Process.Start(py))
+            {
+                // ReadToEnd() has no timeout: a `py` App Execution Alias that opens the
+                // Store (or a stalled Python) used to freeze the Unity main thread here,
+                // making the 3s WaitForExit below unreachable.
+                PetCrashLogger.Mark("DSH_FIND_PYTHON");
+                var read = p.StandardOutput.ReadToEndAsync();
+                if (!p.WaitForExit(3000))
+                {
+                    try { p.Kill(); } catch { }
+                    PetCrashLogger.Mark("IDLE");
+                    return null;
+                }
+                string outp = "";
+                try { outp = read.Wait(500) ? read.Result.Trim() : ""; } catch { }
+                PetCrashLogger.Mark("IDLE");
+                if (p.ExitCode == 0 && File.Exists(outp)) return outp;
+            }
+        }
+        catch { }
+
+        // python on PATH.
+        foreach (var name in new[] { "python.exe", "python3.exe", "python" })
+        {
+            string found = FindOnPath(name);
+            if (!string.IsNullOrEmpty(found)) return found;
+        }
+        return null;
+    }
+
+    private static string FindOnPath(string name)
+    {
+        try
+        {
+            string path = Environment.GetEnvironmentVariable("PATH");
+            if (string.IsNullOrEmpty(path)) return null;
+            foreach (var dir in path.Split(Path.PathSeparator))
+            {
+                if (string.IsNullOrWhiteSpace(dir)) continue;
+                string full = Path.Combine(dir.Trim(), name);
+                if (File.Exists(full)) return full;
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    /// <summary>
+    /// Quotes arbitrary user text as a YAML double-quoted scalar. Newlines become \n escapes so a
+    /// multi-line persona stays one scalar; quotes/backslashes are escaped, control chars dropped.
+    /// </summary>
+    private static string YamlQuote(string s)
+    {
+        var sb = new StringBuilder(s.Length + 8);
+        sb.Append('"');
+        foreach (char c in s)
+        {
+            switch (c)
+            {
+                case '\\': sb.Append("\\\\"); break;
+                case '"': sb.Append("\\\""); break;
+                case '\n': sb.Append("\\n"); break;
+                case '\r': break;
+                case '\t': sb.Append("\\t"); break;
+                default:
+                    sb.Append(c < 0x20 ? ' ' : c);
+                    break;
+            }
+        }
+        sb.Append('"');
+        return sb.ToString();
+    }
+
+    /// <summary>Graceful shutdown: the bridge sends `shutdown` first; this waits then force-kills.</summary>
+    public void Shutdown(Action sendShutdownFrame)
+    {
+        if (process == null) return;
+        try
+        {
+            if (IsRunning && sendShutdownFrame != null) sendShutdownFrame();
+            if (IsRunning && !process.WaitForExit(2500))
+            {
+                process.Kill();
+                process.WaitForExit(2000);
+            }
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning("[DshRuntime] shutdown: " + e.Message);
+            try { if (process != null && !process.HasExited) process.Kill(); } catch { }
+        }
+        started = false;
+        Cleanup();
+    }
+
+    private void Cleanup()
+    {
+        try { stdin?.Close(); } catch { }
+        try { stdout?.Close(); } catch { }
+        stdin = null; stdout = null;
+        PetProcessJob.Close(ref runtimeJob);
+        PetProcessJob.DeletePidFile(pidFile);
+        process = null;
+    }
+
+    public void Dispose() { Shutdown(null); }
+}

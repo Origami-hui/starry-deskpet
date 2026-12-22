@@ -1,0 +1,85 @@
+"""Delta-sync the compiled player into an already extracted folder.
+
+Unity only rewrites a handful of files under StarryDeskPet_Data when the C# code or
+Resources change (typically Managed/Assembly-CSharp.dll plus resources.*). Copying just
+those changed files is enough to update an extracted install - no zip rebuild needed.
+
+Usage: python Build/sync_delta.py    (syncs Release and the user's test folder if present)
+"""
+import os
+import shutil
+import hashlib
+
+ROOT = r"E:\projects\Starry Desk Pet"
+BUILD = os.path.join(ROOT, "Build")
+TARGETS = [
+    os.path.join(ROOT, "Release"),
+    os.path.join(ROOT, "StarryDeskPet-Windows-x64", "StarryDeskPet"),
+]
+# Build-only files that must never be copied into a player folder.
+SKIP_TOP = {
+    "Shots", "build", "build_tmp", "dist", "asar_extract", "iconsrc", "vrm_backup",
+    "backup_host_20261219", "audio_probe", "SplashLauncher.exe", "SplashLauncher.spec",
+    "InsideOut.ico", "ProjectSettings.before_icon.asset",
+    "AvatarAnimatorControllerV2.backup.controller", "starry_expr_2048_backup.vrm",
+    "whiteform.ps1",
+}
+# Debug screenshots from transparency checks must never re-enter a player folder.
+ALPHA_DEBUG = {"alpha_check.png", "alpha_crop.png", "alpha_full_small.png"}
+# The user owns these; never overwrite them.
+SKIP_NAMES = {"SplashLauncher.exe", "启动桌宠.txt"} | ALPHA_DEBUG
+
+
+def md5(path):
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def player_files():
+    out = {}
+    for base, dirs, files in os.walk(BUILD):
+        rel = os.path.relpath(base, BUILD)
+        if rel == ".":
+            dirs[:] = [d for d in dirs if d not in SKIP_TOP]
+            files = [f for f in files if f not in SKIP_TOP and not f.endswith((".py", ".sh", ".log", ".cs", ".bak"))]
+        for f in files:
+            if f in SKIP_NAMES or f.endswith(".meta"):
+                continue
+            relpath = os.path.relpath(os.path.join(base, f), BUILD)
+            out[relpath] = os.path.join(base, f)
+    return out
+
+
+def sync(dst_root):
+    if not os.path.isdir(dst_root):
+        print("skip (missing target):", dst_root)
+        return
+    changed = 0
+    for name in ALPHA_DEBUG:
+        stale = os.path.join(dst_root, name)
+        if os.path.isfile(stale):
+            try:
+                os.unlink(stale)
+                print("removed stale", name, "from", dst_root)
+            except OSError:
+                pass
+    for rel, src in player_files().items():
+        dst = os.path.join(dst_root, rel)
+        if os.path.isfile(dst) and os.path.getsize(dst) == os.path.getsize(src) and md5(dst) == md5(src):
+            continue
+        # Never copy a target-owned launcher over the user's copy.
+        if os.path.basename(rel) in SKIP_NAMES:
+            continue
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copy2(src, dst)
+        print("updated", rel, os.path.getsize(src))
+        changed += 1
+    print("synced", dst_root, "changed=", changed)
+
+
+if __name__ == "__main__":
+    for t in TARGETS:
+        sync(t)

@@ -1,0 +1,1123 @@
+using System.Collections.Generic;
+using System.IO;
+using UnityEngine;
+using UnityEngine.UI;
+using SFB;
+
+/// <summary>
+/// Chat card (log + input + conversation management), rebuilt in code:
+/// header with the conversation title and close, a small toolbar, a streaming
+/// message log with light bubbles, and an input row. Draggable by its title bar.
+/// </summary>
+public class PetChatPanel
+{
+    private const float TitleH = 38f;
+    private const float ToolbarH = 30f;
+    private const float InputH = 34f;
+    // Breathing room below the input row, matching the 10px gap between the separator and the
+    // input above it, so the row no longer hugs the card's bottom edge.
+    private const float InputBottomPad = 10f;
+    // Bubbles no longer span the whole card: a narrower chip reads as a chat, and leaves a
+    // clear left/right gutter so the two speakers are distinguishable at a glance.
+    private const float BubbleWidth = 236f;
+
+    private const float ListTop = TitleH + 10f + ToolbarH + 8f;   // 86
+    private const float ListBottom = InputH + InputBottomPad + 14f;  // 58
+    // Pending-image chip: sits directly under the log. While it is visible the log bottom moves
+    // up by this height so the two never overlap.
+    private const float AttachRowH = 26f;
+    private const float AttachRowBottom = InputH + InputBottomPad + 13f;  // 57
+
+    private RectTransform root;
+    private PetPanelDrag drag;
+    private RectTransform logGo;
+    private RectTransform logContent;
+    private ScrollRect logScroll;
+    private InputField input;
+    private Text titleText;
+    private ChatController chat;
+    // Pending image for the next turn. Selected with the attach icon, cleared after send.
+    private string pendingImagePath;
+    private RectTransform attachRow;
+    private Image attachThumb;
+    private Text attachName;
+    private PetIconButton attachRemove;
+    private Texture2D pendingTexture;
+    private GameObject previewOverlay;
+    private PetIconButton attachBtn;
+
+    /// <summary>
+    /// The history list lives in its own card beside this one (see <see cref="PetHistoryPanel"/>);
+    /// the toolbar's 历史 button only toggles it. The HUD wires the two together because the
+    /// history card needs this card's rect to park itself next to it.
+    /// </summary>
+    public PetHistoryPanel History;
+    private PetRichText streamingText;
+    // Raw Markdown received so far. The label is re-rendered from this every delta, because
+    // converting incrementally would leave half-open bold tags behind and turn the rest of
+    // the message bold.
+    private string streamingRaw = "";
+    private PetIconButton deleteBtn;
+    private float lastDeleteClick = -10f;
+
+    // ---- history pagination ----------------------------------------------
+    // Long conversations used to build every bubble and every process card up front, which made
+    // opening an old chat slower the longer it grew. Only the newest page is materialised now;
+    // scrolling to the top of the log prepends the previous page on demand.
+    private const int MessagePageSize = 10;
+    private int windowStart;          // index in Current.messages of the first rendered message
+    private string windowConvId = ""; // conversation the window belongs to
+    private bool deferScroll;         // building a page must not auto-scroll on every bubble
+    private float nextOlderLoadAt;    // small cooldown after a rebuild / page load
+    private Text olderHint;           // "scroll up to load older" row at the top of the log
+
+    /// <summary>
+    /// One collapsible "process" card, anchored to the assistant bubble that follows it.
+    /// Kept as data (not just GameObjects) so a full log rebuild (OnConversationChanged at
+    /// the end of every turn) preserves both the entries and the user's expand/collapse state.
+    /// </summary>
+    private class TraceBlock
+    {
+        public string ConversationId;
+        public int AnchorMessageIndex;
+        public readonly List<HarnessTraceEvent> Entries = new List<HarnessTraceEvent>();
+        public bool Expanded;                 // collapsed by default, click to expand
+        public RectTransform Root;
+        public RectTransform Body;
+        public Text HeaderText;
+        public int Reasoning, ToolCall, ToolResult, Status, Error;
+        // Last tool that was called, so the collapsed header can say what is running right now.
+        public string LastToolName;
+        // Consecutive reasoning deltas are merged into one entry (streaming thinking).
+        public HarnessTraceEvent ReasoningEntry;
+        public Text ReasoningDetailLabel;
+    }
+
+    private readonly List<TraceBlock> traceBlocks = new List<TraceBlock>();
+    // Persisted conversations can have more than the old 20-card in-memory cap; this keeps a
+    // long history's process cards until the conversation itself is reloaded.
+    private const int MaxTraceBlocks = 80;
+    private TraceBlock currentBlock;
+    private int currentAnchor = -1;
+    private float spinnerTimer;
+    private int spinnerFrame;
+
+    public bool IsVisible { get { return root != null && root.gameObject.activeSelf; } }
+
+    /// <summary>The card rect, so the history card can sit beside it.</summary>
+    public RectTransform Root { get { return root; } }
+
+    public void Build(Transform canvas, ChatController controller)
+    {
+        chat = controller;
+        var canvasRt = canvas as RectTransform;
+
+        root = PetPanelChrome.CreateRoot(canvas, "ChatPanel");
+        drag = PetPanelChrome.AddDrag(root, canvasRt);
+        // The card is taller than the character, so the clip contributor added above keeps the
+        // bottom rows (input box, footer) inside the window instead of cutting them off.
+        var content = PetPanelChrome.AddTitle(root, "对话", () => Show(false), TitleH, out titleText);
+
+        // ---- toolbar -----------------------------------------------------
+        // expandWidth:false — with childForceExpandWidth the layout forces flexible=1 on every
+        // child and the 30px trash button silently stretches to fill the rest of the row.
+        var toolbar = PetUIFactory.Row(content, ToolbarH, 6f, false);
+        PetUIFactory.AnchorTop(toolbar, TitleH + 10f, ToolbarH);
+        PetUIFactory.IconTextAction(toolbar, PetGlyph.List, "历史", "历史对话（右侧独立卡片）",
+            () => { if (History != null) History.Toggle(); }, 72f);
+        PetUIFactory.IconTextAction(toolbar, PetGlyph.Plus, "新建", "新建对话（从零开始）",
+            () => { chat.NewConversation(); RefreshAll(); }, 72f);
+        // Push the destructive action to the far edge so it is nowhere near the two safe ones.
+        var toolbarSpacer = new GameObject("Spacer", typeof(RectTransform));
+        toolbarSpacer.transform.SetParent(toolbar, false);
+        PetUIFactory.FlexibleWidth(toolbarSpacer, 1f);
+        deleteBtn = PetUIFactory.IconAction(toolbar, PetGlyph.Trash, "删除当前对话",
+            DeleteWithConfirm, ToolbarH, null, null, true, "再点一次确认删除");
+
+        // ---- message log -------------------------------------------------
+        logContent = PetUIFactory.Scroll(content, out logScroll);
+        logGo = (RectTransform)logScroll.transform;
+        PetUIFactory.FillBetween(logGo, ListTop, ListBottom);
+
+        // ---- separator above the input -----------------------------------
+        var footLine = PetUIFactory.Hairline(content, 1f);
+        PetUIFactory.AnchorBottom((RectTransform)footLine.transform, InputH + InputBottomPad + 10f, 1f);
+
+        // ---- input row ---------------------------------------------------
+        var inputRow = PetUIFactory.Row(content, InputH, 8f, false);
+        PetUIFactory.AnchorBottom(inputRow, InputBottomPad, InputH);
+        input = PetUIFactory.Input(inputRow, "和 Starry 说点什么…");
+        PetUIFactory.FlexibleWidth(input.gameObject);
+        input.onEndEdit.AddListener(OnInputEndEdit);
+        // 附图按钮：矢量 image 图标（Material Icons 路径，见 PetIcons），选一张图片随下一条消息发送。
+        attachBtn = PetUIFactory.IconAction(inputRow, PetGlyph.Image, "上传图片", PickImage, 30f);
+        PetUIFactory.FixedWidth(attachBtn.gameObject, 30f);
+        var sendBtn = PetUIFactory.IconAction(inputRow, PetGlyph.Send, "发送（Enter）", Submit,
+            30f, Color.white, PetUIFactory.Accent, false, null, 56f);
+        PetUIFactory.FixedWidth(sendBtn.gameObject, 56f);
+
+        // Pending-image chip: thumbnail (click to zoom) + name + remove button. It replaces the
+        // old text-only hint so the user can see what is about to be sent.
+        attachRow = PetUIFactory.Row(content, AttachRowH, 5f, false);
+        PetUIFactory.AnchorBottom(attachRow, AttachRowBottom, AttachRowH);
+
+        var thumbGo = new GameObject("AttachmentThumb", typeof(RectTransform), typeof(Image), typeof(Button));
+        thumbGo.transform.SetParent(attachRow, false);
+        attachThumb = thumbGo.GetComponent<Image>();
+        attachThumb.color = Color.white;
+        attachThumb.preserveAspect = true;
+        attachThumb.raycastTarget = true;
+        var thumbBtn = thumbGo.GetComponent<Button>();
+        thumbBtn.targetGraphic = attachThumb;
+        thumbBtn.onClick.AddListener(OpenImagePreview);
+        PetUIFactory.FixedWidth(thumbGo, AttachRowH - 2f);
+
+        attachName = PetUIFactory.Label(attachRow, "", 11, PetUIFactory.TextDim,
+            TextAnchor.MiddleLeft, false);
+        PetUIFactory.FlexibleWidth(attachName.gameObject);
+
+        attachRemove = PetUIFactory.IconAction(attachRow, PetGlyph.Close, "移除图片",
+            ClearPendingImage, AttachRowH - 4f);
+        attachRow.gameObject.SetActive(false);
+
+        chat.OnConversationChanged += _ => RefreshAll();
+        chat.OnMessageAdded += OnMessageAdded;
+        chat.OnAssistantDelta += OnDelta;
+        chat.OnError += ShowError;
+        chat.OnTrace += OnTrace;
+
+        RefreshAll();
+        root.gameObject.SetActive(false);
+    }
+
+    /// <summary>
+    /// Slides the card by a screen-pixel delta. The pet's "position" is a logical rectangle
+    /// (the camera compensates), so the uGUI panel does not move with it on its own; the HUD
+    /// calls this each frame while the character is being dragged so the card travels with it.
+    /// </summary>
+    public void ShiftByScreen(Vector2 deltaPixels)
+    {
+        PetPanelChrome.ShiftByScreen(root, drag, deltaPixels);
+    }
+
+    /// <summary>True when the screen point is over this (visible) card.</summary>
+    public bool ContainsScreenPoint(Vector2 screenPoint)
+    {
+        return PetPanelChrome.ContainsScreenPoint(root, screenPoint);
+    }
+
+    /// <summary>Current card position, for the self test.</summary>
+    public Vector2 RootPosition { get { return PetPanelChrome.RootPosition(root); } }
+
+    /// <summary>Hide without touching the host window. Used when swapping panels so the
+    /// outgoing panel cannot cancel the incoming one's pending host transition.</summary>
+    public void HideWithoutLayout()
+    {
+        CloseImagePreview();
+        if (History != null) History.HideNow();
+        PetPanelChrome.HideWithoutLayout(root);
+    }
+
+    public void Show(bool visible)
+    {
+        // 每次打开聊天面板都把当前会话记成“最后一次选择”，重启后原样恢复。
+        if (visible && chat != null) chat.RememberCurrentConversation();
+        if (!visible) CloseImagePreview();
+        // The history card is a satellite of this one: it must never outlive it.
+        if (!visible && History != null && History.IsVisible) History.Show(false);
+        bool changed = PetPanelChrome.Show(root, visible, ShowNow);
+        if (changed) { if (visible) PetAudio.PanelOpen(); else PetAudio.PanelClose(); }
+    }
+
+    private void ShowNow()
+    {
+        if (root == null) return;
+        var tr = root.GetComponent<PetPanelTransition>();
+        // Re-opening during the shrink must cancel it instead of being ignored.
+        if (root.gameObject.activeSelf && (tr == null || !tr.IsClosing)) return;
+
+        root.gameObject.SetActive(true);
+        SyncPosition();
+        if (tr != null) tr.Open();
+        else root.localScale = Vector3.one;
+    }
+
+    private void SyncPosition()
+    {
+        Canvas.ForceUpdateCanvases();
+        if (drag != null) drag.PlaceBesidePet();
+        // The log is kept in sync by the chat events even while hidden. Rebuilding every bubble
+        // here would add a visible hitch to the open transition for no benefit.
+        ScrollToBottom();
+    }
+
+    /// <summary>Self-test hook: append a message straight into the log (no network, no store).</summary>
+    public void DebugAppend(string text, string role)
+    {
+        if (root == null || !root.gameObject.activeSelf) return;
+        AppendBubble(text, role);
+    }
+
+    /// <summary>External (non-backend) error, e.g. TTS synthesis failure, shown in the same
+    /// collapsible process card as backend traces and expanded immediately.</summary>
+    public void AppendTraceError(string message)
+    {
+        if (root == null || string.IsNullOrEmpty(message)) return;
+        OnTrace(new HarnessTraceEvent(HarnessTraceKind.Error, "语音输出", message));
+    }
+
+    public void FocusInput()
+    {
+        if (input != null) input.ActivateInputField();
+    }
+
+    /// <summary>Called every frame by the HUD to reset the delete button hint.</summary>
+    public void Tick()
+    {
+        if (deleteBtn != null && deleteBtn.Armed && Time.unscaledTime - lastDeleteClick > 2f)
+            deleteBtn.SetArmed(false);
+        TickSpinner();
+        CheckScrollForOlderPage();
+    }
+
+    /// <summary>
+    /// While the log is open, reaching the very top asks for the previous page of history.
+    /// Only fires when the content actually scrolls (otherwise "at the top" just means it fits)
+    /// and a short cooldown keeps one wheel burst from loading several pages in a frame.
+    /// </summary>
+    private void CheckScrollForOlderPage()
+    {
+        if (root == null || !root.gameObject.activeSelf) return;
+        if (logScroll == null || logContent == null || deferScroll) return;
+        if (Time.unscaledTime < nextOlderLoadAt) return;
+        if (!HasOlderMessages) return;
+        RectTransform vp = logScroll.viewport != null ? logScroll.viewport : logGo;
+        float vpH = vp != null ? vp.rect.height : 0f;
+        if (vpH <= 0f) return;
+        if (logContent.rect.height <= vpH + 1f) return;
+        if (logScroll.verticalNormalizedPosition < 0.999f) return;
+        LoadOlderPage();
+    }
+
+    private bool HasOlderMessages
+    {
+        get
+        {
+            return chat != null && chat.Current != null && chat.Current.messages != null &&
+                   chat.Current.messages.Count > 0 &&
+                   windowConvId == chat.Current.id && windowStart > 0;
+        }
+    }
+
+    private void TrimTraceBlocks()
+    {
+        // Evict the block anchored to the oldest message, not simply the first list entry:
+        // pagination hydrates older pages after the newest ones, so insertion order no longer
+        // tracks message order.
+        while (traceBlocks.Count > MaxTraceBlocks)
+        {
+            int oldest = 0;
+            for (int i = 1; i < traceBlocks.Count; i++)
+                if (traceBlocks[i].AnchorMessageIndex < traceBlocks[oldest].AnchorMessageIndex) oldest = i;
+            var old = traceBlocks[oldest];
+            if (old.Root != null) DestroyGo(old.Root.gameObject);
+            traceBlocks.RemoveAt(oldest);
+        }
+    }
+
+    /// <summary>Materialise the page of messages older than the current window and keep the
+    /// viewport on what the user was reading (content grows above it, not below).</summary>
+    private bool LoadOlderPage()
+    {
+        if (!HasOlderMessages) return false;
+        var messages = chat.Current.messages;
+        string convId = windowConvId;
+        int oldStart = windowStart;
+        int newStart = Mathf.Max(0, oldStart - MessagePageSize);
+
+        // Restore persisted process cards for this page (they were never hydrated or were
+        // evicted by the in-memory block cap while older pages were off screen).
+        HydrateSavedTraces(convId, newStart, oldStart);
+        TrimTraceBlocks();
+
+        float vpH = logScroll != null && logScroll.viewport != null ? logScroll.viewport.rect.height : 0f;
+        if (vpH <= 0.5f && logGo != null) vpH = logGo.rect.height;
+        float oldH = logContent.rect.height;
+        float oldScrollable = Mathf.Max(0f, oldH - vpH);
+        float normalized = logScroll != null ? logScroll.verticalNormalizedPosition : 0f;
+        float fromBottom = oldScrollable * Mathf.Clamp01(normalized);
+
+        int beforeChildren = logContent.childCount;
+        // Building old assistant bubbles resets the live streaming label/raw text; keep them so
+        // a turn still in flight keeps updating its own bubble after the prepend.
+        string savedRaw = streamingRaw;
+        var savedStreamingText = streamingText;
+        deferScroll = true;
+        try
+        {
+            for (int i = newStart; i < oldStart; i++)
+            {
+                var block = traceBlocks.Find(b => b.ConversationId == convId && b.AnchorMessageIndex == i);
+                if (block != null && block.Root == null) BuildTraceCard(block);
+                AppendBubble(messages[i].content, messages[i].role);
+            }
+        }
+        finally
+        {
+            deferScroll = false;
+            streamingRaw = savedRaw;
+            streamingText = savedStreamingText;
+        }
+
+        // New nodes were appended at the bottom; move them (order preserved) right after the
+        // top hint row, ahead of the existing messages.
+        int created = logContent.childCount - beforeChildren;
+        if (created > 0)
+        {
+            var moved = new List<Transform>(created);
+            for (int i = 0; i < created; i++) moved.Add(logContent.GetChild(beforeChildren + i));
+            for (int i = 0; i < moved.Count; i++) moved[i].SetSiblingIndex(1 + i);
+        }
+
+        windowStart = newStart;
+        UpdateOlderHint();
+
+        // Recompute layout, then restore the previous distance from the bottom of the content.
+        LayoutRebuilder.ForceRebuildLayoutImmediate(logContent);
+        Canvas.ForceUpdateCanvases();
+        float newScrollable = Mathf.Max(0f, logContent.rect.height - vpH);
+        if (logScroll != null && newScrollable > 0.5f)
+            logScroll.verticalNormalizedPosition = Mathf.Clamp01(fromBottom / newScrollable);
+        nextOlderLoadAt = Time.unscaledTime + 0.12f;
+        return true;
+    }
+
+    private void CreateOlderHint()
+    {
+        olderHint = PetUIFactory.Label(logContent, "", 11, PetUIFactory.TextDim,
+            TextAnchor.MiddleCenter, false);
+        olderHint.gameObject.name = "OlderHint";
+        olderHint.raycastTarget = false;
+        olderHint.gameObject.SetActive(false);
+    }
+
+    private void UpdateOlderHint()
+    {
+        if (olderHint == null) return;
+        int older = HasOlderMessages ? windowStart : 0;
+        if (older > 0)
+        {
+            olderHint.text = "↑ 上滑加载更早的消息（还有 " + older + " 条）";
+            olderHint.gameObject.SetActive(true);
+        }
+        else olderHint.gameObject.SetActive(false);
+    }
+
+    private void PickImage()
+    {
+        var filters = new[]
+        {
+            new ExtensionFilter("图片", "png", "jpg", "jpeg", "gif", "webp"),
+            new ExtensionFilter("所有文件", "*")
+        };
+        string[] paths = StandaloneFileBrowser.OpenFilePanel("选择图片", "", filters, false);
+        if (paths == null || paths.Length == 0 || string.IsNullOrEmpty(paths[0])) return;
+        if (!ImageAttachment.IsSupportedImage(paths[0]))
+        {
+            ShowError("图片无法读取（支持 PNG/JPEG/GIF/WebP，≤16MB）");
+            return;
+        }
+        Texture2D tex = LoadImageTexture(paths[0]);
+        if (tex == null)
+        {
+            ShowError("图片预览失败（PNG/JPEG 可直接预览，GIF/WebP 仍可发送）");
+            // Keep the attachment: preview is cosmetic, the model still receives the original.
+            tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            tex.SetPixel(0, 0, PetUIFactory.TextDim);
+            tex.SetPixel(1, 1, PetUIFactory.TextDim);
+            tex.Apply();
+        }
+
+        if (pendingTexture != null) Object.Destroy(pendingTexture);
+        pendingTexture = tex;
+        pendingImagePath = paths[0];
+
+        if (attachThumb != null)
+        {
+            attachThumb.sprite = Sprite.Create(tex, new Rect(0, 0, tex.width, tex.height),
+                new Vector2(0.5f, 0.5f), 100f);
+            attachThumb.color = Color.white;
+        }
+        if (attachName != null) attachName.text = ImageAttachment.DisplayName(pendingImagePath);
+        if (attachRow != null) attachRow.gameObject.SetActive(true);
+        if (logScroll != null) PetUIFactory.FillBetween(logGo, ListTop, ListBottom + AttachRowH);
+        ScrollToBottom();
+    }
+
+    private static Texture2D LoadImageTexture(string path)
+    {
+        try
+        {
+            var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            return tex.LoadImage(File.ReadAllBytes(path)) ? tex : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void ClearPendingImage()
+    {
+        CloseImagePreview();
+        pendingImagePath = null;
+        if (pendingTexture != null)
+        {
+            Object.Destroy(pendingTexture);
+            pendingTexture = null;
+        }
+        if (attachThumb != null)
+        {
+            if (attachThumb.sprite != null) Object.Destroy(attachThumb.sprite);
+            attachThumb.sprite = null;
+        }
+        if (attachName != null) attachName.text = "";
+        if (attachRow != null) attachRow.gameObject.SetActive(false);
+        if (logScroll != null) PetUIFactory.FillBetween(logGo, ListTop, ListBottom);
+        ScrollToBottom();
+    }
+
+    private void OpenImagePreview()
+    {
+        if (string.IsNullOrEmpty(pendingImagePath) || pendingTexture == null || previewOverlay != null) return;
+
+        if (root == null) return;
+
+        // Anchor the overlay to the chat card, NOT the root Canvas. The canvas spans the whole
+        // (dual-monitor) transparent host window, so a full-stretch child there dimmed both
+        // screens and centred the card in the gap between them. Inside `root` the cover only
+        // darkens the panel and the preview sits where the user actually clicked.
+        var cover = new GameObject("ImagePreviewOverlay", typeof(RectTransform), typeof(Image), typeof(Button));
+        cover.transform.SetParent(root, false);
+        cover.transform.SetAsLastSibling();
+        var coverRt = (RectTransform)cover.transform;
+        PetUIFactory.Stretch(coverRt, 0f, 0f, 0f, 0f);
+        var coverImg = cover.GetComponent<Image>();
+        // Keep the dim modest and let the panel's own rounded sprite/clip define the silhouette;
+        // a solid black over the whole canvas edge read as an ugly opaque rectangle.
+        coverImg.color = new Color(0.06f, 0.05f, 0.10f, 0.62f);
+        coverImg.raycastTarget = true;
+        var coverBtn = cover.GetComponent<Button>();
+        coverBtn.targetGraphic = coverImg;
+        coverBtn.onClick.AddListener(CloseImagePreview);
+
+        // Card fits inside the 356px-wide panel with a small gutter. Critical: Image.type must be
+        // Sliced. Assigning the 9-slice sprite to a plain Simple image stretched its 36px corners
+        // to 320x400 and produced the jagged border the user saw.
+        float cardW = Mathf.Min(320f, PetUIFactory.PanelWidth - 24f);
+        float cardH = Mathf.Min(400f, PetUIFactory.PanelMaxHeight - 120f);
+        var card = new GameObject("PreviewCard", typeof(RectTransform), typeof(Image));
+        card.transform.SetParent(coverRt, false);
+        var cardRt = (RectTransform)card.transform;
+        cardRt.anchorMin = cardRt.anchorMax = new Vector2(0.5f, 0.5f);
+        cardRt.pivot = new Vector2(0.5f, 0.5f);
+        cardRt.sizeDelta = new Vector2(cardW, cardH);
+        var cardImg = card.GetComponent<Image>();
+        cardImg.sprite = PetUIFactory.Round(16);
+        cardImg.type = Image.Type.Sliced;
+        cardImg.color = Color.white;
+        cardImg.raycastTarget = true;
+
+        var big = new GameObject("BigImage", typeof(RectTransform), typeof(Image));
+        big.transform.SetParent(cardRt, false);
+        var bigRt = (RectTransform)big.transform;
+        PetUIFactory.Stretch(bigRt, 14f, 14f, 14f, 14f);
+        var bigImg = big.GetComponent<Image>();
+        bigImg.sprite = attachThumb != null ? attachThumb.sprite : null;
+        bigImg.preserveAspect = true;
+        bigImg.raycastTarget = false;
+
+        var closeBtn = PetUIFactory.IconAction(cardRt, PetGlyph.Close, "关闭预览",
+            CloseImagePreview, 28f);
+        var closeRt = (RectTransform)closeBtn.transform;
+        closeRt.anchorMin = closeRt.anchorMax = new Vector2(1f, 1f);
+        closeRt.pivot = new Vector2(1f, 1f);
+        closeRt.anchoredPosition = new Vector2(-8f, -8f);
+
+        previewOverlay = cover;
+    }
+
+    private void CloseImagePreview()
+    {
+        if (previewOverlay == null) return;
+        DestroyGo(previewOverlay);
+        previewOverlay = null;
+    }
+
+    public void Submit()
+    {
+        if (input == null) return;
+        string text = input.text;
+        // Allow an image-only turn: a picture with no caption is a valid question.
+        if (string.IsNullOrWhiteSpace(text) && string.IsNullOrEmpty(pendingImagePath)) return;
+        // 只读会话（主动搭话记录 / 微信镜像）不拦也不报错：ChatController 会静默切到最近的
+        // 可写会话并把这一句发进去（语音热键走同一条路），用户只看到对话列表自动换了一张。
+        input.text = "";
+        streamingText = null;
+        string image = pendingImagePath;
+        ClearPendingImage();
+        if (!string.IsNullOrEmpty(image))
+            chat.SendWithImage(text, image);
+        else
+            chat.Send(text);
+        ScrollToBottom();
+    }
+
+    private void OnInputEndEdit(string _)
+    {
+        if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter))
+            Submit();
+    }
+
+    private void RefreshAll()
+    {
+        if (logContent == null) return;
+        string convId = chat.Current != null ? chat.Current.id : "";
+        // Process cards belong to a conversation; drop the ones from a previous one, then
+        // restore the persisted cards for this conversation (history reload / app restart).
+        traceBlocks.RemoveAll(b => b.ConversationId != convId);
+        var allMessages = chat.Current != null ? chat.Current.messages : null;
+        int total = allMessages != null ? allMessages.Count : 0;
+        // Default view is the newest page only: a long history is materialised page by page
+        // as the user scrolls up, instead of building every bubble up front.
+        windowConvId = convId;
+        windowStart = Mathf.Max(0, total - MessagePageSize);
+        HydrateSavedTraces(convId, windowStart, total);
+        TrimTraceBlocks();
+        currentBlock = null;
+        int newestAnchor = int.MinValue;
+        foreach (var b in traceBlocks)
+        {
+            if (b.AnchorMessageIndex >= newestAnchor)
+            {
+                newestAnchor = b.AnchorMessageIndex;
+                currentBlock = b;
+            }
+        }
+        foreach (var b in traceBlocks)
+        { b.Root = null; b.Body = null; b.HeaderText = null; b.ReasoningDetailLabel = null; }
+        foreach (Transform child in logContent) DestroyGo(child.gameObject);
+        streamingText = null;
+        streamingRaw = "";
+        CreateOlderHint();
+
+        deferScroll = true;
+        try
+        {
+            if (allMessages != null)
+            {
+                for (int i = windowStart; i < total; i++)
+                {
+                    var block = traceBlocks.Find(b => b.ConversationId == convId && b.AnchorMessageIndex == i);
+                    if (block != null) BuildTraceCard(block);
+                    AppendBubble(allMessages[i].content, allMessages[i].role);
+                }
+            }
+            // Cards whose anchor matches no rendered message (e.g. a startup backend error) go
+            // last. Cards belonging to older, not-yet-loaded pages stay dormant data only.
+            foreach (var b in traceBlocks)
+                if (b.Root == null && (b.AnchorMessageIndex < 0 || b.AnchorMessageIndex >= total))
+                    BuildTraceCard(b);
+        }
+        finally { deferScroll = false; }
+
+        UpdateOlderHint();
+        if (titleText != null)
+        {
+            string t = chat.Current != null && !string.IsNullOrEmpty(chat.Current.title)
+                ? chat.Current.title
+                : "对话";
+            if (chat.Current != null && chat.Current.IsMirror) t = "[微信] " + t;
+            titleText.text = t.Length > 16 ? t.Substring(0, 16) + "…" : t;
+        }
+        ScrollToBottom();
+        nextOlderLoadAt = Time.unscaledTime + 0.25f;
+    }
+
+    /// <summary>
+    /// Rebuilds TraceBlock data from <see cref="ChatMessage.trace"/> (saved in chats.json) for
+    /// messages in [from, to) whose card is not already in memory. Called per rendered page so
+    /// a long conversation only hydrates the cards that are actually shown. Cards from the live
+    /// turn are always newer/more complete than the last saved snapshot, so they are left untouched.
+    /// </summary>
+    private void HydrateSavedTraces(string convId, int from, int to)
+    {
+        var msg = chat != null && chat.Current != null ? chat.Current.messages : null;
+        if (msg == null || string.IsNullOrEmpty(convId)) return;
+        int start = Mathf.Max(0, from);
+        int end = Mathf.Min(to, msg.Count);
+        for (int i = start; i < end; i++)
+        {
+            var saved = msg[i] != null ? msg[i].trace : null;
+            if (saved == null || saved.Count == 0) continue;
+            if (traceBlocks.Exists(b => b.ConversationId == convId && b.AnchorMessageIndex == i)) continue;
+            var block = new TraceBlock { ConversationId = convId, AnchorMessageIndex = i };
+            foreach (var s in saved)
+            {
+                if (s == null) continue;
+                HarnessTraceKind kind;
+                if (!System.Enum.TryParse<HarnessTraceKind>(s.kind ?? "", true, out kind))
+                    kind = HarnessTraceKind.Status;
+                var ev = new HarnessTraceEvent(kind, s.title ?? "", s.detail ?? "");
+                block.Entries.Add(ev);
+                CountTrace(block, kind);
+                if (kind == HarnessTraceKind.ToolCall) block.LastToolName = ShortToolName(ev.Title);
+            }
+            if (block.Entries.Count > 0) traceBlocks.Add(block);
+        }
+    }
+
+    private void AppendBubble(string text, string role, bool streaming = false)
+    {
+        if (role == "system")
+        {
+            var wrap = PetUIFactory.Card(logContent, "ErrorCard", 10, PetUIFactory.DangerSoft, PetUIFactory.DangerSoft);
+            var errorLayout = wrap.gameObject.AddComponent<VerticalLayoutGroup>();
+            errorLayout.padding = new RectOffset(11, 11, 9, 9);
+            errorLayout.childControlHeight = true;
+            errorLayout.childControlWidth = true;
+            errorLayout.childForceExpandHeight = false;
+            errorLayout.childForceExpandWidth = true;
+            wrap.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+            PetUIFactory.Label(wrap, "⚠ " + text, 12, PetUIFactory.Danger, TextAnchor.UpperLeft);
+            ScrollToBottom();
+            return;
+        }
+
+        bool isUser = role == "user";
+        // A full-width row aligns its single (narrow) bubble to the right for the user and
+        // to the left for Starry. Without it the scroll view's VerticalLayoutGroup stretches
+        // every chip to the card width and both speakers look identical.
+        // Built directly (not via PetUIFactory.Row): Row() writes preferredHeight=0, which
+        // would fight the ContentSizeFitter and collapse the bubble.
+        var rowGo = new GameObject("BubbleRow", typeof(RectTransform), typeof(HorizontalLayoutGroup),
+            typeof(ContentSizeFitter));
+        rowGo.transform.SetParent(logContent, false);
+        var row = (RectTransform)rowGo.transform;
+        row.anchorMin = new Vector2(0f, 1f);
+        row.anchorMax = new Vector2(1f, 1f);
+        row.pivot = new Vector2(0.5f, 1f);
+        row.sizeDelta = new Vector2(0f, 0f);
+        row.anchoredPosition = Vector2.zero;
+        var rowLayout = row.GetComponent<HorizontalLayoutGroup>();
+        rowLayout.padding = new RectOffset(0, 0, 0, 0);
+        rowLayout.spacing = 0f;
+        rowLayout.childAlignment = isUser ? TextAnchor.UpperRight : TextAnchor.UpperLeft;
+        rowLayout.childControlWidth = false;
+        rowLayout.childForceExpandWidth = false;
+        rowLayout.childControlHeight = true;
+        rowLayout.childForceExpandHeight = false;
+        rowGo.GetComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+        var bubble = PetUIFactory.Bubble(row, "Bubble",
+            isUser ? PetUIFactory.Accent : new Color(0.957f, 0.957f, 0.969f, 1f), isUser);
+        var bubbleRt = (RectTransform)bubble.transform;
+        bubbleRt.anchorMin = new Vector2(isUser ? 1f : 0f, 1f);
+        bubbleRt.anchorMax = bubbleRt.anchorMin;
+        bubbleRt.pivot = new Vector2(isUser ? 1f : 0f, 1f);
+        bubbleRt.anchoredPosition = Vector2.zero;
+        bubbleRt.sizeDelta = new Vector2(BubbleWidth, 0f);
+        var le = bubble.gameObject.AddComponent<LayoutElement>();
+        le.minWidth = BubbleWidth;
+        le.preferredWidth = BubbleWidth;
+        le.flexibleWidth = 0f;
+
+        var layout = bubble.gameObject.AddComponent<VerticalLayoutGroup>();
+        layout.padding = new RectOffset(13, 13, 9, 9);
+        layout.childControlHeight = true;
+        layout.childControlWidth = true;
+        layout.childForceExpandHeight = false;
+        layout.childForceExpandWidth = true;
+        bubble.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+        // An empty assistant bubble is the "waiting for the first token" state. "…" alone read as
+        // a stuck ellipsis, so say what is happening; DSH sends no deltas, which means this label
+        // is what the user stares at for the whole tool loop.
+        string shown = string.IsNullOrEmpty(text) ? (isUser ? "…" : "◌ 正在思考…") : text;
+        if (isUser)
+        {
+            // User input keeps its literal Markdown, but URLs are still clickable.
+            var plain = PetUIFactory.RichLabel(bubble, MarkdownText.EscapeOnly(shown), 13,
+                Color.white, TextAnchor.UpperLeft);
+            plain.lineSpacing = 1.16f;
+            plain.SetLinks(ChatMarkdown.LinksInPlain(shown));
+            streamingText = null;
+        }
+        else
+        {
+            streamingRaw = string.IsNullOrEmpty(text) ? "" : text;
+            FillAssistantBubble(bubble, shown, streaming);
+        }
+        ScrollToBottom();
+    }
+
+    /// <summary>
+    /// Assistant content: rich text with underlined links, plus inline images / flowcharts.
+    /// While streaming we only refresh the text label (media appears once the reply is complete).
+    /// </summary>
+    private void FillAssistantBubble(RectTransform bubble, string raw, bool streaming)
+    {
+        streamingText = null;
+        if (streaming)
+        {
+            string rich;
+            List<PetRichText.LinkSpan> links;
+            ChatMarkdown.ParseTextOnly(raw, out rich, out links);
+            streamingText = PetUIFactory.RichLabel(bubble, rich, 13, PetUIFactory.TextMain, TextAnchor.UpperLeft);
+            streamingText.lineSpacing = 1.16f;
+            streamingText.SetLinks(links);
+            return;
+        }
+
+        foreach (var block in ChatMarkdown.Parse(raw))
+        {
+            if (block.Kind == ChatMarkdown.BlockKind.Text)
+            {
+                var label = PetUIFactory.RichLabel(bubble, block.Rich, 13,
+                    PetUIFactory.TextMain, TextAnchor.UpperLeft);
+                label.lineSpacing = 1.16f;
+                label.SetLinks(block.Links);
+            }
+            else if (block.Kind == ChatMarkdown.BlockKind.Image)
+            {
+                PetChatMedia.AddImage(bubble, block.Url, block.Alt);
+            }
+            else if (block.Kind == ChatMarkdown.BlockKind.Mermaid)
+            {
+                PetChatMedia.AddFlowChart(bubble, block.Code);
+            }
+        }
+    }
+
+    private void OnMessageAdded(ChatMessage m)
+    {
+        if (m != null && m.role == "user")
+        {
+            // Both the user and the empty assistant placeholder are already in Current.messages;
+            // anchor this turn's process card right before that assistant bubble.
+            currentAnchor = chat.Current != null && chat.Current.messages != null
+                ? chat.Current.messages.Count - 1 : -1;
+            currentBlock = null;
+        }
+        // Display-only image marker. It lives only in the bubble — never in m.content, so it
+        // cannot leak into the LLM history on later turns.
+        string shown = m != null ? m.content : "";
+        if (m != null && !string.IsNullOrEmpty(m.imagePath))
+        {
+            string mark = "🖼 " + ImageAttachment.DisplayName(m.imagePath);
+            shown = string.IsNullOrEmpty(shown) ? mark : mark + "\n" + shown;
+        }
+        AppendBubble(shown, m != null ? m.role : "assistant",
+            m != null && m.role == "assistant");
+    }
+
+    // ---- collapsible process card (WorkBuddy-style "thought / tool call" block) --------
+    private void OnTrace(HarnessTraceEvent ev)
+    {
+        if (logContent == null || ev == null) return;
+        string convId = chat.Current != null ? chat.Current.id : "";
+        if (currentBlock == null || currentBlock.Root == null ||
+            currentBlock.ConversationId != convId || currentBlock.AnchorMessageIndex != currentAnchor)
+        {
+            currentBlock = traceBlocks.Find(b => b.ConversationId == convId && b.AnchorMessageIndex == currentAnchor);
+            if (currentBlock == null)
+            {
+                currentBlock = new TraceBlock { ConversationId = convId, AnchorMessageIndex = currentAnchor };
+                traceBlocks.Add(currentBlock);
+                if (traceBlocks.Count > MaxTraceBlocks) TrimTraceBlocks();
+            }
+            if (currentBlock.Root == null) BuildTraceCard(currentBlock);
+        }
+
+        // SSE reasoning arrives one chunk at a time; merge consecutive chunks into a single row.
+        if (ev.Kind == HarnessTraceKind.Reasoning && currentBlock.ReasoningEntry != null &&
+            currentBlock.Entries.Count > 0 &&
+            ReferenceEquals(currentBlock.Entries[currentBlock.Entries.Count - 1], currentBlock.ReasoningEntry))
+        {
+            string merged = currentBlock.ReasoningEntry.Detail + ev.Detail;
+            if (merged.Length > 2000) merged = merged.Substring(0, 2000);
+            currentBlock.ReasoningEntry.Detail = merged;
+            if (currentBlock.ReasoningDetailLabel != null)
+                currentBlock.ReasoningDetailLabel.text = MarkdownText.EscapeOnly(merged);
+            ScrollToBottom();
+            return;
+        }
+
+        currentBlock.Entries.Add(ev);
+        CountTrace(currentBlock, ev.Kind);
+        if (ev.Kind == HarnessTraceKind.ToolCall) currentBlock.LastToolName = ShortToolName(ev.Title);
+        var detailLabel = AddTraceEntry(currentBlock, ev);
+        if (ev.Kind == HarnessTraceKind.Reasoning)
+        {
+            currentBlock.ReasoningEntry = ev;
+            currentBlock.ReasoningDetailLabel = detailLabel;
+        }
+        // The card stays collapsed while the turn runs: the header already carries the live
+        // state and the counts, and auto-expanding on an error used to leave an unrelated
+        // failure showing pages of model reasoning for the rest of the conversation.
+        UpdateTraceHeader(currentBlock);
+        ScrollToBottom();
+    }
+
+    private void BuildTraceCard(TraceBlock block)
+    {
+        var card = PetUIFactory.Card(logContent, "TraceCard", 10,
+            new Color(0.969f, 0.967f, 0.988f, 1f), PetUIFactory.BorderColor);
+        var vl = card.gameObject.AddComponent<VerticalLayoutGroup>();
+        vl.padding = new RectOffset(8, 8, 6, 6);
+        vl.spacing = 4f;
+        vl.childControlHeight = true;
+        vl.childControlWidth = true;
+        vl.childForceExpandHeight = false;
+        vl.childForceExpandWidth = true;
+        card.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+        var header = PetUIFactory.GhostBtn(card, "", () => ToggleTrace(block), 11, PetUIFactory.TextDim, 7);
+        PetUIFactory.Height(header.gameObject, 26f);
+        var ht = header.GetComponentInChildren<Text>();
+        if (ht != null)
+        {
+            ht.alignment = TextAnchor.MiddleLeft;
+            PetUIFactory.Stretch((RectTransform)ht.transform, 9f, 2f, 8f, 2f);
+        }
+        block.HeaderText = ht;
+
+        var body = new GameObject("TraceBody", typeof(RectTransform), typeof(VerticalLayoutGroup),
+            typeof(ContentSizeFitter));
+        body.transform.SetParent(card, false);
+        var bl = body.GetComponent<VerticalLayoutGroup>();
+        bl.padding = new RectOffset(4, 4, 2, 2);
+        bl.spacing = 6f;
+        bl.childControlHeight = true;
+        bl.childControlWidth = true;
+        bl.childForceExpandHeight = false;
+        bl.childForceExpandWidth = true;
+        body.GetComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+        block.Body = (RectTransform)body.transform;
+        body.gameObject.SetActive(block.Expanded);
+
+        block.Root = card;
+        block.ReasoningEntry = null;
+        block.ReasoningDetailLabel = null;
+        block.LastToolName = null;
+        foreach (var e in block.Entries)
+        {
+            var label = AddTraceEntry(block, e);
+            if (e.Kind == HarnessTraceKind.Reasoning)
+            {
+                block.ReasoningEntry = e;
+                block.ReasoningDetailLabel = label;
+            }
+            else if (e.Kind == HarnessTraceKind.ToolCall)
+            {
+                block.LastToolName = ShortToolName(e.Title);
+            }
+        }
+        UpdateTraceHeader(block);
+    }
+
+    /// <summary>Returns the detail label so streaming reasoning can keep appending to it.</summary>
+    private Text AddTraceEntry(TraceBlock block, HarnessTraceEvent ev)
+    {
+        if (block.Body == null) return null;
+        var row = new GameObject("TraceEntry", typeof(RectTransform), typeof(VerticalLayoutGroup),
+            typeof(ContentSizeFitter));
+        row.transform.SetParent(block.Body, false);
+        var vl = row.GetComponent<VerticalLayoutGroup>();
+        vl.padding = new RectOffset(4, 4, 2, 2);
+        vl.spacing = 2f;
+        vl.childControlHeight = true;
+        vl.childControlWidth = true;
+        vl.childForceExpandHeight = false;
+        vl.childForceExpandWidth = true;
+        row.GetComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+        var title = PetUIFactory.Label(row.transform,
+            TraceIcon(ev.Kind) + " " + MarkdownText.EscapeOnly(ev.Title), 11,
+            TraceColor(ev.Kind), TextAnchor.UpperLeft, true, true);
+        title.lineSpacing = 1.1f;
+        if (!string.IsNullOrEmpty(ev.Detail))
+        {
+            string d = ev.Detail.Length > 1600 ? ev.Detail.Substring(0, 1600) + "…" : ev.Detail;
+            var detail = PetUIFactory.Label(row.transform, MarkdownText.EscapeOnly(d), 11,
+                PetUIFactory.TextDim, TextAnchor.UpperLeft);
+            detail.lineSpacing = 1.14f;
+            return detail;
+        }
+        return null;
+    }
+
+    private void ToggleTrace(TraceBlock block)
+    {
+        block.Expanded = !block.Expanded;
+        if (block.Body != null) block.Body.gameObject.SetActive(block.Expanded);
+        UpdateTraceHeader(block);
+        ScrollToBottom();
+    }
+
+    private void UpdateTraceHeader(TraceBlock block)
+    {
+        if (block.HeaderText == null) return;
+        // Live state: the card is collapsed while a turn runs, so the header is the only place
+        // the user can see that the pet is still thinking / which tool is currently running.
+        bool live = block == currentBlock && chat != null && chat.IsStreaming;
+        string lead = "";
+        if (live)
+        {
+            string state;
+            if (block.ToolCall > block.ToolResult && !string.IsNullOrEmpty(block.LastToolName))
+                state = "正在运行工具 " + block.LastToolName;
+            else if (block.Reasoning == 0 && block.ToolCall == 0)
+                state = "正在处理";
+            else
+                state = "正在思考";
+            lead = "◌ " + state + Dots(spinnerFrame) + " · ";
+        }
+
+        var parts = new List<string>();
+        if (block.Reasoning > 0) parts.Add("思考 " + block.Reasoning);
+        if (block.ToolCall > 0) parts.Add("工具 " + block.ToolCall);
+        if (block.ToolResult > 0) parts.Add("结果 " + block.ToolResult);
+        // "状态" rows are protocol bookkeeping (已提交 / 开始一步); counting them made the
+        // one-line header too long once the live label was added, so they stay in the body only.
+        if (block.Error > 0) parts.Add("⚠ 错误 " + block.Error);
+        string summary = parts.Count > 0 ? string.Join(" · ", parts) : "过程详情";
+        // The "(点击展开)" hint is dropped while live: the animated line is already long enough
+        // to fill the header, and a second line would be clipped by the 26px header row.
+        string tail = block.Expanded || live ? "" : "  (点击展开)";
+        block.HeaderText.text = (block.Expanded ? "▾ " : "▸ ") + lead + summary + tail;
+        block.HeaderText.color = block.Error > 0 ? PetUIFactory.Danger : PetUIFactory.TextDim;
+    }
+
+    /// <summary>
+    /// Drives the loading dots on the live process card. Called from the HUD's Update (this
+    /// class is not a MonoBehaviour) and only ticks while a turn is streaming.
+    /// </summary>
+    private void TickSpinner()
+    {
+        if (chat == null || !chat.IsStreaming || currentBlock == null) return;
+        spinnerTimer += Time.unscaledDeltaTime;
+        if (spinnerTimer < 0.32f) return;
+        spinnerTimer = 0f;
+        spinnerFrame = (spinnerFrame + 1) % 4;
+        UpdateTraceHeader(currentBlock);
+    }
+
+    private static string Dots(int phase)
+    {
+        switch (phase)
+        {
+            case 1: return "·";
+            case 2: return "··";
+            case 3: return "···";
+            default: return "";
+        }
+    }
+
+    /// <summary>"调用工具 · pash" -> "pash" for the one-line live header.</summary>
+    private static string ShortToolName(string title)
+    {
+        if (string.IsNullOrEmpty(title)) return null;
+        int i = title.LastIndexOf('·');
+        string name = i >= 0 ? title.Substring(i + 1).Trim() : title.Trim();
+        if (name.Length > 12) name = name.Substring(0, 12) + "…";
+        return name;
+    }
+
+    private static void CountTrace(TraceBlock b, HarnessTraceKind k)
+    {
+        switch (k)
+        {
+            case HarnessTraceKind.Reasoning: b.Reasoning++; break;
+            case HarnessTraceKind.ToolCall: b.ToolCall++; break;
+            case HarnessTraceKind.ToolResult: b.ToolResult++; break;
+            case HarnessTraceKind.Status: b.Status++; break;
+            case HarnessTraceKind.Error: b.Error++; break;
+        }
+    }
+
+    private static string TraceIcon(HarnessTraceKind k)
+    {
+        switch (k)
+        {
+            case HarnessTraceKind.Reasoning: return "◌";
+            case HarnessTraceKind.ToolCall: return "›";
+            case HarnessTraceKind.ToolResult: return "✓";
+            case HarnessTraceKind.Error: return "⚠";
+            default: return "·";
+        }
+    }
+
+    private static Color TraceColor(HarnessTraceKind k)
+    {
+        switch (k)
+        {
+            case HarnessTraceKind.Reasoning: return PetUIFactory.Accent;
+            case HarnessTraceKind.ToolCall: return PetUIFactory.TextMain;
+            case HarnessTraceKind.ToolResult: return PetUIFactory.Ok;
+            case HarnessTraceKind.Error: return PetUIFactory.Danger;
+            default: return PetUIFactory.TextDim;
+        }
+    }
+
+    private void OnDelta(string delta)
+    {
+        if (streamingText != null)
+        {
+            streamingRaw += delta;
+            string rich;
+            List<PetRichText.LinkSpan> links;
+            ChatMarkdown.ParseTextOnly(streamingRaw, out rich, out links);
+            streamingText.text = rich;
+            streamingText.SetLinks(links);
+            ScrollToBottom();
+        }
+    }
+
+    private void ShowError(string message)
+    {
+        streamingText = null;
+        if (logContent == null) return;
+        AppendBubble("⚠ " + message, "system");
+    }
+
+    private void DeleteWithConfirm()
+    {
+        if (Time.unscaledTime - lastDeleteClick > 2f)
+        {
+            lastDeleteClick = Time.unscaledTime;
+            if (deleteBtn != null) deleteBtn.SetArmed(true);
+            return;
+        }
+        lastDeleteClick = -10f;
+        if (deleteBtn != null) deleteBtn.SetArmed(false);
+        chat.DeleteCurrent();
+        RefreshAll();
+    }
+
+    private void ScrollToBottom()
+    {
+        // While a page is being built (RefreshAll / LoadOlderPage) each bubble would otherwise
+        // trigger its own canvas rebuild and fight the scroll position the page preserves.
+        if (logScroll == null || deferScroll) return;
+        Canvas.ForceUpdateCanvases();
+        logScroll.verticalNormalizedPosition = 0f;
+    }
+
+    private static void DestroyGo(GameObject go)
+    {
+        if (go == null) return;
+        if (Application.isPlaying) Object.Destroy(go);
+        else Object.DestroyImmediate(go);
+    }
+}

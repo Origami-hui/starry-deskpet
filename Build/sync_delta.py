@@ -19,7 +19,7 @@ TARGETS = [
 # Build-only files that must never be copied into a player folder.
 SKIP_TOP = {
     "Shots", "build", "build_tmp", "dist", "asar_extract", "iconsrc", "vrm_backup",
-    "backup_host_20261219", "audio_probe", "SplashLauncher.exe", "SplashLauncher.spec",
+    "backup_host_20261219", "audio_probe", "dsh-runtime-cache", "SplashLauncher.exe", "SplashLauncher.spec",
     "InsideOut.ico", "ProjectSettings.before_icon.asset",
     "AvatarAnimatorControllerV2.backup.controller", "starry_expr_2048_backup.vrm",
     "whiteform.ps1",
@@ -44,7 +44,7 @@ def player_files():
         rel = os.path.relpath(base, BUILD)
         if rel == ".":
             dirs[:] = [d for d in dirs if d not in SKIP_TOP]
-            files = [f for f in files if f not in SKIP_TOP and not f.endswith((".py", ".sh", ".log", ".cs", ".bak"))]
+            files = [f for f in files if f not in SKIP_TOP and not f.endswith((".py", ".sh", ".log", ".cs", ".bak", ".whl", ".part", ".md"))]
         for f in files:
             if f in SKIP_NAMES or f.endswith(".meta"):
                 continue
@@ -53,10 +53,22 @@ def player_files():
     return out
 
 
+def purge_dsh_runtime(root):
+    """Remove a stale bundled dsh-runtime directory (the runtime is downloaded on demand now)."""
+    stale = os.path.join(root, "StarryDeskPet_Data", "StreamingAssets", "dsh-runtime")
+    if os.path.isdir(stale):
+        try:
+            shutil.rmtree(stale)
+            print("removed stale bundled dsh-runtime:", stale)
+        except OSError as e:
+            print("WARN could not remove", stale, e)
+
+
 def sync(dst_root):
     if not os.path.isdir(dst_root):
         print("skip (missing target):", dst_root)
         return
+    purge_dsh_runtime(dst_root)
     changed = 0
     for name in ALPHA_DEBUG:
         stale = os.path.join(dst_root, name)
@@ -81,5 +93,6 @@ def sync(dst_root):
 
 
 if __name__ == "__main__":
+    purge_dsh_runtime(BUILD)
     for t in TARGETS:
         sync(t)

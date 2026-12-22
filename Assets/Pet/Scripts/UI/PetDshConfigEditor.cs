@@ -15,7 +15,7 @@ public class PetDshConfigEditor : MonoBehaviour
     private const float FooterH = 32f;
     private const float RowH = 34f;
     private const float EditorW = 360f;
-    private const float EditorH = 470f;
+    private const float EditorH = 512f;
     private const float Inset = 14f;
     private static readonly Color PetEnabledGreen = new Color(0.20f, 0.72f, 0.36f, 1f);
 
@@ -27,8 +27,12 @@ public class PetDshConfigEditor : MonoBehaviour
     private Button toolsToggleBtn;
     private Text toolsToggleLabel;
     private RectTransform toolsList;
+    private Text runtimeLabel;
+    private Button runtimeBtn;
+    private Text runtimeBtnLabel;
     private bool toolsEnabled;
     private PetPanelTransition transition;
+    private string lastRuntimeText;
 
     /// <summary>Called with (apiKey, model) when the popup is kept.</summary>
     public Action<string, string> OnCommit;
@@ -74,8 +78,23 @@ public class PetDshConfigEditor : MonoBehaviour
         PetSecretInput.Attach(keyField);
         modelField = InputRow(body, "DSH 模型", "deepseek-flash（支持看图）", RowH + 8f, false);
 
+        // ---- runtime on-demand install row ------------------------------------------------
+        // The 149 MB runtime is not shipped any more: first time DSH is enabled it is downloaded
+        // from the pinned official PyPI wheel into persistentDataPath/dsh-runtime.
+        var runtimeRow = PetUIFactory.Row(body, RowH, 4f, false);
+        PetUIFactory.AnchorTop(runtimeRow, RowH * 2f + 16f, RowH);
+        var runtimeLab = PetUIFactory.Label(runtimeRow, "运行时", 12, PetUIFactory.TextMain,
+            TextAnchor.MiddleLeft, false);
+        PetUIFactory.FixedWidth(runtimeLab.gameObject, 92f);
+        runtimeLabel = PetUIFactory.Label(runtimeRow, "", 11, PetUIFactory.TextFaint,
+            TextAnchor.MiddleLeft, false);
+        PetUIFactory.FlexibleWidth(runtimeLabel.gameObject);
+        runtimeBtn = PetUIFactory.GhostBtn(runtimeRow, "下载并初始化", OnRuntimeButton, 11);
+        runtimeBtnLabel = runtimeBtn.GetComponentInChildren<Text>();
+        PetUIFactory.FixedWidth(runtimeBtn.gameObject, 96f);
+
         // ---- tool management (function calling / MCP) -----------------------------------
-        float y = RowH * 2f + 16f;
+        float y = RowH * 3f + 22f;
         var toolsToggleRow = PetUIFactory.Row(body, RowH, 4f, false);
         PetUIFactory.AnchorTop(toolsToggleRow, y, RowH);
         var toolsToggleLab = PetUIFactory.Label(toolsToggleRow, "表情/动作工具", 12,
@@ -136,7 +155,12 @@ public class PetDshConfigEditor : MonoBehaviour
         if (pythonField != null) pythonField.text = pythonPath ?? "";
         RefreshToolsToggle();
         RefreshToolsList();
+        lastRuntimeText = null;
+        RefreshRuntimeRow();
         FitToParent();
+        // Opening the DSH config means the user wants DSH: kick off the one-time download if the
+        // runtime has never been installed (no-op when already installed / busy / failed).
+        PetDshRuntimeInstaller.Instance.EnsureInstalled();
         if (scrim != null) scrim.gameObject.SetActive(true);
         root.gameObject.SetActive(true);
         root.SetAsLastSibling();
@@ -150,6 +174,58 @@ public class PetDshConfigEditor : MonoBehaviour
     {
         toolsEnabled = !toolsEnabled;
         RefreshToolsToggle();
+    }
+
+    void Update()
+    {
+        if (root == null || !root.gameObject.activeSelf) return;
+        RefreshRuntimeRow();
+    }
+
+    private void OnRuntimeButton()
+    {
+        var installer = PetDshRuntimeInstaller.Instance;
+        if (installer.IsBusy) return;
+        if (installer.IsInstalled)
+        {
+            RefreshRuntimeRow();
+            return;
+        }
+        installer.EnsureInstalled(true);
+        lastRuntimeText = null;
+        RefreshRuntimeRow();
+    }
+
+    private void RefreshRuntimeRow()
+    {
+        if (runtimeLabel == null) return;
+        var installer = PetDshRuntimeInstaller.Instance;
+        string text = installer.StatusText();
+        bool ready = installer.IsInstalled;
+        bool busy = installer.IsBusy;
+        bool failed = installer.Phase == DshRuntimeInstallPhase.Failed;
+        string key = text + "|" + busy + "|" + ready + "|" + failed;
+        if (key == lastRuntimeText) return;
+        lastRuntimeText = key;
+
+        runtimeLabel.text = text;
+        runtimeLabel.color = ready ? PetUIFactory.Ok
+            : (failed ? PetUIFactory.Danger : (busy ? PetUIFactory.Accent : PetUIFactory.TextFaint));
+        if (runtimeBtnLabel != null)
+            runtimeBtnLabel.text = ready ? "已安装" : (busy ? "…" : (failed ? "重试" : "下载并初始化"));
+        if (runtimeBtn != null)
+        {
+            runtimeBtn.interactable = !busy && !ready;
+            var cg = runtimeBtn.GetComponent<CanvasGroup>();
+            if (cg == null) cg = runtimeBtn.gameObject.AddComponent<CanvasGroup>();
+            cg.alpha = (!busy && !ready) ? 1f : 0.45f;
+            if (failed && !string.IsNullOrEmpty(installer.Error))
+            {
+                var hint = runtimeBtn.GetComponent<PetHintHover>();
+                if (hint == null) hint = runtimeBtn.gameObject.AddComponent<PetHintHover>();
+                hint.Bind(installer.Error);
+            }
+        }
     }
 
     private void RefreshToolsToggle()

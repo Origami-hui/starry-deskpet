@@ -50,6 +50,11 @@ public class PetSettingsPanel : MonoBehaviour
     private Text brainLabel;            // 大脑: DSH 智能体 / 无
     private Button brainConfigBtn;      // 按大脑状态打开 DSH 配置 / 对话 API 配置
     private Text brainConfigLabel;      // 「配置」按钮文字
+    private Text dshRuntimeLabel;       // DSH 运行时: 未安装 / 下载中 xx% / 已就绪
+    private Button dshRuntimeBtn;       // 下载并初始化 / 重试
+    private Text dshRuntimeBtnLabel;
+    private float runtimeTimer;
+    private string lastRuntimeText;
     private Text modeLabel;             // AI 模式: 闲聊 / 智能体
     private Button modeCycleBtn;        // 智能体模式开关（DSH 专属）
     private Button speakUpEditBtn;      // 主动搭话设置按钮（DSH 专属）
@@ -171,6 +176,16 @@ public class PetSettingsPanel : MonoBehaviour
         var brainCycle = PetUIFactory.GhostBtn(brainRow, "切换", CycleBrain, 12);
         PetUIFactory.FixedWidth(brainCycle.gameObject, 48f);
         HintOn(brainCycle, "DSH 是可选的智能体大脑，独立配置；选“无”则只用大模型 API 对话。");
+
+        // DSH 运行时：不随安装包分发，首次启用 DSH 时按需从官方源下载并解压到本地目录。
+        var runtimeRow = Line(cardAi, "DSH 运行时");
+        dshRuntimeLabel = PetUIFactory.Label(runtimeRow, "", 11, PetUIFactory.TextFaint,
+            TextAnchor.MiddleLeft, false);
+        PetUIFactory.FlexibleWidth(dshRuntimeLabel.gameObject);
+        dshRuntimeBtn = PetUIFactory.GhostBtn(runtimeRow, "初始化", OnDshRuntimeButton, 11);
+        dshRuntimeBtnLabel = dshRuntimeBtn.GetComponentInChildren<Text>();
+        PetUIFactory.FixedWidth(dshRuntimeBtn.gameObject, 58f);
+        HintOn(dshRuntimeBtn, "首次启用 DSH 时自动下载官方运行时（约 85 MB）并解压到本地用户目录；之后免下载秒启。");
 
         // 模式：闲聊＝一问一答；智能体＝多步工具循环（需要 DSH 框架）。
         var modeRow = Line(cardAi, "AI 模式");
@@ -626,6 +641,7 @@ public class PetSettingsPanel : MonoBehaviour
         OneLineEllipsis(outputDirLabel);
         OneLineEllipsis(devClipLabel);
         OneLineEllipsis(speakUpSummary);
+        OneLineEllipsis(dshRuntimeLabel);
     }
 
     private static readonly int[] ContextLimitValues = { 128, 300, 1000 };
@@ -769,6 +785,17 @@ public class PetSettingsPanel : MonoBehaviour
             {
                 speakTimer = 0.5f;
                 RefreshSpeakUpSummary();
+            }
+        }
+
+        // DSH 运行时下载/解压进度（下载中每 0.15s 刷新一次百分比）。
+        if (dshRuntimeLabel != null && IsVisible)
+        {
+            runtimeTimer -= Time.unscaledDeltaTime;
+            if (runtimeTimer <= 0f)
+            {
+                runtimeTimer = 0.15f;
+                RefreshDshRuntimeRow();
             }
         }
 
@@ -1472,10 +1499,24 @@ public class PetSettingsPanel : MonoBehaviour
         if (modeLabel != null) modeLabel.text = ModeLabel(config);
         RefreshDshDependentControls();
         RefreshWeChatState();
-        bool wechatBack = toDsh && config.wechat != null && config.wechat.enabled;
+        var installer = PetDshRuntimeInstaller.Instance;
+        string runtimeNote;
+        bool needDownload = toDsh && !installer.IsInstalled;
+        if (needDownload)
+        {
+            // 启用 DSH 即触发一次初始化（下载 + 校验 + 解压）；完成后 ChatController 会重建后端。
+            installer.EnsureInstalled();
+            runtimeNote = installer.IsBusy ? "，正在下载运行时…" : "，运行时下载失败，可在上方重试";
+        }
+        else
+        {
+            runtimeNote = "";
+        }
+        bool wechatBack = toDsh && config.wechat != null && config.wechat.enabled && !needDownload;
         Notify(toDsh
-            ? "已启用 DSH 智能体大脑（立即生效）" + (wechatBack ? "，微信远程聊天已恢复" : "，配置见右侧")
+            ? "已启用 DSH 智能体大脑（立即生效）" + runtimeNote + (wechatBack ? "，微信远程聊天已恢复" : "，配置见右侧")
             : "已切到快速闲聊（仅大模型 API）");
+        RefreshDshRuntimeRow();
     }
 
     private void RefreshBrainConfigButton()
@@ -1504,6 +1545,68 @@ public class PetSettingsPanel : MonoBehaviour
             modeLabel.color = dshOn ? PetUIFactory.TextMain : PetUIFactory.TextFaint;
         RefreshBrainConfigButton();
         RefreshSpeakUpSummary();
+        RefreshDshRuntimeRow();
+    }
+
+    private void OnDshRuntimeButton()
+    {
+        if (config == null || !config.BrainEnabled) return;
+        var installer = PetDshRuntimeInstaller.Instance;
+        if (installer.IsBusy) return;
+        if (installer.IsInstalled)
+        {
+            RefreshDshRuntimeRow();
+            return;
+        }
+        installer.EnsureInstalled(true);
+        lastRuntimeText = null;
+        RefreshDshRuntimeRow();
+        Notify("开始下载 DSH 运行时（约 85 MB），完成后自动启用 DSH 大脑");
+    }
+
+    /// <summary>Refresh the 「DSH 运行时」 row: install state, progress and action button.</summary>
+    private void RefreshDshRuntimeRow()
+    {
+        if (dshRuntimeLabel == null) return;
+        bool dshOn = config != null && config.BrainEnabled;
+        var installer = PetDshRuntimeInstaller.Instance;
+        bool ready = installer.IsInstalled;
+        bool busy = installer.IsBusy;
+        bool failed = installer.Phase == DshRuntimeInstallPhase.Failed;
+
+        string status = installer.StatusText();
+        string key = dshOn + "|" + status + "|" + ready + "|" + busy + "|" + failed;
+        if (key == lastRuntimeText) return;
+        lastRuntimeText = key;
+
+        if (!dshOn)
+        {
+            dshRuntimeLabel.text = ready ? "已就绪（DSH 未启用）" : "未启用 DSH";
+            dshRuntimeLabel.color = PetUIFactory.TextFaint;
+        }
+        else
+        {
+            dshRuntimeLabel.text = status;
+            dshRuntimeLabel.color = ready ? PetUIFactory.Ok
+                : (failed ? PetUIFactory.Danger : (busy ? PetUIFactory.Accent : PetUIFactory.TextFaint));
+        }
+
+        if (dshRuntimeBtnLabel != null)
+        {
+            if (!dshOn) dshRuntimeBtnLabel.text = "初始化";
+            else if (ready) dshRuntimeBtnLabel.text = "已安装";
+            else if (busy) dshRuntimeBtnLabel.text = "…";
+            else if (failed) dshRuntimeBtnLabel.text = "重试";
+            else dshRuntimeBtnLabel.text = "初始化";
+        }
+        if (dshRuntimeBtn != null)
+        {
+            bool clickable = dshOn && !busy && !ready;
+            dshRuntimeBtn.interactable = clickable;
+            var cg = dshRuntimeBtn.GetComponent<CanvasGroup>();
+            if (cg == null) cg = dshRuntimeBtn.gameObject.AddComponent<CanvasGroup>();
+            cg.alpha = clickable ? 1f : (dshOn ? 0.45f : 0.35f);
+        }
     }
 
     private static void SetButtonEnabled(Button btn, bool enabled)
@@ -1548,6 +1651,10 @@ public class PetSettingsPanel : MonoBehaviour
         if (config.harness == null) config.harness = new HarnessConfig();
         // Ensure the registry reflects the saved tool states before the panel lists them.
         ToolRegistry.Configure(config.tools != null ? config.tools.states : null);
+        // Opening the DSH config means the user is engaging with DSH: start the one-time runtime
+        // download now if it is not installed yet (no-op when installed/busy/already failed).
+        PetDshRuntimeInstaller.Instance.EnsureInstalled();
+        RefreshDshRuntimeRow();
         dshEditor.Open(seed, config.dshModel, config.harness.toolsEnabled, config.harness.pythonPath);
     }
 

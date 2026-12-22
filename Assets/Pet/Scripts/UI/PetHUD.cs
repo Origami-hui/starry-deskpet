@@ -167,6 +167,13 @@ public class PetHUD : MonoBehaviour
         settingsPanel.OnApplied += OnConfigApplied;
         settingsPanel.OnNotify += msg => ShowHud(msg, 2.2f);
 
+        // On-demand DSH runtime: surface download completion/failure to the user even when the
+        // settings/card is closed (e.g. the download was kicked off by enabling DSH).
+        var dshRuntime = PetDshRuntimeInstaller.Instance;
+        dshRuntime.Installed += () => ShowHud("DSH 运行时已就绪", 2.4f);
+        dshRuntime.Failed += msg => ShowHud("DSH 运行时初始化失败：" + msg, 3.5f);
+        if (dshRuntime.IsBusy) ShowHud("正在下载 DSH 运行时…", 2.4f);
+
         voice = gameObject.AddComponent<VoiceHotkeyInput>();
         voice.Setup(config, chat);
         voice.OnHudMessage += ShowHud;

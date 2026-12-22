@@ -2,7 +2,7 @@
 
 > 面向想搞清楚「桌宠的‘大脑’到底怎么运作」的读者。本文只描述**当前代码里真实发生的事**，
 > 依据 `Assets/Pet/Scripts/Harness/`、`LLM/ChatController.cs`、`LLM/PetConfig.cs`
-> 以及随包 DSH runtime（`StreamingAssets/dsh-runtime`）的实际配置导出。
+> 以及按需下载的 DSH runtime（`<persistentDataPath>/dsh-runtime`）的实际配置导出。
 
 ---
 
@@ -63,7 +63,9 @@ flowchart TD
 
 ### 3.1 进程启动（`PetDshRuntime.Start`）
 
-- 在 `StreamingAssets/dsh-runtime/`（或配置的 `dshRuntimeDir`）里找 `deepseek-harness-sdk-runtime-win-x64.exe`，找不到就标记后端不可用、自动降级。
+- 在 `persistentDataPath/dsh-runtime/`（或配置的 `dshRuntimeDir`，兼容旧的 `StreamingAssets/dsh-runtime`）里找 `deepseek-harness-sdk-runtime-win-x64.exe`。
+- **运行时不再随安装包分发**：首次启用 DSH（或打开 DSH 配置）时，`PetDshRuntimeInstaller` 从 PyPI 官方包 `deepseek-harness-runtime-bin==0.2.3a3` 下载 win_amd64 wheel（约 85 MB），SHA-256 校验后解压到 `persistentDataPath/dsh-runtime/`；完成后 `ChatController` 自动重建后端切回 DSH。下载/失败状态在「设置 → 大脑 → DSH 运行时」中可见，可手动重试；下载期间使用 Local 保底。
+- 尚未安装时后端标记不可用并自动降级，同时触发一次下载初始化。
 - 以 `--profile sdk` 启动（`CreateNoWindow=true`），工作目录与 `DSH_HOME` 都指向
   `persistentDataPath/dsh-home`（或配置覆盖）。会话记录、附件、缓存都落在这个目录。
 - 凭据只走环境变量：`DEEPSEEK_API_KEY` = DSH 专用 Key（`config.dshApiKey`，留空回退主 Key），
@@ -282,7 +284,7 @@ flowchart LR
 | `harness.permissionMode` | 默认 `danger-full-access` |
 | `harness.approvalRequests` | 工具审批开关（默认关） |
 | `harness.sessionId` | 上次 DSH 会话 id，用于 `session/resume`（即桌宠的记忆锚点） |
-| `harness.dshRuntimeDir` / `dshHomeDir` | runtime 与 DSH_HOME 路径覆盖（空用内置位置） |
+| `harness.dshRuntimeDir` / `dshHomeDir` | runtime 与 DSH_HOME 路径覆盖（空用：下载目录 `persistentDataPath/dsh-runtime` / `persistentDataPath/dsh-home`） |
 
 ---
 
@@ -293,7 +295,7 @@ flowchart LR
 3. **DSH 无流式 delta**：整段回复一次性给，`OnAssistantDelta` 对 DSH 是一次性填充，打字机效果来自文本逐段写入而非 SSE。
 4. **工具审批默认全放行**：`danger-full-access` 下 agent 可自由跑 shell / 改文件；这是桌宠场景的取舍。
 5. **TTS 由桌宠侧负责**：DSH 只声明能力、产出正文；真正发声与嘴型走桌宠自己的语音链路。
-6. **runtime 是第三方二进制**：约 150MB、PyInstaller 打包，协议细节以随包版本（0.2.3a3 系列）为准。
+6. **runtime 是第三方二进制**：约 150MB、PyInstaller 打包，协议细节以按需下载的 0.2.3a3 版本为准；下载源固定为 PyPI `deepseek-harness-runtime-bin==0.2.3a3` 的 win_amd64 wheel 并做 SHA-256 校验。
 
 ---
 
@@ -309,13 +311,14 @@ Assets/Pet/Scripts/
 │   ├── PetEmotionRouter.cs         # 情绪→表情/动作
 │   └── DshBackend/
 │       ├── DshBackend.cs           # 生命周期、握手、保活
-│       ├── PetDshRuntime.cs        # 子进程管理
+│       ├── PetDshRuntime.cs        # 子进程管理 + 运行时路径解析
+│       ├── PetDshRuntimeInstaller.cs # 首次启用时下载/校验/解压 runtime
 │       ├── PetDshJsonRpc.cs        # stdio JSON-RPC 传输
 │       └── PetDshSessionBridge.cs  # 会话事件→统一事件
 ├── LLM/
 │   ├── ChatController.cs           # 对话状态机与事件消费
 │   ├── PetConfig.cs                # brain / dshApiKey / dshModel 等配置
 │   └── LLMClient.cs                # LocalBackend 的 HTTP 传输
-StreamingAssets/dsh-runtime/         # DSH runtime 可执行文件
-<persistentDataPath>/dsh-home/       # 会话、附件、缓存、persona patch
+<persistentDataPath>/dsh-runtime/     # 按需下载的 DSH runtime 可执行文件 + installed.json
+<persistentDataPath>/dsh-home/        # 会话、附件、缓存、persona patch
 ```

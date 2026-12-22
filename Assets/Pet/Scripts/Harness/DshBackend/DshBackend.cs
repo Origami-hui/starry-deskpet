@@ -71,18 +71,18 @@ public class DshBackend : MonoBehaviour, IHarnessBackend
         retryAt = -1f;
         lazyStart = ctx.DshLazyStart;
 
-        string dir = ctx.DshRuntimeDir;
-        if (string.IsNullOrEmpty(dir))
-            dir = Path.Combine(Application.streamingAssetsPath, "dsh-runtime");
+        string dir = PetDshRuntime.ResolveDir(ctx.DshRuntimeDir);
 
-        // Cheap existence check even in lazy mode: a missing runtime should degrade at startup
-        // rather than on the first message.
+        // Cheap existence check even in lazy mode. The runtime is no longer shipped in the
+        // player; the first time DSH is enabled it is downloaded/extracted into
+        // persistentDataPath/dsh-runtime. Until that finishes (or if it fails) the backend stays
+        // unavailable and the registry naturally falls back to Local — no error trace is emitted
+        // here because the installer / settings card already report progress.
         if (PetDshRuntime.FindRuntime(dir) == null)
         {
-            Debug.LogWarning("[DshBackend] no runtime exe at '" + dir + "'; backend stays unavailable.");
+            Debug.LogWarning("[DshBackend] runtime not installed at '" + dir + "'; starting one-time download/initialize.");
             initialized = false;
-            OnEvent?.Invoke(new HarnessTraceEvent(HarnessTraceKind.Error, "未找到 DSH 运行时", dir));
-            OnEvent?.Invoke(new BackendUnavailableEvent("runtime_missing"));
+            PetDshRuntimeInstaller.Instance.EnsureInstalled();
             return;
         }
 
@@ -99,9 +99,7 @@ public class DshBackend : MonoBehaviour, IHarnessBackend
     /// lazy mode, or from Initialize when lazy mode is disabled.</summary>
     private bool StartNow()
     {
-        string dir = ctx.DshRuntimeDir;
-        if (string.IsNullOrEmpty(dir))
-            dir = Path.Combine(Application.streamingAssetsPath, "dsh-runtime");
+        string dir = PetDshRuntime.ResolveDir(ctx.DshRuntimeDir);
 
         // DSH 大脑用独立凭据，与当前大模型 API 厂商解耦；未填时回退到主 key 保持兼容。
         string dshKey = string.IsNullOrEmpty(ctx.DshApiKey) ? ctx.ApiKey : ctx.DshApiKey;

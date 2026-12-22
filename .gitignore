@@ -46,6 +46,11 @@ sysinfo.txt
 /Assets/Pet/Animations/Dev.meta
 /Assets/Pet/Animations/IMPORT_ANIM.meta
 
+# Legacy bundled DSH runtime (removed from the repo / package; downloaded on demand into
+# persistentDataPath/dsh-runtime by PetDshRuntimeInstaller).
+/Assets/StreamingAssets/dsh-runtime/
+/Assets/StreamingAssets/dsh-runtime.meta
+
 # Runtime temp files under StreamingAssets
 /Assets/StreamingAssets/pet-tools/__pycache__/
 /Assets/StreamingAssets/pet-tools/pet_mcp_debug.log

@@ -6,7 +6,8 @@ using Process = System.Diagnostics.Process;
 using ProcessStartInfo = System.Diagnostics.ProcessStartInfo;
 
 /// <summary>
-/// Owns the hidden DSH SDK runtime subprocess: locate the bundled exe, pass credentials only via
+/// Owns the hidden DSH SDK runtime subprocess: locate the runtime exe (downloaded on demand into
+/// persistentDataPath/dsh-runtime, or a legacy bundled copy), pass credentials only via
 /// environment variables, start with no window, supervise, and guarantee clean shutdown with no
 /// orphan process. If the exe is missing, availability is false so the registry degrades to Local.
 /// Launch contract (verified from python/sdk-runtime/README.md): the shipped exe is
@@ -27,7 +28,28 @@ public class PetDshRuntime : IDisposable
     public Stream Stdin { get { return stdin; } }
     public Stream Stdout { get { return stdout; } }
 
-    /// <summary>Locate the bundled runtime exe. Returns null if not shipped (=> graceful degrade).</summary>
+    /// <summary>Where PetDshRuntimeInstaller unpacks the downloaded runtime.</summary>
+    public static string InstalledDir
+    {
+        get { return Path.Combine(Application.persistentDataPath, "dsh-runtime"); }
+    }
+
+    /// <summary>
+    /// Resolve the runtime directory: explicit config override first, then the on-demand
+    /// downloaded copy, then a legacy StreamingAssets/dsh-runtime (dev builds or old packages).
+    /// Returns the download target when nothing exists yet, so callers can log a useful path.
+    /// </summary>
+    public static string ResolveDir(string configured)
+    {
+        string installed = InstalledDir;
+        string bundled = Path.Combine(Application.streamingAssetsPath, "dsh-runtime");
+        if (!string.IsNullOrEmpty(configured) && FindRuntime(configured) != null) return configured;
+        if (FindRuntime(installed) != null) return installed;
+        if (FindRuntime(bundled) != null) return bundled;
+        return string.IsNullOrEmpty(configured) ? installed : configured;
+    }
+
+    /// <summary>Locate the runtime exe. Returns null if not shipped/downloaded (=> graceful degrade).</summary>
     public static string FindRuntime(string dir)
     {
         if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return null;

@@ -116,6 +116,10 @@ public class ChatController : MonoBehaviour
         localBackend = new LocalBackend(client);
         dshBackend = gameObject.AddComponent<DshBackend>();
 
+        // The DSH runtime is downloaded on demand (PetDshRuntimeInstaller): once it lands, rebuild
+        // the backends so a DSH brain that booted in Local-fallback mode switches to the agent.
+        PetDshRuntimeInstaller.Instance.Installed += OnDshRuntimeInstalled;
+
         registry = new HarnessRegistry();
         if (config.harness != null && config.harness.backendOrder != null)
             registry.SetOrder(config.harness.backendOrder);
@@ -227,6 +231,14 @@ public class ChatController : MonoBehaviour
     void OnDestroy()
     {
         if (registry != null) registry.Shutdown();
+        if (PetDshRuntimeInstaller.hasInstance) PetDshRuntimeInstaller.Instance.Installed -= OnDshRuntimeInstalled;
+    }
+
+    private void OnDshRuntimeInstalled()
+    {
+        if (config == null || !config.BrainEnabled) return;
+        Debug.Log("[Chat] DSH runtime installed; re-applying config to activate the DSH backend.");
+        ApplyConfig(config);
     }
 
     void OnApplicationQuit()

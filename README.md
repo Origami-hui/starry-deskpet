@@ -20,7 +20,7 @@
 
 | 能力 | 说明 |
 |---|---|
-| 🧠 **双 AI 大脑** | 内置 **DSH 智能体运行时**（多步工具、联网、文件、定时、子代理、记忆）；也可切换为 **本地直连**（DeepSeek / OpenAI / 豆包 / 千问 / 自定义 OpenAI 兼容端点），DSH 故障时自动降级，聊天不中断 |
+| 🧠 **双 AI 大脑** | **DSH 智能体运行时**（多步工具、联网、文件、定时、子代理、记忆；**首次启用时按需下载**，约 85 MB，不随安装包分发）；也可切换为 **本地直连**（DeepSeek / OpenAI / 豆包 / 千问 / 自定义 OpenAI 兼容端点），DSH 故障时自动降级，聊天不中断 |
 | 🧩 **插件化工具（MCP）** | `ToolRegistry` 一处定义，同时投影为 OpenAI `tools` 与标准 **MCP Server**；内置情绪、动作、长期记忆工具，可在设置面板逐项开关、配置 Python、添加自定义工具 |
 | 🎭 **动作可自定义** | 开发者「动作库」支持把 `.bundle` 绑定到 9 种情绪、闲置轮播和贴栏坐姿；可试播、导入、删除，FBX 可一键转成动作包 |
 | 👧 **VRM 3D 角色** | 支持 VRM 0.x / 1.0 模型导入与切换；Q 版比例切换、鼠标视线跟随、摸头互动、伸手 IK、弹簧骨骼物理 |
@@ -66,12 +66,12 @@ flowchart TD
 2. 运行 `SplashLauncher.exe`（推荐，把 Unity 启动画面限制在角色所在屏幕）或直接运行 `StarryDeskPet.exe`。
 3. **右键点击桌宠** → 选择「对话」或「设置」；托盘图标右键可显示/隐藏或退出。
 4. 首次使用到「设置 → Agent设置 → 大脑 → 配置」选择大脑：
-   - **DSH 智能体**：填写 DeepSeek API Key（或环境变量 `DEEPSEEK_API_KEY`）；工具、联网、记忆开箱即用。
+   - **DSH 智能体**：填写 DeepSeek API Key（或环境变量 `DEEPSEEK_API_KEY`）。**首次启用会自动下载官方 runtime**（约 85 MB，SHA-256 校验后解压到本地用户目录，只需一次）；完成后工具、联网、记忆开箱即用。下载期间先用本地大模型 API 保底，完成后自动切换。
    - **无（本地直连）**：在「对话 API」里选服务商、填 Key、地址和模型。
 5. 想用微信远程聊天：先在「大脑」里启用 DSH，再到「远程聊天（微信）」点「扫码绑定」。
 
 > 运行数据统一保存在 `%LOCALAPPDATA%Low\DefaultCompany\Starry Desk Pet\`：  
-> `pet-config.json`（设置）、`chats.json`（会话）、`memory\memories.jsonl`（记忆）、`dsh-home\`（DSH 会话）、`output\`（生成文件）、`exports\`（导出）、`pet-diag.log` / `pet-hang.txt`（诊断）。
+> `pet-config.json`（设置）、`chats.json`（会话）、`memory\memories.jsonl`（记忆）、`dsh-home\`（DSH 会话）、`dsh-runtime\`（按需下载的 DSH 运行时）、`output\`（生成文件）、`exports\`（导出）、`pet-diag.log` / `pet-hang.txt`（诊断）。
 
 ### 从源码构建
 
@@ -94,6 +94,8 @@ python Build/sync_delta.py
 # 或：完整打包 Release + zip
 bash Build/build_and_export.sh
 ```
+
+Build/ 输出与 Release/ 测试目录也不含 DSH runtime：它由 `PetDshRuntimeInstaller` 在首次启用 DSH 时从 PyPI 官方包 `deepseek-harness-runtime-bin==0.2.3a3`（win_amd64 wheel，SHA-256 锁定）下载并解压到 `persistentDataPath/dsh-runtime/`。`dshHomeDir` / `dshRuntimeDir` 仍可通过配置覆盖。
 
 > ⚠️ **重要**：不要把 `Library/ScriptAssemblies/Assembly-CSharp.dll`（编辑器编译版，含 `UNITY_EDITOR` 分支）直接复制到播放器目录。  
 > 它会让 `#if !UNITY_EDITOR` 代码全部消失，导致退出失效、窗口几何未初始化（拖拽/缩放全失灵）。  
@@ -127,7 +129,6 @@ Starry Desk Pet/
 │   │   ├── Editor/             # 构建、FBX→Bundle、表情/材质诊断工具
 │   │   └── Scenes/PetMain.unity
 │   ├── StreamingAssets/
-│   │   ├── dsh-runtime/        # DeepSeek Harness SDK Runtime（独立可执行）
 │   │   ├── pet-tools/          # MCP stdio 服务（Python 标准库）
 │   │   ├── pet-animations/     # 情绪动作 .bundle（33 个）
 │   │   ├── wechat-profile/     # 微信 dsh-im Web profile 模板
@@ -175,10 +176,10 @@ Starry Desk Pet/
 ## ⚠️ 已知边界与限制
 
 - **仅支持 Windows 10/11 x64**：窗口透明、点击穿透、托盘、全局热键、贴栏等大量能力依赖 Win32。
-- **DSH 只连 DeepSeek 官方模型**：内置 runtime 是精简版，只注册 `deepseek-official`；要接 GPT / 豆包 / 千问请选择「本地直连」（具备工具调用、图片与记忆，但没有 DSH 的多步 agent 循环与内置插件）。
+- **DSH 只连 DeepSeek 官方模型**：内置 runtime（`0.2.3a3`）是精简版，只注册 `deepseek-official`；要接 GPT / 豆包 / 千问请选择「本地直连」（具备工具调用、图片与记忆，但没有 DSH 的多步 agent 循环与内置插件）。
 - **微信远程聊天依赖 DSH 大脑**：关闭 DSH 时微信侧车不会启动。
 - **工具权限默认较宽**：DSH 默认 `danger-full-access`，agent 可执行 shell/文件操作；可自行在配置中收紧。工具调用过程会在对话的过程卡片中展示。
-- **资源占用**：DSH runtime 约 150 MB，默认懒启动（首条消息才拉起）；空闲时可开启省电模式降到 30 FPS。
+- **资源占用**：DSH runtime 首次启用时从官方 PyPI 下载（约 85 MB 压缩包，解压约 150 MB）到本地用户目录，之后离线可用；运行期默认懒启动（首条消息才拉起）；空闲时可开启省电模式降到 30 FPS。
 - **素材与许可**：VRM 模型、KAWAII 动画素材、DSH runtime 等归各自权利人所有；项目当前未附项目级开源许可证，对外分发前请先补齐 `LICENSE` 并确认素材授权。
 
 ---

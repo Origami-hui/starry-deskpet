@@ -21,6 +21,16 @@ def copy_tree(src, dst):
             shutil.copy2(os.path.join(base, f), os.path.join(target, f))
 
 
+def purge_dsh_runtime(player_root):
+    """The DSH runtime is downloaded on demand into persistentDataPath, not shipped in the
+    player. Unity keeps stale StreamingAssets on incremental builds and copy_tree only adds, so
+    explicitly drop any old bundled copy from a player tree before packaging/syncing."""
+    stale = os.path.join(player_root, "StarryDeskPet_Data", "StreamingAssets", "dsh-runtime")
+    if os.path.isdir(stale):
+        shutil.rmtree(stale)
+        print("removed stale bundled dsh-runtime:", stale)
+
+
 # 0) Drop the legacy loose WeChat profile tree that older builds copied into the output.
 #    Unity does not delete StreamingAssets that disappeared from Assets on an incremental
 #    build, and copy_tree below only adds/overwrites. Without this the 85 MB / 3500-file
@@ -42,10 +52,12 @@ for name in alpha_debug:
 
 # 1) Bring the FRESHLY COMPILED player into the release tree. Without this the zip and the
 #    test folder silently keep the previous build's Assembly-CSharp.dll ("nothing changed").
+purge_dsh_runtime(build)
 shutil.copy2(os.path.join(build, "StarryDeskPet.exe"),
              os.path.join(root, "StarryDeskPet.exe"))
 copy_tree(os.path.join(build, "StarryDeskPet_Data"),
           os.path.join(root, "StarryDeskPet_Data"))
+purge_dsh_runtime(root)
 
 # 2) Package the release tree, minus the two user-owned files.
 tmp = out + ".tmp"
@@ -77,6 +89,7 @@ if os.path.isdir(test_dir):
                      os.path.join(test_dir, "StarryDeskPet.exe"))
         copy_tree(os.path.join(root, "StarryDeskPet_Data"),
                   os.path.join(test_dir, "StarryDeskPet_Data"))
+        purge_dsh_runtime(test_dir)
         print("synced", test_dir)
     except PermissionError as e:
         print("SKIPPED sync (file in use):", e)

@@ -839,10 +839,14 @@ public class PetWeChatHost : MonoBehaviour
         string permissionPatch, out string error)
     {
         error = null;
-        string exe = PetDshRuntime.FindRuntime(Path.Combine(Application.streamingAssetsPath, "dsh-runtime"));
+        string runtimeDir = PetDshRuntime.ResolveDir(config != null && config.harness != null
+            ? config.harness.dshRuntimeDir : null);
+        string exe = PetDshRuntime.FindRuntime(runtimeDir);
         if (string.IsNullOrEmpty(exe))
         {
-            error = "找不到内置 DSH runtime";
+            bool busy = PetDshRuntimeInstaller.hasInstance && PetDshRuntimeInstaller.Instance.IsBusy;
+            error = busy ? "DSH 运行时正在下载初始化，请稍候…"
+                         : "找不到 DSH 运行时，请先到 设置 → Agent设置 下载并初始化";
             return false;
         }
         try

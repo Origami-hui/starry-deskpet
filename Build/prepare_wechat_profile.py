@@ -24,8 +24,23 @@ import time
 import zipfile
 
 ROOT = r"E:/projects/Starry Desk Pet"
-RUNTIME_EXE = os.path.join(ROOT, "Assets", "StreamingAssets", "dsh-runtime",
-                           "deepseek-harness-sdk-runtime-win-x64.exe")
+
+
+def _find_runtime_exe():
+    """DSH runtime is no longer shipped in Assets/StreamingAssets; look in the dev cache or the
+    on-demand installed copy under persistentDataPath."""
+    candidates = [
+        os.path.join(ROOT, "Build", "dsh-runtime-cache", "deepseek-harness-sdk-runtime-win-x64.exe"),
+        os.path.join(os.environ.get("LOCALAPPDATA", ""), "Low", "DefaultCompany",
+                     "Starry Desk Pet", "dsh-runtime", "deepseek-harness-sdk-runtime-win-x64.exe"),
+    ]
+    for p in candidates:
+        if os.path.isfile(p):
+            return p
+    return candidates[0]
+
+
+RUNTIME_EXE = _find_runtime_exe()
 OUT_ZIP = os.path.join(ROOT, "Assets", "StreamingAssets", "wechat-profile", "web.zip")
 LEGACY_DIR = os.path.join(ROOT, "Assets", "StreamingAssets", "wechat-profile", "web")
 STAGING = os.path.join(ROOT, "Build", "wechat_profile_build")

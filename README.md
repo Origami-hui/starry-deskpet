@@ -161,6 +161,12 @@ Starry Desk Pet/
 
 大部分项都可以在桌宠的「设置」面板里可视化修改；配置文件支持手工编辑（建议先退出桌宠，避免被运行中的实例覆盖）。
 
+### 提交前检查（避免误传凭据）
+
+- 仓库只保存代码与素材；API Key、访问令牌等用户凭据保存在运行目录的 `pet-config.json`（`%LOCALAPPDATA%Low\DefaultCompany\Starry Desk Pet\`），**不在仓库内**。
+- `.gitignore` 已忽略 `.env*`、`*.pem` / `*.key` / `*.pfx`、`secrets.json`、`credentials.json` 以及 Python 缓存。
+- 提交前可运行 `python Build/check_secrets.py`（加 `--staged` 只查暂存区）；仓库本机的 Git `pre-commit` 钩子已接入同一脚本，命中敏感内容会阻止提交。若历史中曾误提交密钥，请先清理历史再推送远端。
+
 ---
 
 ## 📚 文档

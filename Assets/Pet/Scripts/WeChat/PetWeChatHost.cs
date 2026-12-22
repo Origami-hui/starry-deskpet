@@ -898,6 +898,9 @@ public class PetWeChatHost : MonoBehaviour
             // this variable both for the sandbox mode and the approval policy ('never' vs
             // 'ask') in its sandbox-policy / approval config entries.
             psi.EnvironmentVariables["DSH_PERMISSION_MODE"] = "danger-full-access";
+            // Keep DSH's temp root inside LocalLow (inherited Low integrity label) so a sandbox
+            // label revoke can never strand the Low-IL runtime without a writable temp dir.
+            PetDshRuntime.ApplyTempEnv(psi);
 
             process = new Process { StartInfo = psi, EnableRaisingEvents = true };
             process.Exited += (s, e) =>

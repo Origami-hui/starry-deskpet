@@ -35,6 +35,39 @@ public class PetDshRuntime : IDisposable
     }
 
     /// <summary>
+    /// Private temp root handed to every DSH runtime through TEMP/TMP. The DSH Windows sandbox
+    /// runs the runtime at Low integrity and relies on a Low mandatory label on its temp root;
+    /// when a session teardown revokes that grant it clears the label from the root, after which
+    /// a Low-IL runtime can no longer mkdtemp in the shared %TEMP% and every child-process tool
+    /// dies with EPERM. persistentDataPath lives under LocalLow, whose Low label is inherited,
+    /// so this folder stays writable even after DSH drops its own explicit label.
+    /// </summary>
+    public static string EnsureTempDir()
+    {
+        try
+        {
+            string dir = Path.Combine(Application.persistentDataPath, "dsh-tmp");
+            if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            return dir;
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning("[DshRuntime] cannot create temp dir: " + e.Message);
+            return null;
+        }
+    }
+
+    /// <summary>Point a DSH child process's temp variables at the pet-managed Low-labeled folder.</summary>
+    public static void ApplyTempEnv(ProcessStartInfo psi)
+    {
+        if (psi == null) return;
+        string dir = EnsureTempDir();
+        if (string.IsNullOrEmpty(dir)) return;
+        psi.EnvironmentVariables["TEMP"] = dir;
+        psi.EnvironmentVariables["TMP"] = dir;
+    }
+
+    /// <summary>
     /// Resolve the runtime directory: explicit config override first, then the on-demand
     /// downloaded copy, then a legacy StreamingAssets/dsh-runtime (dev builds or old packages).
     /// Returns the download target when nothing exists yet, so callers can log a useful path.
@@ -129,6 +162,7 @@ public class PetDshRuntime : IDisposable
             // Full access + no approval (拍板 D8/D9). Permission preset also applied on resume.
             psi.EnvironmentVariables["DSH_PERMISSION_MODE"] = string.IsNullOrEmpty(permissionMode)
                 ? "danger-full-access" : permissionMode;
+            ApplyTempEnv(psi);
 
             process = new Process { StartInfo = psi, EnableRaisingEvents = true };
             process.ErrorDataReceived += (s, e) =>

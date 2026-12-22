@@ -45,6 +45,10 @@ public class VRMLoader : MonoBehaviour
     {
         EnsureTemplateBackup();
 
+        int texCap;
+        if (PetLaunchArgs.TryPrefixedValue("-vrmtex=", out texCap) && texCap >= 256 && texCap <= 8192)
+            PetVrmTextureDeserializer.MaxTextureSize = texCap;
+
         // Scope brightness to the pet hierarchy from the very first frame, so a settings
         // change can never leak onto menu sprites or backdrop geometry.
         if (mainModel != null)
@@ -170,6 +174,26 @@ public class VRMLoader : MonoBehaviour
         isLoading = false;
     }
 
+    /// <summary>
+    /// Prefer a pre-downscaled copy produced by Build/optimize_vrm_textures.py. The original
+    /// path is still what we persist in settings, so users can regenerate or delete the cache.
+    /// A stale cache (older than the source) is ignored.
+    /// </summary>
+    private static string ResolveOptimizedModelPath(string path)
+    {
+        if (string.IsNullOrEmpty(path) || !path.EndsWith(".vrm", StringComparison.OrdinalIgnoreCase))
+            return path;
+        string optimized = path + ".opt.vrm";
+        try
+        {
+            if (File.Exists(optimized) &&
+                File.GetLastWriteTimeUtc(optimized) >= File.GetLastWriteTimeUtc(path))
+                return optimized;
+        }
+        catch { }
+        return path;
+    }
+
     public async void LoadVRM(string path)
     {
         if (path.EndsWith(".me", StringComparison.OrdinalIgnoreCase))
@@ -205,20 +229,27 @@ public class VRMLoader : MonoBehaviour
 
         if (!File.Exists(path)) return;
 
+        string loadPath = ResolveOptimizedModelPath(path);
+        if (!string.Equals(loadPath, path, StringComparison.OrdinalIgnoreCase))
+            Debug.Log("[VRMLoader] using optimized VRM cache: " + loadPath);
+
         try
         {
-            byte[] fileData = await Task.Run(() => File.ReadAllBytes(path));
+            // Read once. The old code read the file here AND again in GlbFileParser,
+            // which cost another 60 MB of peak commit for the user's 8K-texture avatar.
+            byte[] fileData = await Task.Run(() => File.ReadAllBytes(loadPath));
             if (fileData == null || fileData.Length == 0) return;
 
             GameObject loadedModel = null;
 
             try
             {
-                var glbData = new GlbFileParser(path).Parse();
+                var glbData = new GlbBinaryParser(fileData, loadPath).Parse();
                 var vrm10Data = Vrm10Data.Parse(glbData);
                 if (vrm10Data != null)
                 {
-                    using var importer10 = new Vrm10Importer(vrm10Data);
+                    using var importer10 = new Vrm10Importer(vrm10Data,
+                        textureDeserializer: new PetVrmTextureDeserializer());
                     var instance10 = await importer10.LoadAsync(new ImmediateCaller());
                     if (instance10.Root != null)
                     {
@@ -237,11 +268,12 @@ public class VRMLoader : MonoBehaviour
             {
                 try
                 {
-                    using var gltfData = new GlbBinaryParser(fileData, path).Parse();
+                    using var gltfData = new GlbBinaryParser(fileData, loadPath).Parse();
                     VRMImporterContext importer = null;
                     try
                     {
-                        importer = new VRMImporterContext(new VRMData(gltfData));
+                        importer = new VRMImporterContext(new VRMData(gltfData),
+                            textureDeserializer: new PetVrmTextureDeserializer());
                         var instance = await importer.LoadAsync(new ImmediateCaller());
                         if (instance.Root != null)
                         {

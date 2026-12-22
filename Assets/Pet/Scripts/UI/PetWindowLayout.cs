@@ -295,9 +295,8 @@ public class PetWindowLayout : MonoBehaviour
         // window's top-left in virtual-desktop pixels with Y DOWN. Plain Win32 SetWindowPos is
         // the only writer of hostPos/hostSize now.
         //
-        // Startup is the exception: SplashLauncher has already sized the window to the pet's
-        // monitor with -screen-width/-monitor. Resizing before the splash faded would shrink the
-        // Unity splash to a tiny window; Update() switches to the compact host once it is gone.
+        // Startup is the exception: PetSplashHost has already sized the window to a small
+        // splash box. Update() switches to the compact host once the splash is gone.
         if (Application.isEditor)
         {
             Rect want = DesiredHostRect();
@@ -320,20 +319,22 @@ public class PetWindowLayout : MonoBehaviour
     }
 
     /// <summary>
-    /// Startup host: keep the window on the monitor the pet lives on while Unity's Personal splash
-    /// fades. A bare double-click carries no -screen-width/-monitor flags, so Unity restores the
-    /// previous session's window size from the registry and paints the splash across BOTH screens.
-    /// Keeping the launcher's single-monitor surface for the splash and only then shrinking to the
-    /// compact host keeps the entrance animation on one screen whichever way the exe was started.
+    /// Startup host: keep the native window small around the pet while Unity's Personal splash
+    /// fades. PetSplashHost already resized it to this rect in BeforeSplashScreen; using the same
+    /// rect here avoids a second full-monitor swapchain allocation before the splash is gone.
+    /// Once the splash fades, ExpandHostAfterSplash switches to the normal compact host.
     /// </summary>
     private void ConfigureStartupHost()
     {
-        Rect monitor = NearestMonitor(petOrigin + petSize * 0.5f);
-        hostPos = new Vector2(monitor.xMin, monitor.yMin);
-        hostSize = new Vector2(monitor.width, monitor.height);
+        Vector2 centre = petOrigin + petSize * 0.5f;
+        Rect monitor = NearestMonitor(centre);
+        Rect splash = PetSplashHost.SplashRect(centre.x, centre.y,
+            monitor.xMin, monitor.yMin, monitor.xMax, monitor.yMax);
+        hostPos = new Vector2(splash.x, splash.y);
+        hostSize = new Vector2(splash.width, splash.height);
         startupConfined = true;
         expandAfter = Time.realtimeSinceStartup + SplashFadeGrace;
-        Debug.Log("[PetWindowLayout] startup host confined to pet monitor: pos=" + hostPos +
+        Debug.Log("[PetWindowLayout] startup host kept small for splash: pos=" + hostPos +
                   " size=" + hostSize + " (Unity created " + Screen.width + "x" + Screen.height + ")");
     }
 

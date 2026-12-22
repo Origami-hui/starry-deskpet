@@ -4,29 +4,19 @@ using System.Runtime.InteropServices;
 using UnityEngine;
 
 /// <summary>
-/// Keep Unity's Personal splash on a single monitor for a bare double-click of StarryDeskPet.exe.
+/// Keep Unity's Personal splash small and on the pet's monitor.
 ///
-/// Root cause: Unity Personal draws its splash full-window. The native window is created BEFORE
-/// any managed code runs, sized from the registry key HKCU\Software\DefaultCompany\Starry Desk Pet
-/// ("Screenmanager Resolution Width/Height"), which our own ExpandHostAfterSplash writes as the
-/// full virtual desktop (5120x1440) on every run. On the next bare launch Unity restores that
-/// value and paints the splash across BOTH screens. SplashLauncher.exe hides this by passing
-/// -screen-width/-screen-height/-monitor (command-line flags beat the registry), but a plain
-/// double-click has no flags.
+/// Unity Personal draws its splash full-window, and the native window is created BEFORE any
+/// managed code runs. A bare double-click restores the previous registry size (up to both
+/// monitors), and SplashLauncher passes -screen-width/-screen-height for one whole 2560x1440
+/// monitor. Either way the splash used to cover a full screen with black for several seconds.
 ///
-/// boot.config screen-width=... does NOT help: measured on this machine, Unity still created a
-/// 5118x1440 window with those keys present (registry cache wins over boot.config).
-///
-/// Fix: BeforeSplashScreen is the earliest managed callback — it fires after the native window
-/// exists but before Unity paints the splash. Move/resize the window to fill the single monitor
-/// that owns the saved pet position right there, so the splash fills that screen. This must work
-/// in BOTH directions: a stale registry can make Unity create a window LARGER than one monitor
-/// (spans two screens), and a previous compact-host run can leave a registry size SMALLER than
-/// the monitor (1290x1055 here), which painted the splash inside that small box. The old code
-/// returned early for anything not larger than a monitor, so the small-window case was never
-/// fixed. PetWindowLayout keeps this monitor-sized host until the splash is gone, then switches
-/// to the compact host. When SplashLauncher already sized the window to the monitor, the rect
-/// check below is a no-op so the two paths never conflict.
+/// BeforeSplashScreen is the earliest managed callback — after the native window exists but
+/// before Unity paints the splash — so we resize it there to a small 720x540 box centred on the
+/// saved pet. The splash is still shown (Unity Personal requires it), but it no longer blacks out
+/// the desktop. The window also starts with a small swapchain instead of a 2560x1440 MSAA one,
+/// which removes a large chunk of the startup commit. PetWindowLayout uses the same rect and
+/// switches to the compact host once the splash is gone.
 /// </summary>
 public static class PetSplashHost
 {
@@ -70,22 +60,22 @@ public static class PetSplashHost
                 if (d <= 0.001f) break;
             }
 
-            int mwTarget = target.Right - target.Left;
-            int mhTarget = target.Bottom - target.Top;
+            Rect splash = SplashRect(centre.x, centre.y, target.Left, target.Top,
+                                     target.Right, target.Bottom);
+            int sx = Mathf.RoundToInt(splash.x);
+            int sy = Mathf.RoundToInt(splash.y);
+            int sw = Mathf.RoundToInt(splash.width);
+            int sh = Mathf.RoundToInt(splash.height);
 
-            // Already exactly the monitor rect (the launcher passed -screen-width/-monitor, or a
-            // previous run already matched): nothing to do.
-            if (Math.Abs(win.Left - target.Left) <= 2 && Math.Abs(win.Top - target.Top) <= 2 &&
-                Math.Abs(winW - mwTarget) <= 2 && Math.Abs(winH - mhTarget) <= 2)
+            if (Math.Abs(win.Left - sx) <= 2 && Math.Abs(win.Top - sy) <= 2 &&
+                Math.Abs(winW - sw) <= 2 && Math.Abs(winH - sh) <= 2)
                 return;
 
             // SWP_NOZORDER | SWP_NOACTIVATE: keep topmost ordering and focus untouched. Resize
-            // before the splash paints so the engine's splash surface is created monitor-sized
-            // (growing a small Unity-created window is what keeps the splash from staying small).
-            SetWindowPos(hwnd, IntPtr.Zero, target.Left, target.Top, mwTarget, mhTarget,
+            // before the splash paints so both the splash surface and the swapchain are small.
+            SetWindowPos(hwnd, IntPtr.Zero, sx, sy, sw, sh,
                          SWP_NOZORDER | SWP_NOACTIVATE);
-            Debug.Log("[PetSplashHost] splash host set to monitor @(" + target.Left + "," +
-                      target.Top + ") " + mwTarget + "x" + mhTarget +
+            Debug.Log("[PetSplashHost] compact splash host @" + sx + "," + sy + " " + sw + "x" + sh +
                       " (Unity window was @(" + win.Left + "," + win.Top + ") " + winW + "x" + winH + ")");
         }
         catch (Exception e)
@@ -93,6 +83,16 @@ public static class PetSplashHost
             // Never let a diagnostic layout step abort startup.
             Debug.LogWarning("[PetSplashHost] " + e.Message);
         }
+    }
+
+    /// <summary>Small splash rect around the saved pet, clamped to one monitor.</summary>
+    public static Rect SplashRect(float cx, float cy, float left, float top, float right, float bottom)
+    {
+        float w = Mathf.Min(720f, Mathf.Max(320f, right - left));
+        float h = Mathf.Min(540f, Mathf.Max(240f, bottom - top));
+        float x = Mathf.Clamp(cx - w * 0.5f, left, Mathf.Max(left, right - w));
+        float y = Mathf.Clamp(cy - h * 0.5f, top, Mathf.Max(top, bottom - h));
+        return new Rect(x, y, w, h);
     }
 
     private static Vector2 SavedPetCentre()

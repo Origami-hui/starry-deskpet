@@ -191,13 +191,31 @@ Starry Desk Pet/
 
 ---
 
+## 🧬 开源项目参考与改造说明
+
+本项目是在多个开源项目的基础上改造而来：架构设计、运行机制和部分第三方库都得益于下面的开源项目。这里按「直接集成」与「设计参考」两类列出，方便追溯来源与许可。
+
+| 项目 | 许可 | 在本项目中的角色 | 来源 |
+|---|---|---|---|
+| [SurfCore](https://github.com/Mieksido/surfcore) | MIT | **核心设计参考**：人格 / 会遗忘的记忆 / 作息 / 主动搭话 / 桌宠 API 的「结构化状态 + 工具协议 + 硬校验」机制；其 JS 代码未直接搬入本工程 | GitHub |
+| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | MIT | **AI 大脑**：DSH SDK runtime 作为默认后端；运行时按需从官方 PyPI 下载，不随包分发 | GitHub |
+| [dsh-speak-up](https://github.com/Yuuyuko-uu/dsh-speak-up) | Yuuyuko-uu 插件许可 1.2 | **主动搭话设计参考**：掷骰 / 峰谷命中线 / 安静时段 / 冷却等机制；现在已由桌宠自己的 C# 引擎实现，不再依赖该插件 | GitHub |
+| [dsh-im](https://github.com/xmanrui/dsh-im) | MIT | **微信远程聊天**：作为 web profile 插件随 `web.zip` 打包，首次启用时解压到 `dsh-im-home` | GitHub / npm |
+| [UniVRM / UniGLTF](https://github.com/vrm-c/UniVRM) | MIT | VRM 0.x / 1.0 加载、表情、弹簧骨骼与 glTF 解析 | 源码集成于 `Assets/ThirdParty` |
+| [MToon](https://github.com/vrm-c/UniVRM/tree/master/Assets/VRM/Shaders/MToon) | MIT | VRM 卡通材质 | 源码集成于 `Assets/ThirdParty` |
+| [UniWindowController](https://github.com/kirurobo/UniWindowController) | MIT | 透明窗口与鼠标交互的 Win32 基础 | 源码集成于 `Assets/ThirdParty` |
+| [StandaloneFileBrowser](https://github.com/gkngkc/UnityStandaloneFileBrowser) | MIT | 原生文件选择对话框 | 源码集成于 `Assets/ThirdParty` |
+| [Newtonsoft.Json](https://github.com/JamesNK/Newtonsoft.Json) | MIT | 配置、会话与 JSON-RPC 序列化 | `Assets/Plugins/Newtonsoft.Json.dll` |
+| [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | MIT | 离线语音识别 | `voice/` 下的本地识别程序 |
+| [zstd](https://github.com/facebook/zstd) | BSD-3-Clause / GPLv2 双许可 | DSH 会话日志解压 | 随 DSH runtime 使用 |
+| TextMeshPro | Unity 官方包 | UI 文本排版与 Markdown 渲染 | Unity Package Manager |
+| KAWAII ANIMATIONS 100 / Starry VRM 模型 | 归各自权利人所有 | 动作与角色素材 | 第三方素材，授权请自行确认 |
+
+> 本项目当前未附项目级开源许可证；第三方代码与素材按各自许可使用，对外分发前请补齐 `LICENSE` 并确认素材授权。
+
 ## 🙏 致谢
 
-- [Kirurobo / UniWindowController](Assets/ThirdParty/Kirurobo/UniWindowController/LICENSE.md) —— 透明窗口与鼠标交互
-- UniVRM / VRM 0.x / VRM10 / UniGLTF —— VRM 加载、表情与弹簧骨骼
-- [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) —— DSH 智能体运行时（MIT）
-- StandaloneFileBrowser、Newtonsoft.Json、TextMeshPro、whisper.cpp、zstd 等开源项目
-- 以及所有为桌宠提供灵感与素材的创作者
+感谢上述开源项目作者与社区，以及所有为桌宠提供灵感与素材的创作者。
 
 ---
 

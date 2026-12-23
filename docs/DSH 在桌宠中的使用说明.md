@@ -299,7 +299,32 @@ flowchart LR
 
 ---
 
-## 10. 关键文件索引
+## 10. DSH 配置面板里的「插件」：来源与禁用影响
+
+DSH 设置页里看到的「插件」有两层，容易混在一起：
+
+1. **bundle（插件包）**：写在各 profile 的 `package.json` 的 `dsh.profile.bundles` 里。桌面客户端的全局 profile 在 `%USERPROFILE%\.dsh\profiles\desktop\package.json`，当前启用 5 个：`@deepseek-ai/dsh-base`、`@deepseek-ai/dsh-web-app`、`@deepseek-ai/dsh-desktop-host`、`@local/process-monitor`、`dsh-speak-up`。桌宠内置 SDK 的 profile 在 `<persistentDataPath>/dsh-home/profiles/sdk/package.json`，只有官方的 `dsh-base` + `dsh-sdk-app` 两个 bundle。
+2. **service 条目**：`plugin_manager.list_plugins` 列出的具体服务（桌面 profile 实测 206 条，SDK runtime 约 125 条）。它们大多来自 `dsh-base`，按模块名就能看出作用：`dsh-llm` / `dsh-agent-loop` / `dsh-session-*` / `dsh-tool-*` / `dsh-sandbox-*` / `dsh-permission-*` / `dsh-subagent*` / `dsh-web-*` 等。
+
+**来源**：`dsh-base` / `dsh-web-app` / `dsh-desktop-host` / `dsh-sdk-app` 都是官方 runtime 自带的 bundle，随 DSH 安装，不是用户从插件市场装的；`dsh-speak-up@0.3.5` 是 Yuuyuko-uu 的 npm 插件，之前装在全局 DSH 客户端里；`@local/process-monitor` 是从本地工作区 link 进来的自写插件；`@xmanrui/dsh-im@5.14.1` 则只存在于桌宠的微信 sidecar profile（`dsh-im-home/profiles/web`，由 `Build/prepare_wechat_profile.py` 预装进 `web.zip`）。
+
+**禁用影响**（按层看）：
+
+| 禁用对象 | 影响 |
+|---|---|
+| `dsh-base` 里的核心服务（LLM / session / agent-loop / tools / sandbox 等） | 聊天、历史、工具调用、沙箱能力依次失效；标了 `management-required` / `unaddressable` 的条目在面板里本身就是只读，不能关 |
+| `dsh-tool-*`（bash / pwsh / fs / web / subagent / todo / goal 等） | 模型工具列表里少对应工具，agent 不再能执行那类操作；其他对话能力保留 |
+| `dsh-sandbox-*` / `dsh-permission-presets` / `dsh-user-approval` | 命令执行的安全边界被削弱或失效，**不建议关闭** |
+| `dsh-web-app` / `dsh-desktop-host` | 桌面客户端的界面与 Web 服务起不来，但桌宠内置的 SDK runtime 不受影响 |
+| `dsh-speak-up`（全局 DSH 客户端） | 只影响全局 DSH 客户端自己的主动搭话；**桌宠不受影响**，桌宠的主动搭话已由 `PetSpeakUpAgent` 在自己进程内实现 |
+| `@local/process-monitor` | 只少一个进程 CPU / 内存 / 磁盘 / 网络趋势面板 |
+| `@xmanrui/dsh-im`（微信 sidecar） | 微信远程聊天失效（扫码绑定、收发、主动推送都没了），桌宠本地对话不受影响 |
+
+**为什么主动搭话和 IM 聊天不在桌宠这一侧的列表里**：这两个能力曾经依赖全局 DSH 客户端的插件，但现在是两条独立通路——主动搭话完全内化在桌宠进程里（掷骰、命中线、安静时段、冷却、生成回复都走桌宠自己的 DSH 会话），不需要任何 DSH 插件；IM 聊天则跑在单独的 sidecar 进程和独立的 `dsh-im-home` profile 里，与桌宠主会话的 SDK profile 隔离。所以桌宠主 DSH 的插件列表里看不到它们，这是预期行为，不是插件丢失。
+
+---
+
+## 11. 关键文件索引
 
 ```
 Assets/Pet/Scripts/

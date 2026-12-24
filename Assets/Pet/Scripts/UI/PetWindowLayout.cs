@@ -59,8 +59,9 @@ public class PetWindowLayout : MonoBehaviour
     private float expandAfter;
     // The Personal splash is still fading when the scene starts. Shrinking the window to the
     // compact host during that fade makes the "Made with Unity" splash visibly collapse into
-    // the small window, so keep the monitor-sized host until the splash is certainly gone.
-    private const float SplashFadeGrace = 3.0f;
+    // the small window, so wait a brief beat after splash end before the one startup reshape.
+    // Kept short (was 3 s) because black delay after the splash is the dominant startup cost.
+    private const float SplashFadeGrace = 0.15f;
 
     // ---- compact host ---------------------------------------------------------
     // The host window hugs the character instead of covering the whole virtual desktop, and it

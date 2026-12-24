@@ -55,8 +55,8 @@ public class AvatarAnimatorController : MonoBehaviour
     // KAWAII "Sit_*_Loop" family, rotating on the same IDLE_SWITCH_TIME cadence as the idle
     // playlist. The clips ship as bundles in StreamingAssets/pet-animations (same source as
     // the mood bundles) and are bound over the blend-tree placeholder via the idle override
-    // controller, so no scene wiring is required. The seat offset stays whatever the seated
-    // action already uses (PetTaskbarLay.sitLayDropPx); only the clip changes.
+    // controller, so no scene wiring is required. Every rotated clip shares the same Hips-bone
+    // seat anchor in PetTaskbarLay; only the clip changes.
     private const string SitLoopTemplateClipName = "@KA_Sit_Speak03_Loop_KA_Sit_Speak03_Loop";
     // The WindowSit blend tree has a second seated slot at threshold 15 whose placeholder is
     // the otherwise unused PET_SIT_07 clip (threshold 11 is never selected). Both seated
@@ -254,12 +254,12 @@ public class AvatarAnimatorController : MonoBehaviour
             if (isDancing) SetDancing(false);
             return;
         }
-        if (Input.GetMouseButtonDown(0))
+        // PetBodyDragHandle (via SetDraggingExternal) is the single authority on whether the
+        // character is actually being carried. The old raw mouse-button probe also fired for
+        // presses that never grabbed the pet (or kept isDragging alive for 0.3 s after release),
+        // causing the carried pose to flash or stick in rare cases.
+        if (Input.GetMouseButtonDown(0) && PetBodyDragHandle.IsDragActive)
         {
-            // Clicks on the UI must not start dragging the pet.
-            if (UnityEngine.EventSystems.EventSystem.current != null &&
-                UnityEngine.EventSystems.EventSystem.current.IsPointerOverGameObject())
-                return;
             SetDragging(true);
             mouseHeld = true;
             dragLockTimer = 0.30f;
@@ -296,6 +296,9 @@ public class AvatarAnimatorController : MonoBehaviour
     {
         isDragging = value;
         animator.SetBool(isDraggingParam, value);
+        // Releasing the drag must clear the short mouse-press lock too, or the next frame's
+        // dragLockTimer branch can re-arm isDragging for a frame after the pet was dropped.
+        if (!value) dragLockTimer = 0f;
     }
 
     /// <summary>

@@ -29,9 +29,9 @@ public class EmotionMotionPlayer : MonoBehaviour
     private const string DanceParam = "isCustomDancing";
     private const string BundleSubfolder = "pet-animations";
     private const float MinVisibleSeconds = 0.45f;
-    // Swapping runtimeAnimatorController resets the Animator to the controller's default state,
-    // which is "Intro" (the entrance animation). Jumping directly to the target state after the
-    // swap skips that replay when a mood motion starts or ends.
+    // Swapping runtimeAnimatorController resets the Animator to the controller's default state
+    // (now "Idle"; it used to be "Intro"). Jumping directly to the target state after the swap
+    // keeps the pose stable when a mood motion starts or ends.
     private static readonly int IdleStateHash = Animator.StringToHash("Idle");
     private static readonly int DanceStateHash = Animator.StringToHash("Custom Dance");
     // Base-action flags/states that own the pose: a chat mood motion must not replace them.
@@ -188,7 +188,7 @@ public class EmotionMotionPlayer : MonoBehaviour
     /// how long that is, and leave the stop routine to restore the normal pose if the app does
     /// not exit first.
     /// </summary>
-    public bool PlayOnce(string stem, out float seconds)
+    public bool PlayOnce(string stem, out float seconds, float crossFadeSeconds = 0f)
     {
         seconds = 0f;
         if (string.IsNullOrEmpty(stem)) return false;
@@ -210,7 +210,7 @@ public class EmotionMotionPlayer : MonoBehaviour
         if (playing) StopMotion();
 
         followVoice = false;
-        StartMotion(clip);
+        StartMotion(clip, crossFadeSeconds);
         if (!playing) return false;
         // Hold the pose: the exit sequence quits the app when the clip finishes, so the normal
         // auto-restore must not run first or it flashes one frame of the default Idle pose.
@@ -308,7 +308,7 @@ public class EmotionMotionPlayer : MonoBehaviour
         return null;
     }
 
-    private void StartMotion(AnimationClip clip)
+    private void StartMotion(AnimationClip clip, float crossFadeSeconds = 0f)
     {
         var target = FindDanceAnimator();
         if (target == null) return;
@@ -336,9 +336,9 @@ public class EmotionMotionPlayer : MonoBehaviour
             overrideController[PlaceholderName] = clip;
             animator.runtimeAnimatorController = overrideController;
             if (HasBoolParam(DanceParam)) animator.SetBool(DanceParam, true);
-            // Controller swap resets the Animator to its default state "Intro"; jump straight
-            // into the dance state so the entrance animation is not replayed.
-            JumpBaseLayerTo(DanceStateHash);
+            // Controller swap resets the Animator to its default Idle state; jump into the dance
+            // state (cross-fading when the caller asks for a soft transition, e.g. the farewell).
+            JumpBaseLayerTo(DanceStateHash, crossFadeSeconds);
 
             playing = true;
             float fallback = clip.length;
@@ -463,7 +463,7 @@ public class EmotionMotionPlayer : MonoBehaviour
             if (animator != null && controllerBeforePlay != null)
             {
                 animator.runtimeAnimatorController = controllerBeforePlay;
-                // Restoring the controller also resets to "Intro"; go straight to Idle instead.
+                // Restoring the controller also resets to Idle; keep it there explicitly.
                 if (restoreIdle) JumpBaseLayerTo(IdleStateHash);
             }
         }
@@ -483,22 +483,32 @@ public class EmotionMotionPlayer : MonoBehaviour
 
     /// <summary>
     /// After runtimeAnimatorController is swapped Unity resets every layer to its default state
-    /// (Base and Locomotion both default to "Intro"). Force the Base layer to the wanted state and
-    /// put Locomotion back on Idle so the entrance animation never replays and walk input still
-    /// responds immediately.
+    /// (Base and Locomotion now default to "Idle"). Force the Base layer to the wanted state and
+    /// put Locomotion back on Idle so walk input still responds immediately. A positive
+    /// <paramref name="crossFadeSeconds"/> blends from the previous pose instead of hard-cutting.
     /// </summary>
-    private void JumpBaseLayerTo(int stateHash)
+    private void JumpBaseLayerTo(int stateHash, float crossFadeSeconds = 0f)
     {
         if (animator == null) return;
         try
         {
             const int baseLayer = 0;
             if (animator.HasState(baseLayer, stateHash))
-                animator.Play(stateHash, baseLayer, 0f);
+            {
+                if (crossFadeSeconds > 0f)
+                    animator.CrossFadeInFixedTime(stateHash, crossFadeSeconds, baseLayer, 0f);
+                else
+                    animator.Play(stateHash, baseLayer, 0f);
+            }
 
             int loco = animator.GetLayerIndex("Locomotion Layer");
             if (loco >= 0 && loco != baseLayer && animator.HasState(loco, IdleStateHash))
-                animator.Play(IdleStateHash, loco, 0f);
+            {
+                if (crossFadeSeconds > 0f)
+                    animator.CrossFadeInFixedTime(IdleStateHash, crossFadeSeconds, loco, 0f);
+                else
+                    animator.Play(IdleStateHash, loco, 0f);
+            }
         }
         catch { }
     }

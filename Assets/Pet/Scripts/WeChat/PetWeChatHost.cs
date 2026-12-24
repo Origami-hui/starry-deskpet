@@ -1113,7 +1113,11 @@ public class PetWeChatHost : MonoBehaviour
                 var resp = http.SendAsync(req).GetAwaiter().GetResult();
                 string text = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
                 if (!resp.IsSuccessStatusCode)
+                {
+                    Debug.LogWarning("[WeChatHost] RPC " + method + " HTTP " + (int)resp.StatusCode +
+                                     " " + Short(text ?? ""));
                     return Tuple.Create<JObject, string>(null, "HTTP " + (int)resp.StatusCode);
+                }
                 JObject o;
                 try { o = JObject.Parse(text); }
                 catch { return Tuple.Create<JObject, string>(null, "响应无法解析"); }
@@ -1124,6 +1128,13 @@ public class PetWeChatHost : MonoBehaviour
                 var err = result["error"] as JObject;
                 string msg = err != null ? (string)err["message"] : null;
                 string code = err != null ? (string)err["code"] : null;
+                var details = err != null ? err["details"] : null;
+                // dsh-im 的主动投递会把微信侧异常统一压成 delivery-failed（details 常为空），
+                // 这里把原始错误码与 details 留痕，方便定位是窗口过期还是连接问题。
+                Debug.LogWarning("[WeChatHost] RPC " + method + " 失败：" +
+                                 (string.IsNullOrEmpty(code) ? "?" : code) + " / " +
+                                 (string.IsNullOrEmpty(msg) ? "-" : msg) +
+                                 (details != null ? " details=" + Short(details.ToString(Newtonsoft.Json.Formatting.None)) : ""));
                 if (string.IsNullOrEmpty(msg)) msg = code;
                 return Tuple.Create<JObject, string>(null, string.IsNullOrEmpty(msg) ? "请求失败" : msg);
             }
@@ -1244,35 +1255,89 @@ public class PetWeChatHost : MonoBehaviour
         if (string.IsNullOrEmpty(bid) || string.IsNullOrEmpty(owner)) { done?.Invoke(false, "还没有绑定微信账号"); yield break; }
         if (!BotConnected) { done?.Invoke(false, "微信机器人未连接"); yield break; }
 
-        Task<Tuple<bool, string>> task = Task.Run(() =>
+        // One short retry covers transient local RPC hiccups; a rejected proactive window
+        // (Weixin context_token expired) is deterministic and must not be retried blindly.
+        for (int attempt = 0; attempt < 2; attempt++)
         {
-            // Ensure the delivery target exists (target-conflict = already created, fine).
-            var create = DeliveryRpcSync("target.create", new JObject
+            if (attempt > 0) yield return new WaitForSecondsRealtime(3f);
+
+            Task<string> task = Task.Run(() =>
             {
-                ["botId"] = bid,
-                ["target"] = new JObject
+                // Ensure the delivery target exists (target-conflict = already created, fine).
+                var create = DeliveryRpcSync("target.create", new JObject
                 {
+                    ["botId"] = bid,
+                    ["target"] = new JObject
+                    {
+                        ["targetId"] = DeliveryTargetId,
+                        ["name"] = DeliveryTargetName,
+                        ["kind"] = "user",
+                        ["route"] = new JObject { ["toUserId"] = owner }
+                    }
+                });
+                if (create.Item2 != null && create.Item2 != "target-conflict")
+                    return create.Item2;
+                return DeliveryRpcSync("message.send", new JObject
+                {
+                    ["botId"] = bid,
                     ["targetId"] = DeliveryTargetId,
-                    ["name"] = DeliveryTargetName,
-                    ["kind"] = "user",
-                    ["route"] = new JObject { ["toUserId"] = owner }
-                }
+                    ["text"] = text
+                }).Item2;
             });
-            if (create.Item2 != null && create.Item2 != "target-conflict")
-                return Tuple.Create(false, create.Item2);
-            var send = DeliveryRpcSync("message.send", new JObject
+            float deadline = Time.realtimeSinceStartup + 40f;
+            while (!task.IsCompleted && Time.realtimeSinceStartup < deadline) yield return null;
+            string error;
+            if (!task.IsCompleted || task.IsFaulted) error = "推送超时";
+            else error = task.Result;
+            if (error == null) { done?.Invoke(true, ""); yield break; }
+
+            // dsh-im collapses any unknown delivery exception into bare "delivery-failed".
+            // connection.status carries the real lastError / providerCode from the Weixin adapter.
+            JObject statusValue = null; string statusError = null;
+            yield return RpcRoutine("connection.status", new JObject(), (v, e) => { statusValue = v; statusError = e; });
+            string hint = DescribeDeliveryFailure(error, statusValue, statusError);
+            Debug.LogWarning("[WeChatHost] 主动投递失败（第 " + (attempt + 1) + " 次）：" + hint);
+            bool windowExpired = hint.Contains("主动消息窗口已过期");
+            if (attempt == 0 && error == "delivery-failed" && !windowExpired && IsWeixinConnectionUp(statusValue))
+                continue;
+            done?.Invoke(false, hint);
+            yield break;
+        }
+    }
+
+    private static string DescribeDeliveryFailure(string error, JObject status, string statusError)
+    {
+        var parts = new List<string> { error ?? "未知错误" };
+        if (statusError != null)
+        {
+            parts.Add("状态查询失败：" + statusError);
+        }
+        else if (status != null)
+        {
+            string state = (string)status["weixinConnectionState"];
+            if (!string.IsNullOrEmpty(state)) parts.Add("微信连接=" + state);
+            string last = (string)status["lastError"];
+            if (!string.IsNullOrEmpty(last)) parts.Add("lastError=" + Short(last));
+            var lm = status["lastMessageError"] as JObject;
+            if (lm != null)
             {
-                ["botId"] = bid,
-                ["targetId"] = DeliveryTargetId,
-                ["text"] = text
-            });
-            if (send.Item2 != null) return Tuple.Create(false, send.Item2);
-            return Tuple.Create(true, "");
-        });
-        float deadline = Time.realtimeSinceStartup + 40f;
-        while (!task.IsCompleted && Time.realtimeSinceStartup < deadline) yield return null;
-        if (!task.IsCompleted || task.IsFaulted) { done?.Invoke(false, "推送超时"); yield break; }
-        done?.Invoke(task.Result.Item1, task.Result.Item2);
+                string lmMsg = (string)lm["message"];
+                var d = lm["details"] as JObject;
+                string prov = d != null ? (string)d["providerCode"] : null;
+                if (!string.IsNullOrEmpty(lmMsg)) parts.Add("详情=" + Short(lmMsg));
+                if (!string.IsNullOrEmpty(prov)) parts.Add("微信错误码=" + prov);
+            }
+        }
+        if (error == "delivery-failed" || error == "send-rejected")
+            parts.Add("多半是微信主动消息窗口已过期（对方超过约 24 小时没在微信说话），等对方在微信发一句后即可恢复");
+        return string.Join("；", parts);
+    }
+
+    private static bool IsWeixinConnectionUp(JObject status)
+    {
+        if (status == null) return false;
+        string state = (string)status["weixinConnectionState"];
+        return state == "connected" || (status["ready"] != null && status["ready"].Value<bool>());
     }
 
     // ---- connection status ------------------------------------------------

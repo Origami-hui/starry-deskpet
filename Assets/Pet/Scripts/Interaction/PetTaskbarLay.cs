@@ -72,10 +72,12 @@ public sealed class PetTaskbarLay : MonoBehaviour
              "the WindowSit blend tree. The two lay motions are picked at random.")]
     public int sitLayAnimIndex = 14;
 
-    [Tooltip("Extra downward seat shift (desktop pixels) for the seated clip (KA_Sit_Speak03_Loop).\n" +
-             "It is an upright seated pose, not a lying one, so it gets no camera roll and drops\n" +
-             "lower than the lying clip to rest on the bar.")]
-    public float sitLayDropPx = 72f;
+    [Tooltip("Height of the Hips bone above the taskbar's top edge, as a fraction of the pet's\n" +
+             "on-screen height, for ALL upright seated clips. A seated body rests on the ledge at\n" +
+             "its pelvis, so the hip joint sits half a pelvis above the edge; because every sitting\n" +
+             "motion shares the same humanoid rig, one value seats every clip - including ones added\n" +
+             "later - with no per-clip measurement or calibration.")]
+    public float sitHipAboveBarScale = 0.093f;
     int activeLayIndex = 10;
 
     [Header("Seat")]
@@ -133,7 +135,8 @@ public sealed class PetTaskbarLay : MonoBehaviour
     int hardFallbacks;
 
     // Seating the lying body onto the bar (see the class summary).
-    float layTargetY;        // desktop Y the seat should reach
+    float layTargetY;        // desktop Y the lying clip's seat should reach
+    float layBarTop;         // desktop Y of the taskbar edge the pet landed on
     bool laySeated;
     float layAlignAt = float.PositiveInfinity;
     float layAlignedForHeight;
@@ -141,18 +144,11 @@ public sealed class PetTaskbarLay : MonoBehaviour
     float layProbeContactY;  // seat that latched, and the rectangle foot edge at that moment
     float layProbeRectFootY;
     // Sit-loop rotation cross-fades WindowSitIndex between the two seated slots (14 <-> 15)
-    // over IDLE_TRANSITION_TIME (3 s), swapping the clip under the pose. A user-added sit clip
-    // can sit much higher/lower than the built-in ones, so the camera offset has to change
-    // between the outgoing clip's seat and the incoming clip's seat.
-    //
-    // Do NOT chase the blended silhouette's measured contact every frame: the lowest-wide-row
-    // detector is quantized and can flip between rows (or body parts) while two poses mix, and
-    // a tiny per-frame pose bob (breathing) makes the camera counter-animate it. That showed up
-    // as vertical wobble on every switch, including between the built-in clips which used to
-    // be perfectly still. Instead each clip gets ONE fixed seat (`rawSeat`), and the camera
-    // offset is interpolated linearly with the blend weight synchronized to WindowSitIndex:
-    // built-in clips have (nearly) the same raw seat -> the offset does not move at all, and
-    // a differing clip slides smoothly into its own seat with the cross-fade, no snap.
+    // over IDLE_TRANSITION_TIME (3 s), swapping the clip under the pose. Every seated clip
+    // shares the same Hips-bone anchor, so the raw seat is the same regardless of which clip
+    // is playing - including clips the user adds later - and the camera offset stays still.
+    // The transition tracking below keeps the offset continuous across the blend and acts as
+    // a fallback if the anchor is ever unavailable for a frame.
     float lastWindowSitIndex = -1f;
     int reseatHold;
     bool seatBlendActive;
@@ -160,10 +156,22 @@ public sealed class PetTaskbarLay : MonoBehaviour
     float seatBlendRawFrom, seatBlendRawTo;    // raw seat (contact - applied offset) of each clip
     bool seatBlendRawToValid;
     int seatBlendWarmup;                       // frames to wait before probing the incoming slot
+    float nextBlendMeasureAt;                  // periodic re-probe of the incoming clip during a 3 s cross-fade
+    // One authoritative re-seat shortly after a pose/blend settles. The 0.25 s entry transition
+    // and the 3 s sit-loop cross-fade can leave the frozen seat a few dozen pixels off when a
+    // clip's bones have not fully caught up at the exact frame the blend was declared settled
+    // (observed as "initial sit is slightly high" / "one particular sit clip drops too low").
+    float postSettleCheckAt = float.PositiveInfinity;
+    int postSettleChecks;
     float lastSeatPoseY;
     float lastContactY;
     float lastLowestY;
     int lastBakedMeshes;
+    float lastHipY;
+    float lastWidest;
+    float lastNeed;
+    float lastSelectedWidth;
+    string lastSeatAnchor = "silhouette";
 
     // Silhouette scratch: one bake per pose change, never per frame.
     Mesh bakeBuffer;
@@ -189,6 +197,8 @@ public sealed class PetTaskbarLay : MonoBehaviour
     // Opt-in diagnostic (-taskbardiag): logs the probe geometry once a second and parks the feet
     // on the bar once, so "it never triggers" can be diagnosed from Player.log instead of by eye.
     static readonly bool diag = PetLaunchArgs.Has("-taskbardiag");
+    static readonly bool diagStay = PetLaunchArgs.Has("-taskbardiagstay");
+    static readonly int diagForceLay = PetLaunchArgs.TryPrefixedValue("-taskbardiagforce=", out int forcedLay) ? forcedLay : -1;
     bool diagParked;
     bool diagLifted;
     bool diagNearMiss;
@@ -309,7 +319,7 @@ public sealed class PetTaskbarLay : MonoBehaviour
         {
             // The bar the feet landed on decides where the lying body has to end up: its seat is
             // pushed to this edge.
-            if (touching) layTargetY = touchedTop - layGapPx;
+            if (touching) { layBarTop = touchedTop; layTargetY = touchedTop - layGapPx; }
             SetLaid(touching, footY, rectFootY);
         }
         // The controller has an AnyState -> WindowSit transition on isWindowSit, so the flag is
@@ -339,11 +349,24 @@ public sealed class PetTaskbarLay : MonoBehaviour
     /// seat is measured once up front and the camera offset is interpolated with the blend
     /// weight (see <see cref="BeginSitSeatBlend"/> / <see cref="ApplySitSeatBlend"/>).
     /// </summary>
+    /// <summary>
+    /// True while WindowSit is either the current state or the target of an in-flight transition.
+    /// Unity reports the SOURCE state from GetCurrentAnimatorStateInfo during the 0.25 s
+    /// AnyState -> WindowSit blend, so checking only the current state skips seat correction for
+    /// the entire entry transition and can leave the first seated frame slightly high.
+    /// </summary>
+    bool InWindowSitState()
+    {
+        if (animator == null) return false;
+        if (animator.GetCurrentAnimatorStateInfo(0).IsName(windowSitState)) return true;
+        return animator.IsInTransition(0) && animator.GetNextAnimatorStateInfo(0).IsName(windowSitState);
+    }
+
     void TrackSeat(Vector2 size)
     {
         var layout = PetWindowLayout.Instance;
         if (layout == null || animator == null) return;
-        if (!animator.GetCurrentAnimatorStateInfo(0).IsName(windowSitState)) return;
+        if (!InWindowSitState()) return;
         if (Mathf.Abs(size.y - layAlignedForHeight) > 0.5f)
         {
             layAlignedForHeight = size.y;
@@ -356,6 +379,30 @@ public sealed class PetTaskbarLay : MonoBehaviour
         if (seatBlendActive)
         {
             ApplySitSeatBlend(layout, sitIndex);
+            return;
+        }
+
+        // One authoritative re-seat once the entry transition has fully finished. SeatNow
+        // measures the real settled pose and snaps the offset, so a slightly high first seat
+        // cannot stay frozen just because the entry blend was timed a frame too early.
+        if (laySeated && postSettleChecks < 2 && Time.unscaledTime >= postSettleCheckAt)
+        {
+            if (SeatNow(layout))
+            {
+                postSettleChecks++;
+                // Two passes after the entry blend: the first catches the settled pose, the
+                // second covers a late bone/motion-smoothing update that can otherwise leave
+                // the frozen seat a few pixels high on the lying clip.
+                postSettleCheckAt = postSettleChecks < 2
+                    ? Time.unscaledTime + 0.3f
+                    : float.PositiveInfinity;
+                laySeated = true;
+                layAlignAt = float.PositiveInfinity;
+            }
+            else
+            {
+                postSettleCheckAt = Time.unscaledTime + 0.25f;
+            }
             return;
         }
 
@@ -406,6 +453,8 @@ public sealed class PetTaskbarLay : MonoBehaviour
         {
             laySeated = true;
             layAlignAt = float.PositiveInfinity;
+            if (postSettleChecks == 0)
+                postSettleCheckAt = Time.unscaledTime + 0.35f;
         }
     }
 
@@ -432,6 +481,7 @@ public sealed class PetTaskbarLay : MonoBehaviour
         // the animator do one normal update with the new override before probing that slot,
         // otherwise the probe could still evaluate the clip the slot held before.
         seatBlendWarmup = 1;
+        nextBlendMeasureAt = Time.unscaledTime + 0.35f;
         laySeated = false;
     }
 
@@ -451,7 +501,7 @@ public sealed class PetTaskbarLay : MonoBehaviour
         animator.Update(0f);
         float contact, lowest;
         int meshes;
-        bool ok = TryMeasureContact(out contact, out lowest, out meshes);
+        bool ok = TryMeasureSeat(out contact, out lowest, out meshes);
         animator.SetFloat(WindowSitIndexHash, saved);
         animator.Update(0f);
         if (!ok) return;
@@ -477,6 +527,14 @@ public sealed class PetTaskbarLay : MonoBehaviour
             if (seatBlendWarmup > 0) seatBlendWarmup--;
             else TryMeasureBlendTarget();
         }
+        else if (Time.unscaledTime >= nextBlendMeasureAt)
+        {
+            // A 3 s cross-fade is long enough for the incoming clip's evaluated pose to differ
+            // from the very first probe (motion smoothing / blended bones). Re-probe occasionally
+            // so the offset converges on the real destination instead of a stale first frame.
+            nextBlendMeasureAt = Time.unscaledTime + 0.35f;
+            TryMeasureBlendTarget();
+        }
         float span = seatBlendTo - seatBlendFrom;
         float w = Mathf.Abs(span) < 0.0001f
             ? 1f
@@ -484,7 +542,7 @@ public sealed class PetTaskbarLay : MonoBehaviour
         float raw = seatBlendRawToValid
             ? Mathf.Lerp(seatBlendRawFrom, seatBlendRawTo, w)
             : seatBlendRawFrom;
-        float target = layTargetY + ExtraSeatDropPx - contactBiasPx;
+        float target = SeatTargetY(layout);
         layout.SnapPoseOffset(target - raw);
         lastSeatPoseY = raw;
         lastWindowSitIndex = sitIndex;
@@ -492,17 +550,22 @@ public sealed class PetTaskbarLay : MonoBehaviour
         if (w >= 0.9995f && !animator.IsInTransition(0))
         {
             seatBlendActive = false;
-            if (seatBlendRawToValid)
+            // Authoritative final measurement on the pure incoming pose. The predicted raw seat
+            // can be off when a clip's first probe happened while the animator was still blending;
+            // a single SeatNow here is what prevents a particular sit clip from landing too low.
+            if (SeatNow(layout))
             {
-                lastSeatPoseY = seatBlendRawTo;
                 laySeated = true;
                 layAlignAt = float.PositiveInfinity;
+                postSettleChecks = 0;
+                postSettleCheckAt = Time.unscaledTime + 0.35f;
             }
             else
             {
                 // Measurement never succeeded: let the normal SeatNow path seat the settled
                 // clip on the next frame instead of freezing a wrong offset.
                 laySeated = false;
+                postSettleCheckAt = Time.unscaledTime + 0.25f;
             }
         }
     }
@@ -515,13 +578,13 @@ public sealed class PetTaskbarLay : MonoBehaviour
     {
         float contact, lowest;
         int meshes;
-        if (!TryMeasureContact(out contact, out lowest, out meshes)) return false;
+        if (!TryMeasureSeat(out contact, out lowest, out meshes)) return false;
 
         // The camera may still be easing home from a previous sit; subtract what is actually on
         // screen so the correction measures the pose, not the previous correction.
         float applied = layout.PoseOffsetAppliedPx;
         float seat = contact - applied;
-        float target = layTargetY + ExtraSeatDropPx - contactBiasPx;
+        float target = SeatTargetY(layout);
         float shift = Mathf.Clamp(target - seat, -layout.PetSize.y, layout.PetSize.y*2f);
         layout.SnapPoseOffset(shift);
 
@@ -554,17 +617,17 @@ public sealed class PetTaskbarLay : MonoBehaviour
             alignTries = 0;
         }
         if (laySeated || Time.unscaledTime < layAlignAt) return;
-        if (animator == null || !animator.GetCurrentAnimatorStateInfo(0).IsName(windowSitState)) return;
+        if (!InWindowSitState()) return;
 
         float contact = 0f, lowest = 0f;
         int meshes = 0;
-        if (!TryMeasureContact(out contact, out lowest, out meshes)) return;
+        if (!TryMeasureSeat(out contact, out lowest, out meshes)) return;
 
         // The camera already carries whatever offset is applied, so back it out to measure the
         // pose itself; otherwise a second pass would chase its own correction.
         float applied = layout.PoseOffsetAppliedPx;
         float seat = contact - applied;
-        float target = layTargetY + ExtraSeatDropPx - contactBiasPx;
+        float target = SeatTargetY(layout);
         float shift = Mathf.Clamp(target - seat, -petSize.y, petSize.y*2f);
         layout.PoseOffsetPx = shift;
 
@@ -578,6 +641,57 @@ public sealed class PetTaskbarLay : MonoBehaviour
                     alignTries >= Mathf.Max(1, alignRetries);
         laySeated = done;
         layAlignAt = done ? float.PositiveInfinity : Time.unscaledTime + 0.4f;
+    }
+
+    /// <summary>
+    /// Seat anchor of the CURRENT pose in desktop Y (Y down, larger = lower).
+    ///
+    /// Upright seated clips cannot be aligned by the silhouette's lowest wide row: hair, ribbons,
+    /// skirt hem and swinging feet shift that row by ~90 px between clips while the part that
+    /// actually rests on the ledge - the hips - stays within ~5 px. Diagnostics on this avatar
+    /// showed rawHip = 1253..1258 px across six seated clips while rawSeat ranged 1217..1331 px,
+    /// which is exactly why some clips sat too low and others floated high. For seated clips we
+    /// therefore anchor every seated clip directly on the Hips bone - the same humanoid joint
+    /// in every sitting motion - at a fixed height above the taskbar edge. No mesh baking and no
+    /// per-clip values. The lying clip keeps the silhouette rule, which already seats it correctly.
+    /// </summary>
+    bool TryMeasureSeat(out float contactY, out float lowestY, out int meshesBaked)
+    {
+        if (IsSeatedLayIndex(activeLayIndex))
+        {
+            var layout = PetWindowLayout.Instance;
+            var hip = animator != null ? animator.GetBoneTransform(HumanBodyBones.Hips) : null;
+            Vector2 hd;
+            if (layout != null && hip != null && layout.WorldToDesktop(hip.position, out hd))
+            {
+                contactY = hd.y;
+                lowestY = hd.y;
+                meshesBaked = 0;
+                lastHipY = hd.y;
+                lastContactY = contactY;
+                lastLowestY = hd.y - layout.PoseOffsetAppliedPx;
+                lastBakedMeshes = 0;
+                lastWidest = 0f;
+                lastNeed = 0f;
+                lastSelectedWidth = 0f;
+                lastSeatAnchor = "hips";
+                return true;
+            }
+        }
+        return TryMeasureContact(out contactY, out lowestY, out meshesBaked);
+    }
+
+    /// <summary>
+    /// Desktop Y the current seat anchor must reach. For all upright seated clips the anchor IS
+    /// the Hips bone, placed a fixed fraction of the pet's height above the taskbar edge; the
+    /// lying clip keeps aligning its silhouette underside to layTargetY. One shared rule covers
+    /// the entire seated playlist, including clips added by the user later.
+    /// </summary>
+    float SeatTargetY(PetWindowLayout layout)
+    {
+        if (IsSeatedLayIndex(activeLayIndex))
+            return layBarTop - layout.PetSize.y * Mathf.Max(0f, sitHipAboveBarScale) - contactBiasPx;
+        return layTargetY - contactBiasPx;
     }
 
     /// <summary>
@@ -612,7 +726,7 @@ public sealed class PetTaskbarLay : MonoBehaviour
         {
             var smr = smrs[m];
             if (smr == null || !smr.enabled || smr.sharedMesh == null) continue;
-            smr.BakeMesh(bakeBuffer, true);
+            smr.BakeMesh(bakeBuffer, false);
             meshesBaked++;
             Vector3[] verts = bakeBuffer.vertices;
             Transform tr = smr.transform;
@@ -657,15 +771,25 @@ public sealed class PetTaskbarLay : MonoBehaviour
 
         float need = Mathf.Max(Mathf.Max(0f, minContactWidthPx),
                                widest * Mathf.Clamp01(contactWidthFraction));
+        lastWidest = widest;
+        lastNeed = need;
+        lastSelectedWidth = 0f;
+        lastSeatAnchor = "silhouette";
+        var hip = animator.GetBoneTransform(HumanBodyBones.Hips);
+        Vector2 hd;
+        lastHipY = hip != null && layout.WorldToDesktop(hip.position, out hd) ? hd.y : 0f;
         for (int r = rows - 1; r >= 0; r--)
         {
             if (rowCount[r] < 4) continue;
-            if (rowMaxX[r] - rowMinX[r] < need) continue;
+            float w = rowMaxX[r] - rowMinX[r];
+            if (w < need) continue;
+            lastSelectedWidth = w;
             contactY = minY + (r + 0.5f) * RowPx;
             return true;
         }
         // Nothing wide enough (a very thin avatar seen edge-on): the silhouette's bottom is the
         // only honest answer left.
+        lastSelectedWidth = widest;
         contactY = maxY;
         return true;
     }
@@ -738,6 +862,17 @@ public sealed class PetTaskbarLay : MonoBehaviour
         return skinned;
     }
 
+    /// <summary>Desktop Y of a humanoid bone with the current camera pose offset backed out, so
+    /// values are comparable across clips regardless of the applied seat correction.</summary>
+    float RawBoneY(HumanBodyBones bone, float applied)
+    {
+        var t = animator != null ? animator.GetBoneTransform(bone) : null;
+        Vector2 d;
+        if (t == null || PetWindowLayout.Instance == null ||
+            !PetWindowLayout.Instance.WorldToDesktop(t.position, out d)) return float.NaN;
+        return d.y - applied;
+    }
+
     void Diag(Vector2 origin, Vector2 size, float footX, float footY, float band, bool touching)
     {
         if (Time.unscaledTime < nextDiagAt) return;
@@ -751,15 +886,34 @@ public sealed class PetTaskbarLay : MonoBehaviour
         }
         var clips = animator.GetCurrentAnimatorClipInfo(0);
         string clip = clips.Length > 0 && clips[0].clip != null ? clips[0].clip.name : "none";
+        string clipWeights = "";
+        for (int i = 0; i < clips.Length; i++)
+            clipWeights += (clips[i].clip != null ? clips[i].clip.name : "?") + ":" +
+                           clips[i].weight.ToString("0.00") + " ";
+        float diagApplied = PetWindowLayout.Instance != null ? PetWindowLayout.Instance.PoseOffsetAppliedPx : 0f;
+        string bones = "hips=" + RawBoneY(HumanBodyBones.Hips, diagApplied).ToString("0.0") +
+                       " spine=" + RawBoneY(HumanBodyBones.Spine, diagApplied).ToString("0.0") +
+                       " chest=" + RawBoneY(HumanBodyBones.Chest, diagApplied).ToString("0.0") +
+                       " head=" + RawBoneY(HumanBodyBones.Head, diagApplied).ToString("0.0") +
+                       " lLeg=" + RawBoneY(HumanBodyBones.LeftUpperLeg, diagApplied).ToString("0.0") +
+                       " rLeg=" + RawBoneY(HumanBodyBones.RightUpperLeg, diagApplied).ToString("0.0") +
+                       " lFoot=" + RawBoneY(HumanBodyBones.LeftFoot, diagApplied).ToString("0.0") +
+                       " rFoot=" + RawBoneY(HumanBodyBones.RightFoot, diagApplied).ToString("0.0") +
+                       " layIdx=" + activeLayIndex;
         UnityEngine.Debug.Log("[TaskbarLay] bars=" + bars.Count + " [" + barsText + "] pet=" + origin + "+" + size +
                   " footX=" + footX.ToString("0.0") + " footY=" + footY.ToString("0.0") +
                   " band=" + band.ToString("0.0") + " touching=" + touching + " laid=" + laid +
                   " inWindowSit=" + animator.GetCurrentAnimatorStateInfo(0).IsName(windowSitState) +
-                  " clip=" + clip + " hardFallbacks=" + hardFallbacks +
+                  " clip=" + clip + " [" + clipWeights + "] sitIndex=" +
+                  (HasFloat(WindowSitIndexHash) ? animator.GetFloat(WindowSitIndexHash).ToString("0.00") : "-") +
+                  " hardFallbacks=" + hardFallbacks +
                   " targetY=" + layTargetY.ToString("0.0") + " seated=" + laySeated +
                   " tries=" + alignTries +
                   " contact=" + lastContactY.ToString("0.0") + " seatPose=" + lastSeatPoseY.ToString("0.0") +
-                  " lowest=" + lastLowestY.ToString("0.0") + " baked=" + lastBakedMeshes +
+                  " lowest=" + lastLowestY.ToString("0.0") + " hipY=" + lastHipY.ToString("0.0") +
+                  " widest=" + lastWidest.ToString("0.0") + " need=" + lastNeed.ToString("0.0") +
+                  " rowW=" + lastSelectedWidth.ToString("0.0") + " anchor=" + lastSeatAnchor +
+                  " bones=[" + bones + "] baked=" + lastBakedMeshes +
                   " poseOffset=" + (PetWindowLayout.Instance != null
                       ? PetWindowLayout.Instance.PoseOffsetAppliedPx.ToString("0.0") + "/" +
                         PetWindowLayout.Instance.PoseOffsetPx.ToString("0.0")
@@ -781,7 +935,7 @@ public sealed class PetTaskbarLay : MonoBehaviour
                         (b.Left + b.Right) * 0.5f - size.x * 0.5f,
                         origin.y + (b.Top - footY));
                 }
-                if (Time.unscaledTime - diagParkedAt >= 8f)
+                if (!diagStay && Time.unscaledTime - diagParkedAt >= 8f)
                 {
                     diagLifted = true;
                     diagLiftedAt = Time.unscaledTime;
@@ -848,6 +1002,8 @@ public sealed class PetTaskbarLay : MonoBehaviour
             alignTries = 0;
             lastWindowSitIndex = -1f;
             reseatHold = 0;
+            postSettleChecks = 0;
+            postSettleCheckAt = Time.unscaledTime + 0.4f;
             // Latch the geometry that triggered the pose: while laid, the rectangle's travel from
             // this point IS the probe (see TryGetContact).
             layProbeContactY = contactY;
@@ -879,6 +1035,8 @@ public sealed class PetTaskbarLay : MonoBehaviour
             alignTries = 0;
             lastWindowSitIndex = -1f;
             reseatHold = 0;
+            postSettleChecks = 0;
+            postSettleCheckAt = float.PositiveInfinity;
             layAlignAt = float.PositiveInfinity;
             if (layout != null) { layout.PoseOffsetPx = 0f; layout.PoseRollDeg = 0f; }
             // Throw the cached seat away: the pose is about to blend back to idle, and a
@@ -919,12 +1077,6 @@ public sealed class PetTaskbarLay : MonoBehaviour
         }
     }
 
-    /// <summary>Extra downward seat shift for the seated clip, 0 for the lying clip.</summary>
-    float ExtraSeatDropPx
-    {
-        get { return IsSeatedLayIndex(activeLayIndex) ? Mathf.Max(0f, sitLayDropPx) : 0f; }
-    }
-
     AvatarAnimatorController sitLoopController;
 
     AvatarAnimatorController ResolveSitLoopController()
@@ -936,8 +1088,8 @@ public sealed class PetTaskbarLay : MonoBehaviour
 
     /// <summary>
     /// The seated KAWAII action (WindowSitIndex = sitLayAnimIndex) plays a rotating sit-loop
-    /// playlist instead of its single built-in clip. The seat offset logic stays on
-    /// sitLayDropPx / activeLayIndex so every rotated clip lands with the same offset.
+    /// playlist instead of its single built-in clip. Every rotated clip uses the same Hips-bone
+    /// anchor rule (see <see cref="TryMeasureSeat"/> / <see cref="SeatTargetY"/>).
     /// </summary>
     void SyncSitLoopPlaylist()
     {
@@ -956,6 +1108,7 @@ public sealed class PetTaskbarLay : MonoBehaviour
     /// </summary>
     int PickLayAnimIndex()
     {
+        if (diagForceLay >= 0) return diagForceLay;
         return UnityEngine.Random.value < 0.5f ? layAnimIndex : sitLayAnimIndex;
     }
 

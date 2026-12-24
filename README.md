@@ -1,221 +1,148 @@
 # Starry Desk Pet
 
-> **一只住在 Windows 桌面上的 AI 少女桌宠：会聊天、会看脸色、会自己找话说，也能在微信里找到你。**
+> **一只住在 Windows 桌面上的 AI 少女：会聊天、会看脸色、会自己找话说，也能在微信里找到你。**
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?logo=windows&logoColor=white)
-![Unity](https://img.shields.io/badge/Unity-2022.3.62f3c1-000000?logo=unity&logoColor=white)
-![C#](https://img.shields.io/badge/C%23-.NET-512BD4?logo=csharp&logoColor=white)
-![Brain](https://img.shields.io/badge/Brain-DSH%20Agent%20%2B%20OpenAI--compatible-4B32C3)
 ![Status](https://img.shields.io/badge/Status-Active%20Development-orange)
+[![Download](https://img.shields.io/badge/Download-beta1.0-4B32C3?logo=github)](https://github.com/Origami-hui/starry-deskpet/releases/tag/beta1.0)
 
-<!-- 界面截图待补：对话过程卡片 / 设置面板 / 动作库 -->
-
-**Starry Desk Pet** 是一个基于 Unity + VRM 的 Windows 桌面宠物。它不是只会循环播放待机动画的“桌面挂件”：背后接入了完整的 AI 对话、智能体工具链、长期记忆、语音输入输出、微信远程聊天与主动搭话系统；外形、动作、声音、人格和“大脑”都可以按你的喜好更换。
-
-白天她在桌面上陪你工作，你路过时会转头看你，摸头会害羞，拖到任务栏边会乖乖坐下；你忙起来忘了说话，她会在合适的时间自己冒个泡；你出门在外，还能在微信里继续和她聊。
-
----
-
-## ✨ 核心亮点
-
-| 能力 | 说明 |
-|---|---|
-| 🧠 **双 AI 大脑** | **DSH 智能体运行时**（多步工具、联网、文件、定时、子代理、记忆；**首次启用时按需下载**，约 85 MB，不随安装包分发）；也可切换为 **本地直连**（DeepSeek / OpenAI / 豆包 / 千问 / 自定义 OpenAI 兼容端点），DSH 故障时自动降级，聊天不中断 |
-| 🧩 **插件化工具（MCP）** | `ToolRegistry` 一处定义，同时投影为 OpenAI `tools` 与标准 **MCP Server**；内置情绪、动作、长期记忆工具，可在设置面板逐项开关、配置 Python、添加自定义工具 |
-| 🎭 **动作可自定义** | 开发者「动作库」支持把 `.bundle` 绑定到 9 种情绪、闲置轮播和贴栏坐姿；可试播、导入、删除，FBX 可一键转成动作包 |
-| 👧 **VRM 3D 角色** | 支持 VRM 0.x / 1.0 模型导入与切换；Q 版比例切换、鼠标视线跟随、摸头互动、伸手 IK、弹簧骨骼物理 |
-| 💬 **完整对话体验** | 流式气泡 + 思考/工具过程卡片、Markdown 渲染、图片发送与预览、历史会话独立管理、Markdown 导出、长上下文自动压缩 |
-| 🎤 **语音输入输出** | 按住热键说话（火山流式识别 2.0 / 本地 whisper 自动回退）；多种 TTS（DeepSeek / 火山 / 本地 voxd / 关闭）并带口型同步 |
-| 📱 **IM 远程聊天** | 内置 `dsh-im` 侧车进程，**扫码绑定微信**即可在微信里和桌宠聊天；记录自动镜像到本地历史，消息可提醒 |
-| 💭 **长期记忆** | 单文件 `memories.jsonl`，支持画像 / 偏好 / 事件 / 规则 / 重要度 / 固定 / 时间线；模型可通过工具自动记住、修正、遗忘与检索 |
-| 🎲 **主动搭话** | 本地掷骰不花 token：峰谷命中线、安静时段、冷却、连败加成、±30% 随机间隔、试运行；到点后由 DSH 会话自然开口，并可推送到微信 |
-| 🖥️ **桌面级体验** | 透明置顶、点击穿透、滚轮缩放、拖拽跨屏、任务栏坐姿、托盘图标、开机自启、全屏游戏自动隐藏、空闲 30 FPS 省电、退出告别动画 |
+<!-- 📷 图片位 ① 主视觉：桌面全景 + 对话气泡 + Starry 本人，建议 16:9。
+     放图后把下一行注释取消即可：
+     ![Starry 在桌面上](docs/images/01-overview.png) -->
+> 🖼️ **【图片位 ① · 主视觉】** 建议放一张桌面全景：Starry 站在桌面上，旁边浮着对话气泡。
 
 ---
 
-## 🏗️ 它是怎么运转的
+## 她平时是什么样
 
-```mermaid
-flowchart TD
-    U[你：文字 / 图片 / 语音 / 微信] --> CP[对话面板 / 微信镜像]
-    CP --> CC[ChatController 对话状态机]
-    CC --> REG{HarnessRegistry<br/>选择大脑 + 故障降级}
-    REG -->|brain=dsh| DSH[DSH 智能体<br/>dsh-runtime 独立进程]
-    REG -->|brain=none / DSH 不可用| LOCAL[LocalBackend<br/>OpenAI 兼容直连]
-    DSH -->|JSON-RPC / stdio| DSH
-    DSH -->|MCP 工具| TOOLS[ToolRegistry<br/>情绪 / 动作 / 记忆 / 自定义]
-    LOCAL -->|tools 数组| TOOLS
-    CC --> EM[表情 blendshape + 动作状态机]
-    CC --> TTS[TTS + 口型同步]
-    CC --> MEM[长期记忆 memories.jsonl]
-    WX[微信 dsh-im 侧车] --> CC
-```
+白天她在桌面上陪你工作。你路过时，她会转头看你；摸摸头，她会害羞；把她拖到任务栏边，她就乖乖坐下，还会换着姿势坐。你忙起来忘了说话，她会在合适的时间自己冒个泡；你出门在外，还能在微信里继续和她聊。
 
-- **统一事件层**：DSH 的思考、工具调用、正文、情绪、主动消息都被归一化为 `HarnessEvent`，UI / 表情 / 语音只消费这一套接口。
-- **状态机驱动角色**：5 层 Animator（Base / Face / Speak / Eat / Locomotion）、32 个参数、46 个状态、72 条转换，由 C# 写参数而不是硬切动画。
-- **整桌透明宿主**：一个覆盖所有显示器并集的透明置顶窗口，角色与面板都在同一坐标系内移动，跨屏拖拽不重建窗口、不闪白。
-- **点击穿透**：只有光标落在角色骨架或 UI 上时才接收点击，其余桌面区域完全穿透。
+她不是只会循环播放待机动画的「桌面挂件」——背后有完整的 AI 对话、智能体工具链、长期记忆、语音输入输出和主动搭话系统。外形、动作、声音、人格和「大脑」，都可以按你的喜好更换。
 
 ---
 
-## 🚀 快速开始
+## 上手只要几分钟
 
-### 直接使用
+1. 下载 Windows 发布包，解压到任意目录（路径尽量别带中文）。
+2. 双击 `StarryDeskPet.exe` 启动；如果你手上有 `SplashLauncher.exe`，推荐用它启动，启动画面只占一个小窗口，不会黑住整屏。
+3. **右键点击桌宠** → 选择「对话」或「设置」；托盘图标右键可以显示 / 隐藏或退出。
+4. 第一次聊天前，到「设置 → Agent设置 → 大脑 → 配置」挑一个大脑：
+   - **DSH 智能体**（推荐）：填一个 DeepSeek API Key。**首次启用时会自动下载官方运行时**（约 85 MB，校验后解压，只需一次）；下载期间先用普通对话保底，装好自动切回。
+   - **本地直连**：在「对话 API」里选服务商（DeepSeek / OpenAI / 豆包 / 千问 / 自定义兼容端点），填 Key、地址和模型，简单直接。
+5. 想在微信里聊：先启用 DSH 大脑，再到「远程聊天（微信）」点「扫码绑定」。
 
-1. 解压 Windows 发布包到任意目录（路径尽量不要含中文）。
-2. 运行 `SplashLauncher.exe`（推荐，把 Unity 启动画面限制在角色所在屏幕）或直接运行 `StarryDeskPet.exe`。
-3. **右键点击桌宠** → 选择「对话」或「设置」；托盘图标右键可显示/隐藏或退出。
-4. 首次使用到「设置 → Agent设置 → 大脑 → 配置」选择大脑：
-   - **DSH 智能体**：填写 DeepSeek API Key（或环境变量 `DEEPSEEK_API_KEY`）。**首次启用会自动下载官方 runtime**（约 85 MB，SHA-256 校验后解压到本地用户目录，只需一次）；完成后工具、联网、记忆开箱即用。下载期间先用本地大模型 API 保底，完成后自动切换。
-   - **无（本地直连）**：在「对话 API」里选服务商、填 Key、地址和模型。
-5. 想用微信远程聊天：先在「大脑」里启用 DSH，再到「远程聊天（微信）」点「扫码绑定」。
+<!-- 📷 图片位 ② 首次对话：设置好 Key 后的第一轮聊天。
+     ![第一次和 Starry 聊天](docs/images/02-first-chat.png) -->
+> 🖼️ **【图片位 ② · 首次对话】** 建议放第一次聊天的截图，能看到气泡和角色反应。
 
-> 运行数据统一保存在 `%LOCALAPPDATA%Low\DefaultCompany\Starry Desk Pet\`：  
-> `pet-config.json`（设置）、`chats.json`（会话）、`memory\memories.jsonl`（记忆）、`dsh-home\`（DSH 会话）、`dsh-runtime\`（按需下载的 DSH 运行时）、`output\`（生成文件）、`exports\`（导出）、`pet-diag.log` / `pet-hang.txt`（诊断）。
-
-### 从源码构建
-
-**环境**：Windows 10/11 x64、Unity **2022.3.62f3c1**（含 Windows Build Support）、Python 3（仅打包/增量同步脚本需要）。
-
-```bash
-# 1) 编译 Windows Player（图标在构建过程中写入）
-"C:/Program Files/2022.3.62f3c1/Editor/Unity.exe" \
-  -batchmode -quit -nographics \
-  -projectPath "E:/projects/Starry Desk Pet" \
-  -executeMethod PetIconSetup.BuildWithIcon \
-  -logFile "E:/projects/Starry Desk Pet/Build/build_export.log"
-
-# 2) 校准 exe 图标
-python Build/apply_exe_icon.py Build/StarryDeskPet.exe
-
-# 3) 增量同步到已解压目录（不打 zip，仅更新变化的文件）
-python Build/sync_delta.py
-
-# 或：完整打包 Release + zip
-bash Build/build_and_export.sh
-```
-
-Build/ 输出与 Release/ 测试目录也不含 DSH runtime：它由 `PetDshRuntimeInstaller` 在首次启用 DSH 时从 PyPI 官方包 `deepseek-harness-runtime-bin==0.2.3a3`（win_amd64 wheel，SHA-256 锁定）下载并解压到 `persistentDataPath/dsh-runtime/`。`dshHomeDir` / `dshRuntimeDir` 仍可通过配置覆盖。
-
-> ⚠️ **重要**：不要把 `Library/ScriptAssemblies/Assembly-CSharp.dll`（编辑器编译版，含 `UNITY_EDITOR` 分支）直接复制到播放器目录。  
-> 它会让 `#if !UNITY_EDITOR` 代码全部消失，导致退出失效、窗口几何未初始化（拖拽/缩放全失灵）。  
-> 正确做法始终是从 `Build/StarryDeskPet_Data/Managed/` 同步，并确认导出目录的 `Assembly-CSharp.dll` 内不含 `UnityEditor` 字符串。
-
-**分模块开发入口**：场景 `Assets/Pet/Scenes/PetMain.unity`；编辑器工具在 `Pet tools` / `Assets → Convert FBX to Animation Bundle`；动作包放 `Assets/StreamingAssets/pet-animations/`；MCP 桥是 `Assets/StreamingAssets/pet-tools/pet_mcp_server.py`；启动器源码 `Build/splash_launch.py`（PyInstaller：`python -m PyInstaller Build/SplashLauncher.spec --distpath Build --workpath Build/build_tmp --noconfirm`）。
+> 💾 你的设置、会话、记忆都保存在系统用户目录 `%LOCALAPPDATA%Low\DefaultCompany\Starry Desk Pet\`，更新或重装程序不会丢。API Key 也只存在这里，不会进安装包。
 
 ---
 
-## 📁 项目结构
+## 日常怎么陪她玩
 
-```text
-Starry Desk Pet/
-├── Assets/
-│   ├── Pet/
-│   │   ├── Scripts/
-│   │   │   ├── Harness/        # 大脑抽象：DSH 后端、LocalBackend、工具注册、情绪路由
-│   │   │   ├── LLM/            # 对话状态机、配置、主动搭话、语音热键与识别
-│   │   │   ├── UI/             # HUD、对话/历史/设置/记忆/动作库面板、窗口布局与穿透
-│   │   │   ├── Core/           # 动画、物理、摸头、伸手 IK、镜头跟随、诊断日志
-│   │   │   ├── Face/           # 表情映射与口型同步
-│   │   │   ├── TTS/            # DeepSeek / 火山 / 本地 TTS
-│   │   │   ├── Memory/         # 长期记忆存储与注入
-│   │   │   ├── WeChat/         # dsh-im 侧车托管 + 微信记录镜像
-│   │   │   ├── Platform/       # Win32 平台适配、托盘、单实例、退出、屏幕
-│   │   │   ├── Settings/       # 菜单、音效、主题、存档
-│   │   │   ├── Interaction/    # 贴栏、摸头等交互
-│   │   │   └── Dance/          # 舞蹈播放
-│   │   ├── Animations/         # 123 段动画、5 层 Animator；Dev/IMPORT_ANIM 为原始素材
-│   │   ├── Models/             # 内置 VRM 模型
-│   │   ├── Editor/             # 构建、FBX→Bundle、表情/材质诊断工具
-│   │   └── Scenes/PetMain.unity
-│   ├── StreamingAssets/
-│   │   ├── pet-tools/          # MCP stdio 服务（Python 标准库）
-│   │   ├── pet-animations/     # 情绪动作 .bundle（33 个）
-│   │   ├── wechat-profile/     # 微信 dsh-im Web profile 模板
-│   │   ├── voice/              # whisper 模型与本地识别运行时
-│   │   └── zstd/               # 会话日志解压
-│   └── ThirdParty/             # UniWindowController、UniVRM、StandaloneFileBrowser
-├── Build/                      # 构建与导出脚本（构建产物与日志已忽略）
-├── docs/                       # 专题文档（DSH、动画、调研等）
-├── Packages/  ProjectSettings/
-├── README.md
-└── .gitignore
-```
+### 💬 聊天：文字、图片、语音都行
 
----
+点开对话面板，打字、发图、按住热键说话都可以。她会流式地把回复写进气泡，思考过程和工具调用会摊开成一张张「过程卡片」——你能看到她为了回答你，偷偷做了哪些事。回复支持 Markdown，历史会话独立保存，也能导出成文件；聊长了会自动压缩上下文，不会因为记太多而卡住。声音可选 DeepSeek / 火山 / 本地合成，也可以关掉，说话时嘴型会跟着动。
 
-## ⚙️ 配置速查（`pet-config.json`）
+<!-- 📷 图片位 ③ 对话过程：过程卡片 + 图片输入。
+     ![会展示思考过程的对话](docs/images/03-chat-trace.png) -->
+> 🖼️ **【图片位 ③ · 对话过程】** 建议截一张带思考 / 工具过程卡片的对话。
 
-| 配置块 | 作用 |
-|---|---|
-| `brain` / `dshApiKey` / `dshModel` / `deepThinking` | 大脑选择（`dsh` 或 `none`）、DSH 凭据与模型、深度思考 |
-| `llmProvider` / `providers` | 本地直连的厂商预设，每家独立保存 Key / 地址 / 模型 |
-| `harness` | DSH 权限模式、是否审批、工具总开关、Python 路径、懒启动、会话 ID |
-| `tools` | 各工具启用状态与自定义 MCP 风格工具定义 |
-| `interaction` | 闲聊 / 智能体模式、情绪动作、主动搭话语音播报 |
-| `speakUp` | 主动搭话：间隔、峰谷命中线、安静时段、冷却、连败加成、试运行、触发文案 |
-| `motionLibrary` | 情绪 → 动作包映射、闲置轮播、贴栏坐姿轮播 |
-| `tts` / `asr` / `enableVoice` / `voiceHotkey` | 语音合成与识别、热键、麦克风 |
-| `wechat` | 微信远程聊天、模型、人格共享、记录镜像、消息提醒 |
-| `windowWidth/Height/X/Y` / `outputDir` / `autoStart` | 窗口几何、输出目录、开机自启等 |
+### 🎭 互动：她真的会「看」你
 
-大部分项都可以在桌宠的「设置」面板里可视化修改；配置文件支持手工编辑（建议先退出桌宠，避免被运行中的实例覆盖）。
+她会跟着光标转头、眼神跟随；鼠标落到身上时会有摸头、伸手等反应，Q 版比例可以一键切换。透明窗口只有落在角色和 UI 上才接收点击，其余地方完全穿透，不挡你干活。滚轮缩放、拖拽跨屏、全屏游戏自动隐藏、空闲时自动降帧省电，都是默认安排好的。拖到任务栏边她会坐下，坐姿还会轮换。
 
-### 提交前检查（避免误传凭据）
+<!-- 🎞️ 动图位 ④ 摸头 / 转头 / 贴栏坐姿，建议 GIF，2~4 秒循环。
+     ![摸头和坐姿反应](docs/images/04-interaction.gif) -->
+> 🎞️ **【动图位 ④ · 互动反应】** 建议放摸头害羞、转头看人、贴栏坐姿轮换的短动图。
 
-- 仓库只保存代码与素材；API Key、访问令牌等用户凭据保存在运行目录的 `pet-config.json`（`%LOCALAPPDATA%Low\DefaultCompany\Starry Desk Pet\`），**不在仓库内**。
-- `.gitignore` 已忽略 `.env*`、`*.pem` / `*.key` / `*.pfx`、`secrets.json`、`credentials.json` 以及 Python 缓存。
-- 提交前可运行 `python Build/check_secrets.py`（加 `--staged` 只查暂存区）；仓库本机的 Git `pre-commit` 钩子已接入同一脚本，命中敏感内容会阻止提交。若历史中曾误提交密钥，请先清理历史再推送远端。
+### 🎲 主动搭话：你不开口，她也会开口
+
+她会在合适的时候自己找话说：掷骰本地计算、不花 token，配合峰谷命中线、安静时段（默认凌晨 1~8 点不打扰）、冷却和连败加成，尽量不烦你。想调参数，到「AI能力设置 → 主动搭话 → 设置」：启用开关、掷骰间隔、命中线、安静时段、触发文案、语音回复都能改，还能「演练一次」或「真发一次」看看效果。
+
+<!-- 🎞️ 动图位 ⑤ 主动搭话气泡突然冒出来。
+     ![Starry 主动搭话](docs/images/05-speakup.gif) -->
+> 🎞️ **【动图位 ⑤ · 主动搭话】** 建议放她突然冒泡说话的动图。
+
+### 📱 微信：换个地方继续聊
+
+启用 DSH 大脑后扫码绑定微信，就能在微信里和她聊天；聊天记录会镜像回本地历史，消息可以提醒。主动搭话也能推送到微信——你在外面，她照样找得到你。
+
+<!-- 📷 图片位 ⑥ 微信聊天界面。
+     ![在微信里和 Starry 聊天](docs/images/06-wechat.png) -->
+> 🖼️ **【图片位 ⑥ · 微信聊天】** 建议放手机微信侧的对话截图。
+
+### 💭 记忆：她会记住你
+
+她会记住你的偏好、重要的事和你们聊过的规则，下次对话自动带上。想看看她记了什么，到「设置 → Agent设置 → 长期记忆 → 管理」：每条都做成独立卡片，可以逐条删除或新增，改完立刻生效，新建会话也会带上最新记忆。
 
 ---
 
-## 📚 文档
+## 给她挑个「大脑」
 
-- [DSH 在桌宠中的使用说明](docs/DSH%20在桌宠中的使用说明.md) —— 大脑架构、握手协议、MCP 工具、降级策略与能力边界
-- [角色动画系统与状态机调研](docs/角色动画系统与状态机调研.md) —— 5 层 Animator、参数、状态与融合树
-- [KAWAII 动画素材导入清单与情绪映射](docs/KAWAII动画素材导入清单与情绪映射.md) —— 100 套动作素材与情绪路由
-- [大肥鱼桌宠调研与移植技术方案](docs/大肥鱼桌宠调研与移植技术方案.md) —— 同类产品能力对比与演进路线
-- [安卓桌宠技术方案调研](docs/安卓桌宠技术方案调研.md) —— 移动端可行性预研
+| | 🧠 DSH 智能体 | ⚡ 本地直连 |
+|---|---|---|
+| 适合谁 | 想让她真正「动手做事」 | 只想好好聊天，配置越简单越好 |
+| 能做什么 | 多步工具协作、联网查资料、读网页、看图、读写文件、跑命令、定时提醒、叫子代理帮忙、长会话自动压缩 | 普通对话、看图、情绪动作、长期记忆 |
+| 怎么配 | 填 DeepSeek Key；首次启用自动下载运行时 | 选服务商，填 Key / 地址 / 模型 |
+| 模型 | 只支持 DeepSeek 官方模型 | DeepSeek / OpenAI / 豆包 / 千问 / 自定义兼容端点 |
+| 挂了怎么办 | 自动退回本地直连，聊天不中断 | 本身保底 |
+
+几个小提醒：
+
+- **DSH 的 Key 和「对话 API」的 Key 是两回事**：前者只喂给智能体大脑（只连 DeepSeek 官方），后者给本地直连用。换成 GPT / 豆包 / 千问做对话时，大脑那侧仍然是 DeepSeek。
+- **DSH 设置面板里的插件大多是官方运行时自带的**，不是你漏装了什么。安全边界类插件（沙箱 / 权限）不建议关闭；主动搭话和微信不在那份列表里是正常的——它们走的是各自独立的通路。
+- **微信远程聊天依赖 DSH 大脑**；关掉大脑，微信侧车就不会启动。
+- 智能体默认拥有较宽的工具权限，执行命令、读写文件前会展示在过程卡片里；想收紧可以自己改配置。
+
+<!-- 📷 图片位 ⑦ 大脑选择 / 设置面板。
+     ![大脑设置面板](docs/images/07-settings.png) -->
+> 🖼️ **【图片位 ⑦ · 设置面板】** 建议放「大脑」选择或 AI 能力设置面板的截图。
 
 ---
 
-## ⚠️ 已知边界与限制
+## 动作、外观与声音
 
-- **仅支持 Windows 10/11 x64**：窗口透明、点击穿透、托盘、全局热键、贴栏等大量能力依赖 Win32。
-- **DSH 只连 DeepSeek 官方模型**：内置 runtime（`0.2.3a3`）是精简版，只注册 `deepseek-official`；要接 GPT / 豆包 / 千问请选择「本地直连」（具备工具调用、图片与记忆，但没有 DSH 的多步 agent 循环与内置插件）。
-- **微信远程聊天依赖 DSH 大脑**：关闭 DSH 时微信侧车不会启动。
-- **工具权限默认较宽**：DSH 默认 `danger-full-access`，agent 可执行 shell/文件操作；可自行在配置中收紧。工具调用过程会在对话的过程卡片中展示。
-- **资源占用**：DSH runtime 首次启用时从官方 PyPI 下载（约 85 MB 压缩包，解压约 150 MB）到本地用户目录，之后离线可用；运行期默认懒启动（首条消息才拉起）；空闲时可开启省电模式降到 30 FPS。
-- **启动内存与 VRM 贴图**：启动时的 Unity Personal 遮罩只占一个小窗口（不再是整屏黑幕）；模型贴图在导入时自动限制到 2048px（可用 `-vrmtex=4096` 调整），不再让 8K 贴图把进程提交内存顶到 1 GB+。若自带模型仍很大，可运行 `python Build/optimize_vrm_textures.py "模型.vrm"` 生成同名 `.opt.vrm` 缓存，桌宠会优先加载它（原图不变）。
-- **素材与许可**：VRM 模型、KAWAII 动画素材、DSH runtime 等归各自权利人所有；项目当前未附项目级开源许可证，对外分发前请先补齐 `LICENSE` 并确认素材授权。
+开发者设置里有一座「**动作库**」：9 种情绪各自绑定什么动作、闲置时轮播哪些姿势、贴栏坐姿怎么轮换，都能自己安排，还能试播、导入新动作包、删掉不喜欢的。模型支持 VRM 0.x / 1.0，内置角色随时可换；Q 版比例、弹簧骨骼、表情 blendshape 和口型同步都准备好了。语音识别支持火山流式识别，本地 whisper 可自动回退；合成音色可选 DeepSeek / 火山 / 本地，也可以完全静音。
+
+> 启动时那层 Unity 遮罩现在只是一个小窗口；角色贴图会限制在 2048px，不再让 8K 大图把内存顶到 1 GB 以上。自带模型如果特别大，可以生成 `.opt.vrm` 缓存，桌宠会优先加载它，原图不动。
 
 ---
 
-## 🧬 开源项目参考与改造说明
+## 你可能想知道
 
-本项目是在多个开源项目的基础上改造而来：架构设计、运行机制和部分第三方库都得益于下面的开源项目。这里按「直接集成」与「设计参考」两类列出，方便追溯来源与许可。
+- **支持哪些系统？** 目前只有 Windows 10 / 11 x64。透明窗口、点击穿透、托盘、全局热键、贴栏坐姿都依赖 Windows 特性。
+- **第一次启动为什么要下载？** 智能体运行时约 85 MB（解压约 150 MB），从官方源下载并校验，只下一次，之后离线可用；不用智能体就不会下载。
+- **微信为什么扫不了码？** 先确认「大脑」是 DSH，再进「远程聊天（微信）」绑定；关闭大脑时微信功能不可用。
+- **她会把我的 Key 传出去吗？** 不会。凭据只存在本机用户目录的配置里，仓库和安装包都不含任何 Key。
+- **想让她少花钱？** 主动搭话的掷骰在本地完成，不消耗 token；语音识别也可以在本地跑。
+- **更新会丢设置吗？** 不会。设置、会话、记忆都在用户目录，程序目录只放程序本身。
 
-| 项目 | 许可 | 在本项目中的角色 | 来源 |
-|---|---|---|---|
-| [SurfCore](https://github.com/Mieksido/surfcore) | MIT | **核心设计参考**：人格 / 会遗忘的记忆 / 作息 / 主动搭话 / 桌宠 API 的「结构化状态 + 工具协议 + 硬校验」机制；其 JS 代码未直接搬入本工程 | GitHub |
-| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | MIT | **AI 大脑**：DSH SDK runtime 作为默认后端；运行时按需从官方 PyPI 下载，不随包分发 | GitHub |
-| [dsh-speak-up](https://github.com/Yuuyuko-uu/dsh-speak-up) | Yuuyuko-uu 插件许可 1.2 | **主动搭话设计参考**：掷骰 / 峰谷命中线 / 安静时段 / 冷却等机制；现在已由桌宠自己的 C# 引擎实现，不再依赖该插件 | GitHub |
-| [dsh-im](https://github.com/xmanrui/dsh-im) | MIT | **微信远程聊天**：作为 web profile 插件随 `web.zip` 打包，首次启用时解压到 `dsh-im-home` | GitHub / npm |
-| [UniVRM / UniGLTF](https://github.com/vrm-c/UniVRM) | MIT | VRM 0.x / 1.0 加载、表情、弹簧骨骼与 glTF 解析 | 源码集成于 `Assets/ThirdParty` |
-| [MToon](https://github.com/vrm-c/UniVRM/tree/master/Assets/VRM/Shaders/MToon) | MIT | VRM 卡通材质 | 源码集成于 `Assets/ThirdParty` |
-| [UniWindowController](https://github.com/kirurobo/UniWindowController) | MIT | 透明窗口与鼠标交互的 Win32 基础 | 源码集成于 `Assets/ThirdParty` |
-| [StandaloneFileBrowser](https://github.com/gkngkc/UnityStandaloneFileBrowser) | MIT | 原生文件选择对话框 | 源码集成于 `Assets/ThirdParty` |
-| [Newtonsoft.Json](https://github.com/JamesNK/Newtonsoft.Json) | MIT | 配置、会话与 JSON-RPC 序列化 | `Assets/Plugins/Newtonsoft.Json.dll` |
-| [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | MIT | 离线语音识别 | `voice/` 下的本地识别程序 |
-| [zstd](https://github.com/facebook/zstd) | BSD-3-Clause / GPLv2 双许可 | DSH 会话日志解压 | 随 DSH runtime 使用 |
-| TextMeshPro | Unity 官方包 | UI 文本排版与 Markdown 渲染 | Unity Package Manager |
-| KAWAII ANIMATIONS 100 / Starry VRM 模型 | 归各自权利人所有 | 动作与角色素材 | 第三方素材，授权请自行确认 |
+---
 
-> 本项目当前未附项目级开源许可证；第三方代码与素材按各自许可使用，对外分发前请补齐 `LICENSE` 并确认素材授权。
+## 🙏 开源项目参考与致谢
 
-## 🙏 致谢
+本项目是在多个开源项目的基础上改造而来，其中 **[Mate Engine](https://github.com/shinyflvre/Mate-Engine)** 是最主要的起点：动作资产、动画状态机与桌宠底层架构都参考自它。按「直接集成」与「设计参考」两类列出，方便追溯来源与许可。
 
-感谢上述开源项目作者与社区，以及所有为桌宠提供灵感与素材的创作者。
+| 项目 | 许可 | 在本项目中的角色 |
+|---|---|---|
+| [Mate Engine](https://github.com/shinyflvre/Mate-Engine) | GNU AGPL v3 & MatePro v2（混合）；默认角色归 Yorshka Shop 所有 | **核心基础参考**：主要动作资产、动画状态机与桌宠底层架构（透明置顶、点击穿透、窗口 / 任务栏坐姿、头部与视线跟随、摸头互动、贴栏等桌面交互机制） |
+| [SurfCore](https://github.com/Mieksido/surfcore) | MIT | **核心设计参考**：人格 / 会遗忘的记忆 / 作息 / 主动搭话 / 桌宠 API 的机制；代码未直接搬入 |
+| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | MIT | **AI 大脑**：SDK runtime 作为默认后端，按需下载，不随包分发 |
+| [dsh-speak-up](https://github.com/Yuuyuko-uu/dsh-speak-up) | Yuuyuko-uu 插件许可 1.2 | **主动搭话设计参考**：掷骰 / 峰谷命中线 / 安静时段 / 冷却；现已由桌宠自己实现 |
+| [dsh-im](https://github.com/xmanrui/dsh-im) | MIT | **微信远程聊天**：作为 web profile 模板随包提供，首次使用时解压 |
+| [UniVRM / UniGLTF](https://github.com/vrm-c/UniVRM) | MIT | VRM 0.x / 1.0 加载、表情、弹簧骨骼与 glTF 解析 |
+| [MToon](https://github.com/vrm-c/UniVRM/tree/master/Assets/VRM/Shaders/MToon) | MIT | VRM 卡通材质 |
+| [UniWindowController](https://github.com/kirurobo/UniWindowController) | MIT | 透明窗口与鼠标交互的 Win32 基础 |
+| [StandaloneFileBrowser](https://github.com/gkngkc/UnityStandaloneFileBrowser) | MIT | 原生文件选择对话框 |
+| [Newtonsoft.Json](https://github.com/JamesNK/Newtonsoft.Json) | MIT | 配置、会话与 JSON-RPC 序列化 |
+| [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | MIT | 离线语音识别 |
+| [zstd](https://github.com/facebook/zstd) | BSD-3-Clause / GPLv2 双许可 | DSH 会话日志解压 |
+| TextMeshPro | Unity 官方包 | UI 文本排版与 Markdown 渲染 |
+| KAWAII ANIMATIONS 100 / Starry VRM 模型 | 归各自权利人所有 | 动作与角色素材，授权请自行确认 |
+
+> 本项目当前未附项目级开源许可证；第三方代码与素材按各自许可使用，对外分发前请补齐 `LICENSE` 并确认素材授权。感谢上述开源项目的作者与社区，以及所有为桌宠提供灵感与素材的创作者。
 
 ---
 

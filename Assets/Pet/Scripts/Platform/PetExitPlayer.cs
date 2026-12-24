@@ -13,6 +13,9 @@ public class PetExitPlayer : MonoBehaviour
 {
     public const string BundleStem = "thankful";
     private const float MinHoldSeconds = 0.35f;
+    // Blend from whatever pose the pet was in (idle, a mood, ...) into the farewell motion
+    // instead of snapping to it on the first frame.
+    private const float ExitCrossFadeSeconds = 0.30f;
 
     private static bool requested;
     private static PetExitPlayer runner;
@@ -67,8 +70,8 @@ public class PetExitPlayer : MonoBehaviour
         if (motion != null)
         {
             float clipSeconds;
-            if (motion.PlayOnce(BundleStem, out clipSeconds))
-                seconds = Mathf.Max(MinHoldSeconds, clipSeconds);
+            if (motion.PlayOnce(BundleStem, out clipSeconds, ExitCrossFadeSeconds))
+                seconds = Mathf.Max(MinHoldSeconds, ExitCrossFadeSeconds + clipSeconds);
         }
         // Let the controller swap land on screen, then play exactly one pass before exiting.
         yield return null;

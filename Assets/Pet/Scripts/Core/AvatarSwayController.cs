@@ -66,6 +66,7 @@ public class AvatarSwayController : MonoBehaviour
     float leanX;
     float leanXVel;
     float effectWeight;
+    bool wasActive;
 
     float limbZ;
     float limbX;
@@ -88,16 +89,32 @@ public class AvatarSwayController : MonoBehaviour
 #if UNITY_STANDALONE_WIN
     IntPtr hwnd;
     Vector2Int prevWinPos;
+    float nextHwndCheck;
+
+    // The host window can be recreated (splash -> compact host, DPI/display changes). A cached
+    // handle from Awake then returns a frozen rect, so window velocity drops to zero and the
+    // fallback mouse path takes over with stale coordinates. Re-resolve it periodically.
+    void RefreshWindowHandle()
+    {
+        if (hwnd != IntPtr.Zero && Time.unscaledTime < nextHwndCheck) return;
+        nextHwndCheck = Time.unscaledTime + 0.5f;
+        IntPtr found = FindWindowW("UnityWndClass", null);
+        if (found == IntPtr.Zero) found = Process.GetCurrentProcess().MainWindowHandle;
+        if (found != hwnd)
+        {
+            hwnd = found;
+            prevWinPos = hwnd != IntPtr.Zero ? GetWindowPosition(hwnd) : Vector2Int.zero;
+        }
+    }
 #endif
 
     void Awake()
     {
         draggingHash = Animator.StringToHash(draggingParam);
         windowSitHash = Animator.StringToHash(windowSitParam);
-        prevMousePos = Input.mousePosition;
+        prevMousePos = AvatarMouseTracking.ScreenCursor();
 #if UNITY_STANDALONE_WIN
-        hwnd = Process.GetCurrentProcess().MainWindowHandle;
-        if (hwnd != IntPtr.Zero) prevWinPos = GetWindowPosition(hwnd);
+        RefreshWindowHandle();
 #endif
     }
 
@@ -118,28 +135,53 @@ public class AvatarSwayController : MonoBehaviour
         bool whitelisted = IsInAllowedState();
         bool active = dragging && whitelisted && !(disableWhileWindowSit && sitting);
 
+        // On the first frame of a drag, rebase BOTH velocity sources. While idle, the host window
+        // can jump for unrelated reasons (panel open/close, splash host swap, topmost re-assert)
+        // and prevWinPos/prevMousePos go stale; without this reset the first carried frame reads a
+        // huge fake velocity and the hips snap to the opposite lean limit, which looked like a
+        // random flip of the carried pose.
+        if (active && !wasActive)
+        {
+            filteredDelta = Vector2.zero;
+            leanZ = leanX = 0f;
+            leanZVel = leanXVel = 0f;
+            limbZ = limbX = 0f;
+            prevMousePos = AvatarMouseTracking.ScreenCursor();
+#if UNITY_STANDALONE_WIN
+            RefreshWindowHandle();
+            prevWinPos = hwnd != IntPtr.Zero ? GetWindowPosition(hwnd) : Vector2Int.zero;
+#endif
+        }
+        wasActive = active;
+
         float dt = Time.deltaTime;
         Vector2 delta = Vector2.zero;
 
 #if UNITY_STANDALONE_WIN
-        if (useWindowVelocity && hwnd != IntPtr.Zero && active)
+        if (useWindowVelocity && active)
         {
-            Vector2Int wp = GetWindowPosition(hwnd);
-            Vector2Int d = wp - prevWinPos;
-            prevWinPos = wp;
-            delta = new Vector2(d.x, d.y);
+            RefreshWindowHandle();
+            if (hwnd != IntPtr.Zero)
+            {
+                Vector2Int wp = GetWindowPosition(hwnd);
+                Vector2Int d = wp - prevWinPos;
+                prevWinPos = wp;
+                // One frame never moves a carried pet 2000 px; clamp display/monitor jumps so
+                // they cannot invert the lean direction.
+                delta = new Vector2(Mathf.Clamp(d.x, -120f, 120f), Mathf.Clamp(d.y, -120f, 120f));
+            }
         }
 #endif
         if (delta == Vector2.zero && fallbackToMouse && dragging)
         {
-            Vector2 m = Input.mousePosition;
+            Vector2 m = AvatarMouseTracking.ScreenCursor();
             Vector2 md = (m - prevMousePos) * mouseSensitivity;
             prevMousePos = m;
-            delta = md;
+            delta = new Vector2(Mathf.Clamp(md.x, -120f, 120f), Mathf.Clamp(md.y, -120f, 120f));
         }
         else
         {
-            prevMousePos = Input.mousePosition;
+            prevMousePos = AvatarMouseTracking.ScreenCursor();
         }
 
         filteredDelta = Vector2.Lerp(filteredDelta, delta, 1f - Mathf.Exp(-12f * dt));
@@ -333,6 +375,8 @@ public class AvatarSwayController : MonoBehaviour
 #if UNITY_STANDALONE_WIN
     [StructLayout(LayoutKind.Sequential)]
     struct RECT { public int left; public int top; public int right; public int bottom; }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string lpClassName, string lpWindowName);
 
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 

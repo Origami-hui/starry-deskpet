@@ -453,7 +453,7 @@ public class PetWeChatHost : MonoBehaviour
             key = string.IsNullOrEmpty(cfg.dshApiKey) ? cfg.ActiveProviderConfig.apiKey : cfg.dshApiKey;
             if (string.IsNullOrWhiteSpace(key))
             {
-                error = "还没填 DSH API Key，请先到「大脑 → 配置」里填写";
+                error = "还没填 DSH API Key，请先到「AI模式配置 → 配置」里填写";
                 return false;
             }
             return true;

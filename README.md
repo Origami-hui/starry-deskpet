@@ -1,11 +1,18 @@
-# <img src="https://raw.githubusercontent.com/Origami-hui/starry-deskpet/main/docs/images/icon.png" width="48" align="middle" alt="Starry Desk Pet 图标"> Starry Desk Pet
+<table>
+  <tr>
+    <td valign="middle"><img src="https://raw.githubusercontent.com/Origami-hui/starry-deskpet/main/docs/images/icon.png" width="32" alt="Starry Desk Pet 图标"></td>
+    <td valign="middle"><h1>Starry Desk Pet</h1></td>
+  </tr>
+</table>
 
 > **一只住在 Windows 桌面上的 AI 少女：会聊天、会看脸色、会自己找话说，也能在微信里找到你。**
 
-![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?logo=windows&logoColor=white)
-![Status](https://img.shields.io/badge/Status-Active%20Development-orange)
-![License](https://img.shields.io/badge/License-MIT-green)
-[![Download](https://img.shields.io/badge/Download-beta1.0-4B32C3?logo=github)](https://github.com/Origami-hui/starry-deskpet/releases/tag/beta1.0)
+<p align="center">
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?logo=windows&amp;logoColor=white" alt="Platform">
+  <img src="https://img.shields.io/badge/Status-Active%20Development-orange" alt="Status"><br>
+  <img src="https://img.shields.io/badge/License-MIT-green" alt="License">
+  <a href="https://github.com/Origami-hui/starry-deskpet/releases/tag/beta1.0"><img src="https://img.shields.io/badge/Download-beta1.0-4B32C3?logo=github" alt="Download"></a>
+</p>
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/Origami-hui/starry-deskpet/main/docs/images/chat-panel.png" width="420" alt="Starry 的对话面板：流式回复、思考与工具过程卡片、历史会话">
@@ -19,7 +26,7 @@
 
 白天她在桌面上陪你工作。你路过时，她会转头看你；摸摸头，她会害羞；把她拖到任务栏边，她就乖乖坐下，还会换着姿势坐。你忙起来忘了说话，她会在合适的时间自己冒个泡；你出门在外，还能在微信里继续和她聊。
 
-她不是只会循环播放待机动画的「桌面挂件」——背后有完整的 AI 对话、智能体工具链、长期记忆、语音输入输出和主动搭话系统。外形、动作、声音、人格和「大脑」，都可以按你的喜好更换。
+她不是只会循环播放待机动画的「桌面挂件」——背后有完整的 AI 对话、智能体工具链、长期记忆、语音输入输出和主动搭话系统。外形、动作、声音、人格和「AI模式配置」，都可以按你的喜好更换。
 
 ---
 
@@ -28,10 +35,10 @@
 1. 下载 Windows 发布包，解压到任意目录。
 2. 双击 `StarryDeskPet.exe` 启动；
 3. **右键点击桌宠** → 选择「对话」或「设置」；托盘图标右键可以显示 / 隐藏或退出。
-4. 第一次聊天前，到「设置 → Agent设置 → 大脑 → 配置」挑一个AI配置：
+4. 第一次聊天前，到「设置 → Agent设置 → AI模式配置 → 配置」挑一个AI配置：
    - **DSH 智能体**（推荐）：填一个 DeepSeek API Key。**首次启用时会自动下载官方运行时**（约 85 MB，校验后解压，只需一次）；下载期间先用普通对话保底，装好自动切回。
    - **本地直连**：在「对话 API」里选服务商（DeepSeek / OpenAI / 豆包 / 千问 / 自定义兼容端点），填 Key、地址和模型，简单直接。
-5. 想在微信里聊：先启用 DSH 大脑，再到「远程聊天（微信）」点「扫码绑定」即可。
+5. 想在微信里聊：先把AI模式配置设为 DSH 智能体，再到「远程聊天（微信）」点「扫码绑定」即可。
 
 > 你的设置、会话、记忆都保存在系统用户目录 `%LOCALAPPDATA%\Low\DefaultCompany\Starry Desk Pet\`，更新或重装程序不会丢。API Key 也只存在这里，不会进安装包。
 
@@ -85,7 +92,7 @@
 
 ### 微信：换个地方继续聊
 
-启用 DSH 大脑后扫码绑定微信，就能在微信里和她聊天；聊天记录会镜像回本地历史，消息可以提醒。你在微信里发消息，桌面的她会弹出「微信消息：…」的气泡并作出反应；微信里的 Starry 也有自己的头像卡片。
+把AI模式配置设为 DSH 智能体后扫码绑定微信，就能在微信里和她聊天；聊天记录会镜像回本地历史，消息可以提醒。你在微信里发消息，桌面的她会弹出「微信消息：…」的气泡并作出反应；微信里的 Starry 也有自己的头像卡片。
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/Origami-hui/starry-deskpet/main/docs/images/wechat-avatar-card.png" width="330" alt="微信里的 Starry 头像卡片">
@@ -125,9 +132,9 @@
 
 几个小提醒：
 
-- **DSH 的 Key 和「对话 API」的 Key 是两回事**：前者只喂给智能体大脑（只连 DeepSeek 官方），后者给本地直连用。换成 GPT / 豆包 / 千问做对话时，大脑那侧仍然是 DeepSeek。
+- **DSH 的 Key 和「对话 API」的 Key 是两回事**：前者只喂给 DSH 智能体（只连 DeepSeek 官方），后者给本地直连用。换成 GPT / 豆包 / 千问做对话时，AI模式配置那侧仍然是 DeepSeek。
 - **DSH 设置面板里的插件大多是官方运行时自带的**，不是你漏装了什么。安全边界类插件（沙箱 / 权限）不建议关闭；主动搭话和微信不在那份列表里是正常的——它们走的是各自独立的通路。
-- **微信远程聊天依赖 DSH 大脑**；关掉大脑，微信侧车就不会启动。
+- **微信远程聊天依赖 DSH 智能体（AI模式配置）**；关掉后，微信侧车就不会启动。
 - 智能体默认拥有较宽的工具权限，执行命令、读写文件前会展示在过程卡片里；想收紧可以自己改配置。
 
 <p align="center">
@@ -169,7 +176,7 @@
 
 - **支持哪些系统？** 目前只有 Windows 10 / 11 x64。透明窗口、点击穿透、托盘、全局热键、贴栏坐姿都依赖 Windows 特性。
 - **第一次启动为什么要下载？** 智能体运行时约 85 MB（解压约 150 MB），从官方源下载并校验，只下一次，之后离线可用；不用智能体就不会下载。
-- **微信为什么扫不了码？** 先确认「大脑」是 DSH，再进「远程聊天（微信）」绑定；关闭大脑时微信功能不可用。
+- **微信为什么扫不了码？** 先确认「AI模式配置」是 DSH 智能体，再进「远程聊天（微信）」绑定；关闭时微信功能不可用。
 - **她会把我的 Key 传出去吗？** 不会。凭据只存在本机用户目录的配置里，仓库和安装包都不含任何 Key。
 - **想让她少花钱？** 主动搭话的掷骰在本地完成，不消耗 token；语音识别也可以在本地跑。
 - **更新会丢设置吗？** 不会。设置、会话、记忆都在用户目录，程序目录只放程序本身。
@@ -184,7 +191,7 @@
 |---|---|---|
 | [Mate Engine](https://github.com/shinyflvre/Mate-Engine) | GNU AGPL v3 & MatePro v2（混合）；默认角色归 Yorshka Shop 所有 | **核心基础参考**：主要动作资产、动画状态机与桌宠底层架构（透明置顶、点击穿透、窗口 / 任务栏坐姿、头部与视线跟随、摸头互动、贴栏等桌面交互机制） |
 | [SurfCore](https://github.com/Mieksido/surfcore) | MIT | **核心设计参考**：人格 / 会遗忘的记忆 / 作息 / 主动搭话 / 桌宠 API 的机制；代码未直接搬入 |
-| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | MIT | **AI 大脑**：SDK runtime 作为默认后端，按需下载，不随包分发 |
+| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | MIT | **AI模式配置**：SDK runtime 作为默认后端，按需下载，不随包分发 |
 | [dsh-speak-up](https://github.com/Yuuyuko-uu/dsh-speak-up) | Yuuyuko-uu 插件许可 1.2 | **主动搭话设计参考**：掷骰 / 峰谷命中线 / 安静时段 / 冷却；现已由桌宠自己实现 |
 | [dsh-im](https://github.com/xmanrui/dsh-im) | MIT | **微信远程聊天**：作为 web profile 模板随包提供，首次使用时解压 |
 | [UniVRM / UniGLTF](https://github.com/vrm-c/UniVRM) | MIT | VRM 0.x / 1.0 加载、表情、弹簧骨骼与 glTF 解析 |

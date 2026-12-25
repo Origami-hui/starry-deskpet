@@ -1,6 +1,6 @@
 # DSH 在桌宠中的使用说明
 
-> 面向想搞清楚「桌宠的‘大脑’到底怎么运作」的读者。本文只描述**当前代码里真实发生的事**，
+> 面向想搞清楚「桌宠的AI模式配置到底怎么运作」的读者。本文只描述**当前代码里真实发生的事**，
 > 依据 `Assets/Pet/Scripts/Harness/`、`LLM/ChatController.cs`、`LLM/PetConfig.cs`
 > 以及按需下载的 DSH runtime（`<persistentDataPath>/dsh-runtime`）的实际配置导出。
 
@@ -24,8 +24,8 @@ DSH 不是简单的「又一个大模型 API」——它是**跑在独立进程�
 flowchart TD
     U[用户：文字 / 图片 / 语音转文字] --> CP[PetChatPanel 对话面板]
     CP --> CC[ChatController 对话状态机]
-    CC --> REG{HarnessRegistry<br/>按优先级选大脑}
-    REG -->|brain=dsh| DB[DshBackend 默认大脑]
+    CC --> REG{HarnessRegistry<br/>按优先级选AI模式配置}
+    REG -->|brain=dsh| DB[DshBackend 默认AI模式配置]
     REG -->|brain=none 或 DSH 故障| LB[LocalBackend 本地直连保底]
     DB --> RT[PetDshRuntime<br/>管理隐藏子进程]
     DB --> RPC[PetDshJsonRpc<br/>stdio NDJSON]
@@ -56,7 +56,7 @@ flowchart TD
 ## 3. 启动与握手：DSH 是怎么被拉起来的
 
 `PetConfig.Load()` → `ChatController.Awake()` → `BuildContext()` → `registry.Initialize(ctx, ...)`。
-是否启动 DSH 由设置里的「大脑」选择（`config.brain`）决定：
+是否启动 DSH 由设置里的「AI模式配置」选择（`config.brain`）决定：
 
 - `brain=dsh`：`BackendOrder = ["dsh","local"]`，DSH 优先，Local 保底。
 - `brain=none`：顺序只剩 `["local"]`，**DSH 进程根本不会启动**（`HarnessRegistry.Initialize` 会跳过不在序列里的后端并主动 `Shutdown`）。
@@ -64,7 +64,7 @@ flowchart TD
 ### 3.1 进程启动（`PetDshRuntime.Start`）
 
 - 在 `persistentDataPath/dsh-runtime/`（或配置的 `dshRuntimeDir`，兼容旧的 `StreamingAssets/dsh-runtime`）里找 `deepseek-harness-sdk-runtime-win-x64.exe`。
-- **运行时不再随安装包分发**：首次启用 DSH（或打开 DSH 配置）时，`PetDshRuntimeInstaller` 从 PyPI 官方包 `deepseek-harness-runtime-bin==0.2.3a3` 下载 win_amd64 wheel（约 85 MB），SHA-256 校验后解压到 `persistentDataPath/dsh-runtime/`；完成后 `ChatController` 自动重建后端切回 DSH。下载/失败状态在「设置 → 大脑 → DSH 运行时」中可见，可手动重试；下载期间使用 Local 保底。
+- **运行时不再随安装包分发**：首次启用 DSH（或打开 DSH 配置）时，`PetDshRuntimeInstaller` 从 PyPI 官方包 `deepseek-harness-runtime-bin==0.2.3a3` 下载 win_amd64 wheel（约 85 MB），SHA-256 校验后解压到 `persistentDataPath/dsh-runtime/`；完成后 `ChatController` 自动重建后端切回 DSH。下载/失败状态在「设置 → AI模式配置 → DSH 运行时」中可见，可手动重试；下载期间使用 Local 保底。
 - 尚未安装时后端标记不可用并自动降级，同时触发一次下载初始化。
 - 以 `--profile sdk` 启动（`CreateNoWindow=true`），工作目录与 `DSH_HOME` 都指向
   `persistentDataPath/dsh-home`（或配置覆盖）。会话记录、附件、缓存都落在这个目录。
@@ -217,7 +217,7 @@ flowchart TD
 产出正文（最多 3 轮）。情绪工具发 `MoodEvent`，动作工具发 `ActionRequestedEvent`。
 按 provider 门控：任何支持标准 `tool_calls` 的厂商（DeepSeek / OpenAI / 豆包 / 千问 / 多数自定义端点）都能用。
 
-**DSH 大脑**：SDK 的 JSON-RPC 是封闭白名单（`tools/*`、`mcp/*` 全部 `-32603 unknown method`），
+**DSH AI模式配置**：SDK 的 JSON-RPC 是封闭白名单（`tools/*`、`mcp/*` 全部 `-32603 unknown method`），
 无法直接注册工具。正规途径是 MCP：`PetDshRuntime` 启动时生成一个 `--patch` 覆盖，
 把随包的 `StreamingAssets/pet-tools/pet_mcp_server.py`（纯 stdlib、NDJSON 帧）挂成
 `mcp-manager.servers.starry`。实测 DSH 的握手顺序是 `server/discover` → `initialize`
@@ -229,7 +229,7 @@ MCP server 只回执 ack，真正的表情/动作由桌宠侧从 DSH 的 `tool/c
 （一次请求），不做二次模型调用。persona 末尾会追加一句工具使用引导（不改用户保存的「性格设定」）。
 
 **管理与降级**：
-- 「DSH 大脑配置」弹窗里新增工具管理区：总开关、Python 路径（留空自动检测：
+- 「AI模式配置（DSH / DeepSeek）」弹窗里新增工具管理区：总开关、Python 路径（留空自动检测：
   `py` → PATH `python`）、每个工具的启用/停用。设置保存在 `pet-config.json` 的
   `harness.toolsEnabled` / `harness.pythonPath` 和 `tools.states`。
 - 找不到 Python 时 DSH 侧 MCP 工具**不挂载**（静默降级），但本地直连的 function calling 不受影响。
@@ -244,7 +244,7 @@ MCP server 只回执 ack，真正的表情/动作由桌宠侧从 DSH 的 `tool/c
   `HarnessRegistry` 把它禁用并在下一个回合边界切到 `LocalBackend`。
 - `LocalBackend` 用同一份 `LLMConfig` 直接打 OpenAI 兼容 `/chat/completions`，永远兜底；
   它也有图片输入（`image_url` data URI），但没有 agent 循环、工具、长期记忆。
-- 切换时通过 `HarnessContext.Notify` / 过程卡片提示用户「大脑已切换」，基础对话不中断。
+- 切换时通过 `HarnessContext.Notify` / 过程卡片提示用户「AI模式配置已切换」，基础对话不中断。
 
 ```mermaid
 flowchart LR
@@ -262,11 +262,11 @@ flowchart LR
 这是用户最容易误解的地方，务必分清：
 
 - 设置里那组**对话 API**（服务商 / Key / 地址 / 模型）走的是 `LLMConfig`，**只喂给 LocalBackend**。
-- **DSH 大脑**走的是独立的 `dshApiKey` / `dshModel`，只连 DeepSeek 官方，跟对话 API 厂商**完全解耦**。
+- **DSH AI模式配置**走的是独立的 `dshApiKey` / `dshModel`，只连 DeepSeek 官方，跟对话 API 厂商**完全解耦**。
   换 GPT / 豆包 / 千问做对话时，DSH 仍旧用 DeepSeek 的 Key 和模型。
 
 实测结论（三组探针）：DSH runtime 只注册 `deepseek-official` 适配器；`DEEPSEEK_BASE_URL` 等环境变量、
-`initialize.params` 里的 `baseUrl/endpoint` 字段都被忽略。所以**DSH 无法换成其他厂商的大脑**——
+`initialize.params` 里的 `baseUrl/endpoint` 字段都被忽略。所以**DSH 无法换成其他厂商的AI模式配置**——
 换厂商只能得到「本地直连」的普通对话，没有 agent 那套。想让任意厂商都具备 agent 能力，需要另做
 「基于 OpenAI 兼容 function calling 的自研通用 agent 层」，这属于另一个方案。
 
@@ -276,7 +276,7 @@ flowchart LR
 
 | 配置（`pet-config.json`） | 作用 |
 |---|---|
-| `brain` = `dsh` / `none` | 是否启用 DSH 大脑；`none` 时 DSH 进程不启动 |
+| `brain` = `dsh` / `none` | 是否启用 DSH AI模式配置；`none` 时 DSH 进程不启动 |
 | `dshApiKey` | DSH 专用 API Key（留空回退主 Key） |
 | `dshModel` | DSH 模型，默认 `deepseek-flash`（支持看图）；`deepseek-v4-flash` 纯文本会让图片失效 |
 | `deepThinking` | 映射 `reasoningEffort=high/off`（改后重建后端） |

@@ -122,7 +122,7 @@ public class PetHUD : MonoBehaviour
         chat.OnSpokenText += text => voicePlayer.Speak(text);
         chat.OnBackendStatus += status =>
         {
-            if (status == HarnessStatus.Error) ShowHud("大脑连接异常，已尝试自动降级", 3f);
+            if (status == HarnessStatus.Error) ShowHud("AI模式配置连接异常，已尝试自动降级", 3f);
         };
         chat.OnBackendNotice += (title, message) =>
         {

@@ -421,7 +421,7 @@ public class ChatController : MonoBehaviour
                 proactiveTurn = false;
                 turnStreaming = false;
                 Debug.LogWarning("[Chat][proactive] backend unavailable: " + unavailable.Reason);
-                OnProactiveError?.Invoke("大脑暂时用不了（" + unavailable.Reason + "），这一轮没能说出口");
+                OnProactiveError?.Invoke("AI模式配置暂时用不了（" + unavailable.Reason + "），这一轮没能说出口");
                 return;
             }
             // Registry handles degradation; only surface API-key issues to the user as a bubble,

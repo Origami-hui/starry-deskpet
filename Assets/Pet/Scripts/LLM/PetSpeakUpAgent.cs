@@ -139,7 +139,7 @@ public class PetSpeakUpAgent : MonoBehaviour
 
         if (!HasAgentSession())
         {
-            Record("大脑未设为 DSH 智能体，或尚无对话，本次不触发");
+            Record("AI模式配置未设为 DSH 智能体，或尚无对话，本次不触发");
             return;
         }
 
@@ -208,7 +208,7 @@ public class PetSpeakUpAgent : MonoBehaviour
         var s = SpeakUpSettings();
         if (chat == null) { Record("对话组件尚未就绪"); return; }
         if (chat.IsStreaming) { Record("对话进行中，本次不触发"); return; }
-        if (chat.config == null || !chat.config.BrainEnabled) { Record("大脑未设为 DSH 智能体，无法主动搭话"); return; }
+        if (chat.config == null || !chat.config.BrainEnabled) { Record("AI模式配置未设为 DSH 智能体，无法主动搭话"); return; }
         if (!HasAgentSession()) { Record("尚无 DSH 会话，请先完成一次对话"); return; }
         string contextNote = PickContextNote(s);
         string prompt = BuildPrompt(s.triggerText, now, contextNote);
@@ -353,7 +353,7 @@ public class PetSpeakUpAgent : MonoBehaviour
     {
         var s = SpeakUpSettings();
         if (!s.enabled) { Record("主动搭话已关闭，请先在设置中启用"); return; }
-        if (!HasAgentSession()) { Record("大脑未设为 DSH 智能体，或尚无对话"); return; }
+        if (!HasAgentSession()) { Record("AI模式配置未设为 DSH 智能体，或尚无对话"); return; }
         Speak(DateTime.Now);
     }
 

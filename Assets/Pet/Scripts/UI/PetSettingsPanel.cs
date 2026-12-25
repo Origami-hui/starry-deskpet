@@ -172,19 +172,19 @@ public class PetSettingsPanel : MonoBehaviour
         SectionTitle(bodyContent, "Agent设置");
         var cardAi = GroupCard(bodyContent);
 
-        // 大脑：DSH 智能体（工具 + 记忆）或"无"（只用下面的大模型 API 做普通对话）。
+        // AI模式配置：DSH 智能体（工具 + 记忆）或"无"（只用下面的大模型 API 做普通对话）。
         // DSH 凭据在其独立弹窗里配，与对话 API 完全解耦。
-        var brainRow = Line(cardAi, "大脑");
+        var brainRow = Line(cardAi, "AI模式配置");
         brainLabel = PetUIFactory.Label(brainRow, BrainLabel(cfg), 12, PetUIFactory.TextMain,
             TextAnchor.MiddleLeft, false);
         PetUIFactory.FlexibleWidth(brainLabel.gameObject);
         brainConfigBtn = PetUIFactory.GhostBtn(brainRow, "配置", OpenBrainConfig, 12);
         brainConfigLabel = brainConfigBtn.GetComponentInChildren<Text>();
         PetUIFactory.FixedWidth(brainConfigBtn.gameObject, 48f);
-        HintOn(brainConfigBtn, "设置当前大脑的凭据和模型：DSH 智能体使用 DeepSeek，对话 API 使用所选服务商。");
+        HintOn(brainConfigBtn, "设置当前AI模式配置的凭据和模型：DSH 智能体使用 DeepSeek，对话 API 使用所选服务商。");
         var brainCycle = PetUIFactory.GhostBtn(brainRow, "切换", CycleBrain, 12);
         PetUIFactory.FixedWidth(brainCycle.gameObject, 48f);
-        HintOn(brainCycle, "DSH 为可选的大脑，需单独配置；选择「无」时只使用大模型 API 对话。");
+        HintOn(brainCycle, "DSH 为可选的AI模式配置，需单独配置；选择「无」时只使用大模型 API 对话。");
 
         // DSH 运行时：不随安装包分发，首次启用 DSH 时按需从官方源下载并解压到本地目录。
         var runtimeRow = Line(cardAi, "DSH 运行时");
@@ -203,7 +203,7 @@ public class PetSettingsPanel : MonoBehaviour
         PetUIFactory.FlexibleWidth(modeLabel.gameObject);
         modeCycleBtn = PetUIFactory.GhostBtn(modeRow, "切换", CycleMode, 12);
         PetUIFactory.FixedWidth(modeCycleBtn.gameObject, 52f);
-        HintOn(modeCycleBtn, "闲聊为单轮问答；智能体可使用工具完成多步任务，需启用 DSH 大脑。");
+        HintOn(modeCycleBtn, "闲聊为单轮问答；智能体可使用工具完成多步任务，需启用 DSH 智能体（AI模式配置）。");
 
         // 性格设定 = systemPrompt. The prose itself lives in the popup editor: a 100+ character
         // box inline dominated every other setting and pushed the list off the card, while the
@@ -414,7 +414,7 @@ public class PetSettingsPanel : MonoBehaviour
         PetUIFactory.FlexibleWidth(wechatSpacer, 1f);
         var wechatWrap = PetUIFactory.KeepHeight(wechatRow, 24f, 42f);
         wechatToggle = PetUIFactory.Toggle(wechatWrap, cfg.wechat != null && cfg.wechat.enabled, OnWeChatToggle);
-        HintOn(wechatWrap, "需先将大脑设为 DSH 智能体；开启后扫码绑定，微信聊天记录会同步到本地历史。");
+        HintOn(wechatWrap, "需先将AI模式配置设为 DSH 智能体；开启后扫码绑定，微信聊天记录会同步到本地历史。");
 
         var wechatBindRow = Line(cardWeChat, "微信绑定");
         wechatStateLabel = PetUIFactory.Label(wechatBindRow, "未启用", 11, PetUIFactory.TextFaint,
@@ -1252,7 +1252,7 @@ public class PetSettingsPanel : MonoBehaviour
     /// <summary>One-line summary of the live speak-up settings shown in the card.</summary>
     private string SpeakUpSummary()
     {
-        if (config == null || !config.BrainEnabled) return "需先启用 DSH 智能体大脑";
+        if (config == null || !config.BrainEnabled) return "需先将AI模式配置设为 DSH 智能体";
         var s = config.speakUp;
         if (s == null || !s.enabled) return "已关闭";
         string text = "每 " + s.intervalMinutes + " 分钟（±30%）触发一次";
@@ -1275,7 +1275,7 @@ public class PetSettingsPanel : MonoBehaviour
     {
         if (config == null || !config.BrainEnabled)
         {
-            Notify("主动搭话需先启用 DSH 智能体大脑");
+            Notify("主动搭话需先将AI模式配置设为 DSH 智能体");
             return;
         }
         if (speakUpEditor == null) return;
@@ -1691,7 +1691,7 @@ public class PetSettingsPanel : MonoBehaviour
         }
         bool wechatBack = toDsh && config.wechat != null && config.wechat.enabled && !needDownload;
         Notify(toDsh
-            ? "已启用 DSH 智能体大脑（立即生效）" + runtimeNote + (wechatBack ? "，微信远程聊天已恢复" : "，配置见右侧")
+            ? "已启用 DSH 智能体（AI模式配置，立即生效）" + runtimeNote + (wechatBack ? "，微信远程聊天已恢复" : "，配置见右侧")
             : "已切到快速闲聊（仅大模型 API）");
         RefreshDshRuntimeRow();
     }
@@ -1738,7 +1738,7 @@ public class PetSettingsPanel : MonoBehaviour
         installer.EnsureInstalled(true);
         lastRuntimeText = null;
         RefreshDshRuntimeRow();
-        Notify("开始下载 DSH 运行时（约 85 MB），完成后自动启用 DSH 大脑");
+        Notify("开始下载 DSH 运行时（约 85 MB），完成后自动启用 DSH 智能体（AI模式配置）");
     }
 
     /// <summary>Refresh the 「DSH 运行时」 row: install state, progress and action button.</summary>
@@ -1760,7 +1760,7 @@ public class PetSettingsPanel : MonoBehaviour
         if (label != null) label.color = enabled ? PetUIFactory.TextMain : PetUIFactory.TextFaint;
     }
 
-    /// <summary>「大脑」行的配置按钮：按当前大脑状态打开对应配置弹窗。</summary>
+    /// <summary>「AI模式配置」行的配置按钮：按当前配置状态打开对应配置弹窗。</summary>
     private void OpenBrainConfig()
     {
         if (config == null) return;
@@ -1780,7 +1780,7 @@ public class PetSettingsPanel : MonoBehaviour
     {
         if (dshEditor == null || config == null || !config.BrainEnabled)
         {
-            Notify("请先在「大脑」中启用 DSH 智能体");
+            Notify("请先在「AI模式配置」中启用 DSH 智能体");
             return;
         }
         // 对话 API Key 不属于 DSH；DSH 固定走 DeepSeek 官方接口，所以只有
@@ -1803,7 +1803,7 @@ public class PetSettingsPanel : MonoBehaviour
         if (config == null) return;
         config.dshApiKey = key ?? "";
         config.dshModel = model ?? "";
-        Notify("DSH 大脑配置已更新，保存设置后生效");
+        Notify("DSH AI模式配置已更新，保存设置后生效");
     }
 
     private void CommitDshTools(bool enabled, string pythonPath, List<ToolRegistry.ToolState> states)
@@ -1814,7 +1814,7 @@ public class PetSettingsPanel : MonoBehaviour
         config.harness.pythonPath = pythonPath ?? "";
         if (config.tools == null) config.tools = new ToolsConfig();
         config.tools.states = states != null ? states : new List<ToolRegistry.ToolState>();
-        Notify("工具配置已更新，保存设置并重启大脑后生效");
+        Notify("工具配置已更新，保存设置并重启AI模式配置后生效");
     }
 
     private void CycleMode()
@@ -1823,7 +1823,7 @@ public class PetSettingsPanel : MonoBehaviour
         if (config.interaction == null) config.interaction = new InteractionConfig();
         if (!config.BrainEnabled)
         {
-            Notify("智能体模式需要先在「大脑」里启用 DSH 智能体");
+            Notify("智能体模式需要先在「AI模式配置」里启用 DSH 智能体");
             return;
         }
         bool toAgent = config.interaction.mode != "agent";
@@ -2048,7 +2048,7 @@ public class PetSettingsPanel : MonoBehaviour
         if (on && !config.BrainEnabled)
         {
             if (wechatToggle != null) wechatToggle.Set(false, false);
-            Notify("请先在「大脑」中启用 DSH 智能体，再开启微信远程聊天");
+            Notify("请先在「AI模式配置」中启用 DSH 智能体，再开启微信远程聊天");
             RefreshWeChatState();
             return;
         }
@@ -2085,7 +2085,7 @@ public class PetSettingsPanel : MonoBehaviour
     {
         if (config == null || !config.BrainEnabled)
         {
-            Notify("请先在「大脑」中启用 DSH 智能体");
+            Notify("请先在「AI模式配置」中启用 DSH 智能体");
             return;
         }
         if (config.wechat == null || !config.wechat.enabled)
@@ -2119,7 +2119,7 @@ public class PetSettingsPanel : MonoBehaviour
         if (wechatStateLabel == null) return;
         if (!dshOn)
         {
-            wechatStateLabel.text = "需先开启 DSH 智能体大脑";
+            wechatStateLabel.text = "需先将AI模式配置设为 DSH 智能体";
             wechatStateLabel.color = PetUIFactory.TextFaint;
             return;
         }

@@ -137,6 +137,9 @@ public class PetWindowLayout : MonoBehaviour
     private float nextHostCheck;
     private float dpiLogAt;
     private float driftLogAt;
+    private float crossMonitorUntil;
+    private int crossScreenW, crossScreenH;
+    private float crossRearmAt;
 
     // Measured world height of the character, locked after the model loads. The camera is scaled
     // from it so one pet pixel stays one screen pixel: whatever rig the VRM uses, filling
@@ -559,6 +562,7 @@ public class PetWindowLayout : MonoBehaviour
         {
             if (Time.unscaledTime >= styleNextAt) EnsureBorderless(false);
             ReassertHostRect(hwnd);
+            WatchCrossMonitor();
         }
     }
 
@@ -570,11 +574,42 @@ public class PetWindowLayout : MonoBehaviour
     /// </summary>
     public void OnDpiChangedAbsorbed(IntPtr wParam)
     {
+        // A monitor move can make Unity rebuild the D3D11 swapchain one frame later, which drops
+        // the DWM glass attributes again. Re-arm immediately, then watch for a delayed Screen
+        // change over the next 1.5 s and re-map / re-arm only if that actually happens.
+        crossMonitorUntil = Time.unscaledTime + 1.5f;
+        crossScreenW = Screen.width;
+        crossScreenH = Screen.height;
+        // Crossing the border can fire WM_DPICHANGED several times in a row; re-arming the DWM
+        // glass on every one of those makes DWM rebuild the desktop composition surface each
+        // time, which is itself visible as flicker. One re-arm per 0.8 s is enough to self-heal
+        // a dropped swapchain attribute without amplifying the crossing.
+        if (Time.unscaledTime >= crossRearmAt)
+        {
+            crossRearmAt = Time.unscaledTime + 0.8f;
+            PetWindowAlphaFix.ReapplyNow(true);
+        }
         if (Time.unscaledTime < dpiLogAt) return;
         dpiLogAt = Time.unscaledTime + 1f;
         int dpi = (int)(wParam.ToInt64() & 0xFFFF);
         Debug.Log("[PetWindowLayout] absorbed WM_DPICHANGED dpi=" + dpi +
-                  " (kept host " + hostPos + " " + hostSize + ", no resize)");
+                  " (kept host " + hostPos + " " + hostSize + ", no resize)" +
+                  " screen=" + crossScreenW + "x" + crossScreenH);
+    }
+
+    private void WatchCrossMonitor()
+    {
+        if (Time.unscaledTime >= crossMonitorUntil) return;
+        int sw = Screen.width, sh = Screen.height;
+        if (sw == crossScreenW && sh == crossScreenH) return;
+        crossScreenW = sw;
+        crossScreenH = sh;
+        frameNextAt = 0f;
+        RefreshFrame();
+        ApplyView();
+        PetWindowAlphaFix.ReapplyNow(true);
+        Debug.Log("[PetWindowLayout] cross-monitor screen=" + sw + "x" + sh +
+                  " client=" + clientSize + " -> re-armed alpha/view");
     }
 
     /// <summary>

@@ -127,7 +127,7 @@ public class HarnessRegistry
             if (!warnedOnce)
             {
                 warnedOnce = true;
-                ctx?.Notify?.Invoke("大脑已切换", "已切换到 " + next.DisplayName + "，" + ReasonLabel(ev.Reason));
+                ctx?.Notify?.Invoke("AI模式配置已切换", "已切换到 " + next.DisplayName + "，" + ReasonLabel(ev.Reason));
             }
             Debug.Log("[Harness] degraded to " + current.Id);
         }
@@ -168,7 +168,7 @@ public class HarnessRegistry
     public void Send(string text, TurnOptions options)
     {
         EnsureBoundary();
-        if (current == null) { sink?.Invoke(new BackendUnavailableEvent("没有可用的大脑后端")); return; }
+        if (current == null) { sink?.Invoke(new BackendUnavailableEvent("没有可用的AI模式配置")); return; }
         current.Send(text, options);
     }
 

@@ -75,7 +75,7 @@ public class PetDshConfigEditor : MonoBehaviour
         scrim = PetPopupChrome.CreateScrim(parent, "DshConfigScrim", CommitAndClose);
         root = PetPopupChrome.CreateDialog(parent, "DshConfigEditor", EditorW, EditorH, out transition);
         var content = PetUIFactory.Inset(root, "Content", Inset, 0f, Inset, Inset);
-        PetPopupChrome.CreateTitle(content, TitleH, "DSH 大脑配置（DeepSeek）", 14, CommitAndClose);
+        PetPopupChrome.CreateTitle(content, TitleH, "AI模式配置（DSH / DeepSeek）", 14, CommitAndClose);
 
         var body = PetUIFactory.Inset(content, "Body", 0f, TitleH + 8f, 0f, FooterH + 6f);
         keyField = PetUIFactory.FormInputRow(body, "DSH API Key", "sk-...（DeepSeek 专用，独立保存）", 2f, 92f, true);

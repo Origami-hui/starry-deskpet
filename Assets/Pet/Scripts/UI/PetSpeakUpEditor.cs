@@ -407,7 +407,7 @@ public class PetSpeakUpEditor : MonoBehaviour
         if (agent == null) { Notify("主动搭话尚未就绪，请重启桌宠"); return; }
         if (!agent.Ready)
         {
-            Notify("暂时无法发送：需先将大脑设为 DSH 智能体，并先完成一次对话");
+            Notify("暂时无法发送：需先将AI模式配置设为 DSH 智能体，并先完成一次对话");
             return;
         }
         agent.ForceSpeak();

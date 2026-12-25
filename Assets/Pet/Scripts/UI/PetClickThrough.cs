@@ -34,6 +34,7 @@ public class PetClickThrough : MonoBehaviour
     private const int WS_EX_LAYERED = 0x00080000;
 
     private const int WM_NCHITTEST = 0x0084;
+    private const uint WM_ERASEBKGND = 0x0014;
     private const uint WM_DPICHANGED = 0x02E0;
     private const int HTTRANSPARENT = -1;
     private const int GWLP_WNDPROC = -4;
@@ -283,6 +284,10 @@ public class PetClickThrough : MonoBehaviour
             hitTests++;
             if (!petOwnsClick) { transparentAnswers++; return new IntPtr(HTTRANSPARENT); }
         }
+        // A DWM alpha window has nothing to erase: answering WM_ERASEBKGND with the default
+        // window proc paints an opaque background for one frame whenever Windows repaints the
+        // window after a monitor switch. Claiming it handled avoids that black/white flash.
+        if (msg == WM_ERASEBKGND) return new IntPtr(1);
         // The host is a fixed-pixel compact window and the character is mapped 1:1 to desktop
         // pixels, so a DPI change must not rescale it. Windows offers a DPI-scaled "suggested
         // rectangle" through this message; if it reaches Unity (or DefWindowProc) the window is

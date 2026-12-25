@@ -185,7 +185,10 @@ public class AvatarHideHandler : MonoBehaviour
                 {
                     float gap = side == Side.Left ? reach.xMin - leftEdge : rightEdge - reach.xMax;
                     // Safety cap: never let a large offset push the whole character off-screen.
-                    float maxOverhang = Mathf.Max(20f, reach.width * 0.6f);
+                    // 85% of the silhouette width keeps the tuned 120 px overhang effective
+                    // (the silhouette is ~162 px wide; the old 60% cap clipped it to ~97 px)
+                    // while a tiny pet still keeps a visible strip on screen.
+                    float maxOverhang = Mathf.Max(20f, reach.width * 0.85f);
                     float targetOverhang = Mathf.Clamp(alignOffsetPx, -80f, maxOverhang);
                     float err = gap + targetOverhang;
                     lastGap = gap;

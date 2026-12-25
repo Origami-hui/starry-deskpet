@@ -587,6 +587,13 @@ public class PetWeChatMirror : MonoBehaviour
 
             ChatStore.SaveMirror(conv);
             if (chat != null) chat.RefreshMirrorConversation(conv);
+            // A new inbound user message means the proactive question (if any) has been
+            // answered; let the sidecar finish this turn, then drop the temporary guidance.
+            if (newLast != null && newLast.role == "user")
+            {
+                var host = PetWeChatHost.Instance;
+                if (host != null) host.ConsiderClearProactiveContext(newLast.ts);
+            }
             if (newLast != null && OnIncoming != null)
                 OnIncoming(conv, newLast);
         }

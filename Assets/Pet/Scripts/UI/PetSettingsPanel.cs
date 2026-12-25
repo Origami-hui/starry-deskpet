@@ -1230,6 +1230,7 @@ public class PetSettingsPanel : MonoBehaviour
         var s = config.speakUp;
         if (s == null || !s.enabled) return "已关闭";
         string text = "每 " + s.intervalMinutes + " 分钟±30% 掷一次";
+        if (s.contextChance > 0) text += " · " + s.contextChance + "% 结合最近对话";
         if (s.trialRun) text += " · 试运行";
         if (config.interaction != null && config.interaction.speakUpVoice) text += " · 语音回复";
         return text;

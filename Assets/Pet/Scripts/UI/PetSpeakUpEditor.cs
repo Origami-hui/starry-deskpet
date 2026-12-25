@@ -16,7 +16,7 @@ public class PetSpeakUpEditor : MonoBehaviour
     private const float Inset = 14f;
     private const float LabelW = 76f;
     private const float EditorW = 340f;
-    private const float EditorH = 568f;
+    private const float EditorH = 584f;
     private const float StatusH = 32f;
     private const float HintH = 52f;
 
@@ -38,6 +38,7 @@ public class PetSpeakUpEditor : MonoBehaviour
     private PetHourStepper quietStartStepper;
     private PetHourStepper quietEndStepper;
     private InputField triggerField;
+    private InputField contextChanceField;
     private float statusTimer;
 
     /// <summary>Toast channel of the settings panel（已保存 / 演练完成…）.</summary>
@@ -119,6 +120,9 @@ public class PetSpeakUpEditor : MonoBehaviour
             else triggerField.text = SpeakUp().triggerText ?? "";
         });
 
+        contextChanceField = NumberRow(body, ref y, "结合历史概率", "65", "%", 22f, 0, 100,
+            v => SpeakUp().contextChance = v);
+
         voiceToggle = ToggleRow(body, ref y, "语音回复", on =>
         {
             if (config.interaction == null) config.interaction = new InteractionConfig();
@@ -127,7 +131,7 @@ public class PetSpeakUpEditor : MonoBehaviour
 
         // 说明小字。
         var hint = PetUIFactory.Label(body,
-            "掷骰完全在本地算，不花 token；实际间隔在设定值 ±30% 内随机，掷中后才用桌宠自己内置的 DSH 会话开一轮。峰时 = 工作日 09:00–12:00 与 14:00–18:00。「试运行」只记账不发言。",
+            "掷骰完全在本地算，不花 token；实际间隔在设定值 ±30% 内随机，掷中后才用桌宠自己内置的 DSH 会话开一轮。峰时 = 工作日 09:00–12:00 与 14:00–18:00。「结合历史概率」= 主动搭话时引用最近对话记录的概率，没中则随心所欲不提旧话题（0 = 全随心，100 = 全结合）。「试运行」只记账不发言。",
             10, PetUIFactory.TextFaint, TextAnchor.UpperLeft, true);
         hint.horizontalOverflow = HorizontalWrapMode.Wrap;
         hint.verticalOverflow = VerticalWrapMode.Truncate;
@@ -327,6 +331,7 @@ public class PetSpeakUpEditor : MonoBehaviour
         if (cooldownField != null) cooldownField.text = s.cooldownMinutes.ToString();
         SyncQuietLabels();
         if (triggerField != null) triggerField.text = s.triggerText ?? "";
+        if (contextChanceField != null) contextChanceField.text = s.contextChance.ToString();
         bool voice = config.interaction != null && config.interaction.speakUpVoice;
         if (voiceToggle != null) voiceToggle.Set(voice, false);
     }
@@ -343,6 +348,7 @@ public class PetSpeakUpEditor : MonoBehaviour
         if (peakField != null) s.peakHitLine = ParseClamped(peakField, s.peakHitLine, 0, 100);
         if (valleyField != null) s.valleyHitLine = ParseClamped(valleyField, s.valleyHitLine, 0, 100);
         if (cooldownField != null) s.cooldownMinutes = ParseClamped(cooldownField, s.cooldownMinutes, 0, 1440);
+        if (contextChanceField != null) s.contextChance = ParseClamped(contextChanceField, s.contextChance, 0, 100);
         if (triggerField != null)
         {
             string t = (triggerField.text ?? "").Trim();
@@ -371,6 +377,7 @@ public class PetSpeakUpEditor : MonoBehaviour
         if (peakField != null) peakField.DeactivateInputField();
         if (valleyField != null) valleyField.DeactivateInputField();
         if (cooldownField != null) cooldownField.DeactivateInputField();
+        if (contextChanceField != null) contextChanceField.DeactivateInputField();
         if (triggerField != null) triggerField.DeactivateInputField();
     }
 

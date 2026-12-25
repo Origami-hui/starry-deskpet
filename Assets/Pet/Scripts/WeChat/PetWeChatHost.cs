@@ -209,6 +209,8 @@ public class PetWeChatHost : MonoBehaviour
         ProvisionError = null;
         baseUrl = "";
         token = "";
+        proactiveGuidance = "";
+        proactiveContextRoutine = null;
         accountBound = HasStoredBinding();
         BotConnected = false;   // refreshed by the status loop below, not reset to "unbound"
         BotState = "";
@@ -1164,6 +1166,119 @@ public class PetWeChatHost : MonoBehaviour
         done(r.Item1, r.Item2);
     }
 
+    // ---- proactive reply context (把主动搭话注入微信会话上下文) ------------
+    // 主动搭话由桌宠自己的 DSH 会话生成，只写 chats.json 并经 iLink 主动投递发出；
+    // 微信 sidecar 的 DSH 会话里没有这条 assistant 消息，用户回「没有」时模型会接在
+    // 上一条普通话题后面答非所问。dsh-im 自带「上下文增强」RPC：direct.guidance 会
+    // 以 <dsh_im_source_guidance> 包在每条私聊入站消息前，无需重启 sidecar。
+    private string proactiveGuidance = "";
+    private long proactiveGuidanceArmedAt;
+    private Coroutine proactiveContextRoutine;
+
+    public bool HasProactiveGuidance { get { return !string.IsNullOrEmpty(proactiveGuidance); } }
+
+    private static JObject ContextEnhancementPayload(string bid, string guidance)
+    {
+        return new JObject
+        {
+            ["botId"] = bid,
+            ["config"] = new JObject
+            {
+                ["group"] = new JObject
+                {
+                    ["enabled"] = false,
+                    ["fields"] = new JArray(),
+                    ["guidance"] = ""
+                },
+                ["direct"] = new JObject
+                {
+                    ["enabled"] = !string.IsNullOrEmpty(guidance),
+                    ["fields"] = new JArray("senderId"),
+                    ["guidance"] = guidance ?? ""
+                }
+            }
+        };
+    }
+
+    /// <summary>
+    /// Arm the WeChat sidecar's private-chat guidance with the pet's latest proactive line so
+    /// the user's next reply is understood as an answer to it, not a continuation of an older
+    /// ordinary conversation.
+    /// </summary>
+    public void SetProactiveContext(string text, Action<bool, string> done = null)
+    {
+        if (Phase != WeChatHostPhase.Ready || string.IsNullOrWhiteSpace(text))
+        {
+            done?.Invoke(false, "微信服务未就绪");
+            return;
+        }
+        string owner;
+        string bid = ResolveDeliveryAccount(out owner);
+        if (string.IsNullOrEmpty(bid))
+        {
+            done?.Invoke(false, "还没有绑定微信账号");
+            return;
+        }
+        string guidance = "【桌宠主动搭话】" + DateTime.Now.ToString("HH:mm") +
+            " 你刚才主动问了用户：「" + text.Replace("\r", " ").Replace("\n", " ") +
+            "」。用户下一条微信回复大概率是在回答这句话，请结合这个上文接话，不要误当成更早的普通话题延续。";
+        if (guidance.Length > 2000) guidance = guidance.Substring(0, 2000);
+        if (proactiveContextRoutine != null) StopCoroutine(proactiveContextRoutine);
+        proactiveContextRoutine = StartCoroutine(RpcRoutine("bot.context-enhancement.set",
+            ContextEnhancementPayload(bid, guidance), (v, err) =>
+            {
+                proactiveContextRoutine = null;
+                if (err == null)
+                {
+                    proactiveGuidance = guidance;
+                    proactiveGuidanceArmedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    Debug.Log("[WeChatHost] proactive context armed: " + guidance);
+                }
+                else Debug.LogWarning("[WeChatHost] proactive context failed: " + err);
+                done?.Invoke(err == null, err);
+            }));
+    }
+
+    /// <summary>Clear the temporary proactive guidance once the user has answered it.</summary>
+    public void ClearProactiveContext()
+    {
+        if (string.IsNullOrEmpty(proactiveGuidance)) return;
+        string saved = proactiveGuidance;
+        proactiveGuidance = "";
+        if (Phase != WeChatHostPhase.Ready) return;
+        string owner;
+        string bid = ResolveDeliveryAccount(out owner);
+        if (string.IsNullOrEmpty(bid)) return;
+        if (proactiveContextRoutine != null) StopCoroutine(proactiveContextRoutine);
+        proactiveContextRoutine = StartCoroutine(RpcRoutine("bot.context-enhancement.set",
+            ContextEnhancementPayload(bid, ""), (v, err) =>
+            {
+                proactiveContextRoutine = null;
+                if (err != null)
+                {
+                    proactiveGuidance = saved;
+                    Debug.LogWarning("[WeChatHost] proactive context clear failed: " + err);
+                }
+            }));
+    }
+
+    /// <summary>
+    /// Called when the mirror sees a new inbound user message: after the sidecar has had a
+    /// moment to finish that turn, drop the guidance so later ordinary chats stay clean.
+    /// </summary>
+    public void ConsiderClearProactiveContext(long userMessageTs)
+    {
+        if (string.IsNullOrEmpty(proactiveGuidance)) return;
+        if (userMessageTs <= proactiveGuidanceArmedAt) return;
+        StartCoroutine(ClearProactiveContextAfterReply());
+    }
+
+    private IEnumerator ClearProactiveContextAfterReply()
+    {
+        yield return new WaitForSecondsRealtime(4f);
+        ClearProactiveContext();
+    }
+
     // ---- proactive delivery (主动搭话推送到微信) -------------------------
     // The IM host exposes its 「主动投递」 channel as a client-request RPC at
     // /api/dsh-im/dsh-im-delivery; target.create registers the owner chat once and
@@ -1358,6 +1473,10 @@ public class PetWeChatHost : MonoBehaviour
         {
             if (!statusInFlight)
             {
+                // Never leave a stale proactive hint on the sidecar if the user stays away.
+                if (HasProactiveGuidance &&
+                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - proactiveGuidanceArmedAt > 30L * 60L * 1000L)
+                    ClearProactiveContext();
                 statusInFlight = true;
                 JObject value = null; string error = null;
                 yield return RpcRoutine("connection.status", new JObject(), (v, e) => { value = v; error = e; });

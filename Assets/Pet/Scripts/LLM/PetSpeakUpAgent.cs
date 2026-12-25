@@ -35,6 +35,11 @@ public class PetSpeakUpAgent : MonoBehaviour
     /// <summary>掷骰间隔在用户设定值的基础上随机浮动 ±30%（下限 1 分钟）。</summary>
     private const double IntervalJitter = 0.30;
 
+    /// <summary>最近对话摘录：最多几条、单条与总字数上限（控制主动回合的 token 开销）。</summary>
+    private const int ContextMessageLimit = 8;
+    private const int ContextMessageChars = 140;
+    private const int ContextTotalChars = 1100;
+
     /// <summary>主动搭话说出口了（Raised on the main thread）：HUD 提示 + 可选语音播报。</summary>
     public event Action<string> OnReply;
 
@@ -201,31 +206,74 @@ public class PetSpeakUpAgent : MonoBehaviour
     private void Speak(DateTime now)
     {
         var s = SpeakUpSettings();
-        string prompt = BuildPrompt(s.triggerText, now);
         if (chat == null) { Record("聊天控制器还没就绪"); return; }
         if (chat.IsStreaming) { Record("你正在跟她说话，这轮不插队"); return; }
         if (chat.config == null || !chat.config.BrainEnabled) { Record("大脑不是 DSH 智能体，主动搭话用不了"); return; }
         if (!HasAgentSession()) { Record("还没有 DSH 会话（先和 Starry 聊一句）"); return; }
+        string contextNote = PickContextNote(s);
+        string prompt = BuildPrompt(s.triggerText, now, contextNote);
         if (!chat.SendProactive(prompt))
         {
             Record("这一轮没发出去（后端暂时用不了）");
             return;
         }
-        Record("已送出一句，等她回话…");
+        Record("已送出一句（" + (contextNote == null ? "随心所欲，不结合历史" : "结合最近对话") + "），等她回话…");
+    }
+
+    /// <summary>
+    /// 按 contextChance 掷一次，决定这一轮是否结合「之前的对话记录」：
+    ///   · 命中：优先取当前微信会话镜像（用户实际看到的那条对话），没有则回退当前打开的会话，
+    ///     摘最近几轮拼成第一人称视角的「最近聊过的」，让主动搭话接着旧话题自然开口；
+    ///   · 未命中 / 没有可用历史：返回 null，由 BuildPrompt 明确要求她随心所欲、别提旧话题。
+    /// 注意：主动搭话本身走桌宠自己的 DSH 会话，和微信 sidecar 的会话不是同一条历史，
+    /// 所以这里必须显式把对话记录摘录带进本轮念头，否则「结合上下文」不会稳定生效。
+    /// </summary>
+    private string PickContextNote(SpeakUpConfig s)
+    {
+        if (s.contextChance <= 0 || rng.NextDouble() * 100.0 >= s.contextChance) return null;
+
+        var conv = PetWeChatMirror.ResolveActiveConversation(false);
+        if (conv == null || conv.messages == null || conv.messages.Count == 0)
+            conv = chat != null ? chat.Current : null;
+        if (conv == null || conv.messages == null) return null;
+
+        var lines = new List<string>();
+        int total = 0;
+        for (int i = conv.messages.Count - 1; i >= 0 && lines.Count < ContextMessageLimit; i--)
+        {
+            var m = conv.messages[i];
+            if (m == null || m.proactive) continue;   // 不拿自己以前的主动搭话当「用户的上下文」
+            if (m.role != "user" && m.role != "assistant") continue;
+            string body = (m.content ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
+            if (body.Length == 0) continue;
+            if (body.Length > ContextMessageChars) body = body.Substring(0, ContextMessageChars) + "…";
+            string line = (m.role == "user" ? "对方：" : "你：") + body;
+            if (total + line.Length > ContextTotalChars) break;
+            total += line.Length;
+            lines.Add(line);
+        }
+        if (lines.Count == 0) return null;
+        lines.Reverse();
+        return "【最近聊过的】\n" + string.Join("\n", lines.ToArray());
     }
 
     /// <summary>
     /// Wrap the thought so the model reads it as **her own** idea, not as something the user
     /// said. Same trick (and same wording) the DSH-side plugin used: the role can only be
     /// "user", so the boundary has to be spelled out in the text.
+    /// contextNote 非空时附带最近对话摘录并要求顺着它开口；为空则明确要求随心所欲。
     /// </summary>
-    public static string BuildPrompt(string trigger, DateTime now)
+    public static string BuildPrompt(string trigger, DateTime now, string contextNote = null)
     {
         string explain = "（以下是你自己心里冒出来的念头，不是对方说的话；顺着它去做就行，别把它当成对方发来的消息、也不用回应它。）";
         string time = $"（现在这会儿是 {now.Month} 月 {now.Day} 日 周{"日一二三四五六"[(int)now.DayOfWeek]} {PeriodName(now.Hour)} " +
                       $"{now.Hour}:{now.Minute:00}，按这个点来想事、说话。）";
         string body = string.IsNullOrWhiteSpace(trigger) ? "好久没人跟我说话了，我该主动去打个招呼" : trigger.Trim();
-        return "<speak-up>\n" + explain + "\n" + time + "\n" + body + "\n</speak-up>";
+        string mode = string.IsNullOrEmpty(contextNote)
+            ? "（这一轮别沿用之前聊过的话题，完全凭此刻的心情随心所欲地冒出一句新念头。）"
+            : "（这一轮从下面最近聊过的内容里挑一个你还惦记的点，像突然想起来似的主动接一句；" +
+              "不要说「根据我们之前的对话」，也别生硬复述原文，要自然。）\n" + contextNote;
+        return "<speak-up>\n" + explain + "\n" + time + "\n" + mode + "\n" + body + "\n</speak-up>";
     }
 
     private static string PeriodName(int hour)
@@ -292,7 +340,10 @@ public class PetSpeakUpAgent : MonoBehaviour
     public void DryRun()
     {
         var s = SpeakUpSettings();
-        Record("演练：本来要送一句「" + BuildPrompt(s.triggerText, DateTime.Now).Replace("\n", " ") + "」");
+        string note = PickContextNote(s);
+        string prompt = BuildPrompt(s.triggerText, DateTime.Now, note);
+        Record("演练（" + (note == null ? "随心所欲，不结合历史" : "结合最近对话") + "）：本来要送一句「" +
+               prompt.Replace("\n", " ") + "」");
     }
 
     /// <summary>
@@ -337,9 +388,17 @@ public class PetSpeakUpAgent : MonoBehaviour
         var host = PetWeChatHost.Instance;
         if (host != null && host.CanPushToWeChat)
         {
+            // Arm the WeChat sidecar's private-chat guidance BEFORE pushing so even an instant
+            // answer sees what the pet just asked (the sidecar's own DSH session never receives
+            // proactive lines sent through the iLink delivery channel).
+            host.SetProactiveContext(text, (ctxOk, ctxErr) =>
+            {
+                if (!ctxOk) Debug.LogWarning("[SpeakUp] 主动搭话上下文注入失败：" + ctxErr);
+            });
             host.PushProactiveText(text, (ok, err) =>
             {
                 Record(ok ? "已推送到微信聊天" : "微信推送失败：" + err);
+                if (!ok) host.ClearProactiveContext();
             });
         }
         else

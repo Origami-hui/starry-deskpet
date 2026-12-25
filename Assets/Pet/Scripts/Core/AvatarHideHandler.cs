@@ -26,12 +26,12 @@ public class AvatarHideHandler : MonoBehaviour
     [Tooltip("How far (desktop px) the pet is moved inward when shown again from the tray, so the edge trigger does not fire again immediately. Generous because the cling pose sits further inward than the standing pose: the restore also has to undo that shift.")]
     public float restoreInsetPx = 170f;
 
-    [Tooltip("Extra push towards the screen edge while clinging, in desktop px. Positive = further out (closer to the border), negative = back in. Mirrors PetConfig.edgeAlignOffsetPx and is applied on top of the hips-anchor compensation. Fixed at 120 px now that the debug slider is gone.")]
+    [Tooltip("How far (desktop px) the character's visible silhouette may hang past the screen edge while clinging. Positive = further out, negative = pulled back in. The cling pose is anchored by the silhouette itself, so this is the TOTAL overhang - no hidden pose compensation is added on top. Mirrors PetConfig.edgeAlignOffsetPx.")]
     public float alignOffsetPx = 0f;
 
     // Silhouette drift under this many desktop pixels is ignored while hanging on the edge,
     // so sub-pixel bound jitter cannot make the character tremble.
-    private const float EdgeAlignDeadbandPx = 0.5f;
+    private const float EdgeAlignDeadbandPx = 1.0f;
 
     // How far (desktop px) the pet has to be carried AWAY from the edge during a drag before
     // the edge catch arms itself. A drag that starts inside the trigger zone (pet restored
@@ -162,44 +162,51 @@ public class AvatarHideHandler : MonoBehaviour
             // released mid-animation.
             //
             // The cling clip is authored around its own root: compared with the standing pose
-            // that triggered the hide, its body sits noticeably further inward (the hide/show
-            // loop's RootT.x is ~0.32 units off the standing root, i.e. tens of desktop px on a
-            // 385 px tall pet). Pinning the trigger-time origin therefore left a big visible gap
-            // between the character and the screen border for the whole clip. Follow the current
-            // silhouette instead: whenever the pose pulls the outline away from the edge, slide
-            // the origin back out by exactly that gap. Motion that swings past the edge is fine -
-            // the desktop-sized host clips it at the monitor border, which reads as leaning into
-            // the edge rather than floating beside it.
+            // that triggered the hide, its body sits noticeably further inward (RootT.x ~0.376
+            // vs ~-0.32, ~85 px on a 397 px tall pet). The old hips anchor sampled the hips on
+            // the FIRST cling frame - before the clip had blended in - and then pushed the
+            // origin outward to hold that stale anchor. That drift compensation (~85 px) was
+            // ADDED to the user's alignOffsetPx (120 px), so the total overhang reached ~205 px,
+            // wider than the silhouette itself (~162 px): on the right edge the character's
+            // head disappeared completely while the left edge looked merely tight.
+            //
+            // Anchor the visible silhouette directly instead. "gap" is the distance from the
+            // silhouette to the edge (positive = still inside, negative = hanging past it);
+            // the target is exactly -alignOffsetPx on BOTH sides. The clip's root slide is
+            // absorbed by the same feedback, with no hidden per-side compensation.
             var layout = PetWindowLayout.Instance;
             float lastGap = float.NaN;
             if (layout != null)
             {
                 Vector2 baseOrigin = edgeOrigin;
                 float correction = 0f;
-                float pushNow = side == Side.Left ? -alignOffsetPx : alignOffsetPx;
-
-                // Primary: keep the hips bone pinned where it was the moment we caught the
-                // edge. The clip pulls the body inward by ~0.7 root units; the resulting
-                // on-screen drift is measured on a real bone, so it works for any avatar and
-                // any layer.
-                //
-                // The anchor is stored WITHOUT the user's fine-tune (base space) and the
-                // current push is subtracted from the live reading. That keeps the offset
-                // strictly additive: without this, the push shows up as "drift" on the very
-                // next frame and the compensation walks the origin right back, cancelling
-                // the slider completely.
-                if (animator != null && animator.isHuman)
+                Rect reach;
+                if (layout.TryGetPetDesktopRect(out reach))
                 {
+                    float gap = side == Side.Left ? reach.xMin - leftEdge : rightEdge - reach.xMax;
+                    // Safety cap: never let a large offset push the whole character off-screen.
+                    float maxOverhang = Mathf.Max(20f, reach.width * 0.6f);
+                    float targetOverhang = Mathf.Clamp(alignOffsetPx, -80f, maxOverhang);
+                    float err = gap + targetOverhang;
+                    lastGap = gap;
+                    if (Mathf.Abs(err) > EdgeAlignDeadbandPx)
+                    {
+                        // Silhouette bounds breathe a few pixels with the idle/cling motion, so
+                        // converge smoothly instead of chasing every frame's bound jitter.
+                        float step = Mathf.Clamp(err * 0.35f, -12f, 12f);
+                        correction = side == Side.Left ? -step : step;
+                    }
+                }
+                else if (animator != null && animator.isHuman)
+                {
+                    // Fallback for rigs whose renderers cannot be enumerated: hold the hips.
                     Transform hips = animator.GetBoneTransform(HumanBodyBones.Hips);
                     Vector2 hipsNow;
                     if (hips != null && layout.WorldToDesktop(hips.position, out hipsNow))
                     {
+                        float pushNow = side == Side.Left ? -alignOffsetPx : alignOffsetPx;
                         if (!hipsAnchorValid)
                         {
-                            // Sample on the first cling frame instead of inside StartEdge:
-                            // the camera follows PetOrigin one frame behind, so sampling at
-                            // trigger time would read a stale hips position when the offset
-                            // moved the layout on the same frame.
                             hipsAnchorDesktopX = hipsNow.x - pushNow;
                             hipsAnchorValid = true;
                         }
@@ -209,27 +216,12 @@ public class AvatarHideHandler : MonoBehaviour
                     }
                 }
 
-                // Fallback: silhouette rect, for non-humanoid avatars only. When the hips
-                // anchor is active the body is already held in place, and a deliberate gap
-                // (a negative offset pulling the pet back in) must not be mistaken for drift.
-                if (!hipsAnchorValid && Mathf.Abs(correction) <= EdgeAlignDeadbandPx)
-                {
-                    Rect reach;
-                    if (layout.TryGetPetDesktopRect(out reach))
-                    {
-                        float gap = side == Side.Left ? reach.xMin - leftEdge : rightEdge - reach.xMax;
-                        lastGap = gap;
-                        if (gap > EdgeAlignDeadbandPx)
-                            correction = side == Side.Left ? -gap : gap;
-                    }
-                }
-
                 if (Mathf.Abs(correction) > EdgeAlignDeadbandPx)
                     baseOrigin.x += correction;
                 edgeOrigin = baseOrigin;
                 edgeBaseValid = true;
-                // The user's fine-tune is applied as an absolute value, so moving the slider
-                // updates the pose immediately without ever accumulating into the base origin.
+                // The user's fine-tune is applied as an absolute value on top of the base
+                // origin, so it never accumulates into edgeOrigin across frames.
                 ApplyOffsetToLayout(layout);
             }
             if (dragHandle.IsDragging)

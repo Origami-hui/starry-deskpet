@@ -65,11 +65,12 @@ public class PetConfig
     public float? brightness = null;
 
     /// <summary>
-    /// Edge-cling fine tune, in virtual-desktop pixels. Positive pushes the character further
-    /// towards the screen edge (use this when the cling pose still leaves a visible gap);
-    /// negative pulls it back in. Tuned to 120 px; the developer debug panel has been removed.
+    /// Edge-cling overhang, in virtual-desktop pixels: how far the character's visible
+    /// silhouette may hang past the outer screen edge while clinging. Positive = further out,
+    /// negative = pulled back in. The cling pose is anchored by its silhouette on both sides,
+    /// so this is the TOTAL overhang (no hidden pose compensation stacked on top).
     /// </summary>
-    public float edgeAlignOffsetPx = 120f;
+    public float edgeAlignOffsetPx = 35f;
 
     [Header("Sound effects")]
     public bool sfxEnabled = true;
@@ -394,6 +395,7 @@ public class PetConfig
         if (speakUp.quietStartHour < 0 || speakUp.quietStartHour > 23) { speakUp.quietStartHour = 1; changed = true; }
         if (speakUp.quietEndHour < 0 || speakUp.quietEndHour > 23) { speakUp.quietEndHour = 8; changed = true; }
         if (speakUp.cooldownMinutes < 0) { speakUp.cooldownMinutes = 20; changed = true; }
+        if (speakUp.contextChance < 0 || speakUp.contextChance > 100) { speakUp.contextChance = 65; changed = true; }
         if (speakUp.missBonus < 0) { speakUp.missBonus = 10; changed = true; }
         if (speakUp.bonusCap < 0) { speakUp.bonusCap = 40; changed = true; }
         if (string.IsNullOrEmpty(speakUp.triggerText))
@@ -810,6 +812,8 @@ public class SpeakUpConfig
     public int cooldownMinutes = 20;
     /// <summary>触发文案：这是**她的动机**，不是系统提示，写得像她自己越好。</summary>
     public string triggerText = "好久没人跟我说话了，我该主动去打个招呼";
+    /// <summary>结合最近对话记录开口的概率（%）：命中则引用最近几轮聊天，未命中则随心所欲不提旧话题。0 = 全随心，100 = 全结合。</summary>
+    public int contextChance = 65;
 }
 
 /// <summary>One emotion's playable bundle list ( stems inside StreamingAssets/pet-animations ).</summary>

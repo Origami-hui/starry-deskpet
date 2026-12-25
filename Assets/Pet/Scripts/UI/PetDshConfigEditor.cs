@@ -19,6 +19,36 @@ public class PetDshConfigEditor : MonoBehaviour
     private const float Inset = 14f;
     private static readonly Color PetEnabledGreen = new Color(0.20f, 0.72f, 0.36f, 1f);
 
+    /// <summary>
+    /// 每个桌宠内置工具的用途与禁用影响（只给人看的 hover 说明，不进模型的工具定义）。
+    /// 禁用只是不再把该工具提供给模型，不会卸载任何东西；这里把「禁用了会怎样」写清楚，
+    /// 免得再把内置工具当成外部装的插件。
+    /// </summary>
+    private static readonly Dictionary<string, string> ToolHints = new Dictionary<string, string>
+    {
+        { "set_emotion",
+            "用途：情绪明显时让模型设置桌宠的表情与情绪强度，驱动 VRM 表情、动作和语音语气。\n" +
+            "禁用影响：从工具列表与性格提示里移除；但回复里的 [mood:情绪|强度] 标记仍然生效，表情与情绪系统照常工作。" },
+        { "play_motion",
+            "用途：让模型主动播放 dance / happy / shy / wave 四个身体动作。\n" +
+            "禁用影响：模型不能再主动触发这 4 个动作；桌宠自己的互动、贴栏坐姿、动作库轮播不受影响。" },
+        { "remember_memory",
+            "用途：用户说「记住」或透露稳定偏好/个人信息时，把一条事实写进长期记忆（跨会话保留）。\n" +
+            "禁用影响：模型不能自主记新事，也不再显示记住工具提示；设置里的长期记忆手动添加仍可用。" },
+        { "recall_memory",
+            "用途：按需检索长期记忆里较早或不重要的条目，返回 id 供更新 / 遗忘 / 置顶。\n" +
+            "禁用影响：模型只能看到每轮自动注入的常驻核心记忆，翻不到其他历史记忆；手动管理面板不受影响。" },
+        { "update_memory",
+            "用途：用户纠正旧说法、事实过期或要补标签时，修正一条已有记忆，而不是重复追加。\n" +
+            "禁用影响：模型不能修改已有记忆，遇到纠正只能新增（若记住工具仍开）或忽略；手动面板仍可编辑。" },
+        { "forget_memory",
+            "用途：用户说忘掉或不再成立时，把一条记忆归档（不再注入与检索，历史仍可追溯）。\n" +
+            "禁用影响：模型不能清理记忆，需要到「长期记忆 → 管理」手动点垃圾桶删除。" },
+        { "pin_memory",
+            "用途：把一条记忆加入或移出常驻核心，常驻条目每轮自动注入提示词。\n" +
+            "禁用影响：模型不能调整常驻记忆；现有常驻条目照常注入，手动管理仍可用。" },
+    };
+
     private RectTransform root;
     private RectTransform scrim;
     private InputField keyField;
@@ -84,7 +114,7 @@ public class PetDshConfigEditor : MonoBehaviour
         pythonField = PetUIFactory.FormInputRow(body, "Python 路径", "留空自动检测（运行工具桥接）", y, 92f);
 
         y += RowH + 12f;
-        var listLabel = PetUIFactory.Label(body, "已安装工具（点击切换启用）：", 10,
+        var listLabel = PetUIFactory.Label(body, "桌宠内置工具（点击切换启用）：", 10,
             PetUIFactory.TextFaint, TextAnchor.UpperLeft, true);
         var llRt = (RectTransform)listLabel.transform;
         llRt.anchorMin = new Vector2(0f, 1f);
@@ -92,6 +122,10 @@ public class PetDshConfigEditor : MonoBehaviour
         llRt.pivot = new Vector2(0.5f, 1f);
         llRt.offsetMin = new Vector2(0f, -y);
         llRt.offsetMax = new Vector2(0f, -(y - 16f));
+        listLabel.raycastTarget = true;
+        listLabel.gameObject.AddComponent<PetHintHover>().Bind(
+            "这些是桌宠自带的内置工具，不是额外安装的插件。\n" +
+            "禁用只是不再把该工具提供给大脑调用，不会卸载或改动桌宠本身；悬停每一行可看具体用途和禁用影响。");
 
         // Tools list container, filled on Open(). Fixed height ~4 rows.
         y += 18f;
@@ -183,7 +217,7 @@ public class PetDshConfigEditor : MonoBehaviour
             PetUIFactory.AnchorTop(row, y, 26f);
             y += 28f;
 
-            string display = entry.Name + (entry.Builtin ? "" : " · 已安装");
+            string display = entry.Name + (entry.Builtin ? "" : " · 扩展");
             var lab = PetUIFactory.Label(row, display, 11, PetUIFactory.TextMain,
                 TextAnchor.MiddleLeft, false, false);
             PetUIFactory.FlexibleWidth(lab.gameObject);
@@ -196,13 +230,27 @@ public class PetDshConfigEditor : MonoBehaviour
                 () => ToggleOneTool(toolName), 15);
             var btnText = btn.GetComponentInChildren<Text>();
             if (btnText != null)
-            {
                 btnText.color = currentlyOn ? PetEnabledGreen : PetUIFactory.TextFaint;
-                var hint = btn.gameObject.AddComponent<PetHintHover>();
-                hint.Bind(currentlyOn ? toolName + "：已启用，点击可禁用" : toolName + "：已停用，点击可启用");
-            }
             PetUIFactory.FixedWidth(btn.gameObject, 36f);
+
+            // 整行可 hover：标签默认不接收射线，补一层全透明 Image 让鼠标放在行内任何位置都能出提示。
+            var hit = row.gameObject.AddComponent<Image>();
+            hit.color = new Color(0f, 0f, 0f, 0f);
+            hit.raycastTarget = true;
+            var hint = row.gameObject.AddComponent<PetHintHover>();
+            hint.Bind(ToolHintFor(entry, currentlyOn));
         }
+    }
+
+    /// <summary>组装单行的 hover 说明：用途 + 禁用影响 + 当前状态。</summary>
+    private static string ToolHintFor(ToolRegistry.CatalogEntry entry, bool enabled)
+    {
+        string info;
+        if (!ToolHints.TryGetValue(entry.Name, out info))
+            info = "用途：" + (string.IsNullOrEmpty(entry.Description) ? "桌宠扩展工具" : entry.Description) +
+                   "\n禁用影响：从提供给模型的工具列表里移除，不再参与本轮对话；桌宠自身功能不受影响。";
+        return entry.Name + (entry.Builtin ? "（桌宠内置）" : "（扩展工具）") + "\n" + info +
+               "\n当前：" + (enabled ? "已启用" : "已停用") + "，点击可" + (enabled ? "禁用" : "启用");
     }
 
     private void ToggleOneTool(string name)

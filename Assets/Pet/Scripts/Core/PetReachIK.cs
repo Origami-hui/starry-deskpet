@@ -19,16 +19,16 @@ public class PetReachIK : MonoBehaviour
     public bool enableReach = true;
 
     [Header("Trigger (screen space)")]
-    // Chest-centred box, measured in units of the head→hips screen distance, so it scales
-    // with the window / model size. Derived from the head and hips bones rather than the Chest
-    // bone (which can sit lower than the visible chest on some VRM rigs). Defaults match the
-    // marked chest rectangle on the screenshot: centre 44% down from head, width 0.80×ruler,
-    // height 0.74×ruler. A silhouette-relative box is used as a second hit test so rigs whose
-    // bones sit off the visible mesh still respond in the exact same screen area.
-    [Range(0.1f, 1.2f)] public float chestZoneWidthScale = 0.80f;
-    [Range(0.1f, 1.2f)] public float chestZoneHeightScale = 0.74f;
-    [Range(0.1f, 0.9f)] public float chestZoneCenterDown = 0.44f;
-    [Range(0.05f, 0.5f)] public float chestZoneFade = 0.15f;   // soft fade near the box edge
+    // Box anchored to the VISIBLE body's screen bounds (baked skinned meshes, refreshed at
+    // 8 Hz), not to humanoid bones. On this Q-style VRM the Head bone sits at the neck base
+    // and the Chest bone near the waist, so every bone-interpolated chest box landed on the
+    // belly and missed the blue-box chest area entirely. Fractions are relative to the
+    // visible body's screen rect: centre 29% down from the top, width 0.84×body, height
+    // 0.32×body, with a soft fade near the edge. The head and legs stay outside the box.
+    [Range(0.1f, 1.2f)] public float chestZoneWidthScale = 0.84f;
+    [Range(0.1f, 1.2f)] public float chestZoneHeightScale = 0.32f;
+    [Range(0.05f, 0.8f)] public float chestZoneCenterDown = 0.29f;
+    [Range(0.05f, 0.5f)] public float chestZoneFade = 0.25f;   // soft fade near the box edge
 
     [Header("Reach envelope")]
     [Range(0.3f, 1f)] public float armReach = 0.90f;        // fraction of the real arm length
@@ -58,6 +58,11 @@ public class PetReachIK : MonoBehaviour
     private Transform leftHand, rightHand, leftLowerArm, rightLowerArm;
     private Transform leftUpperArm, rightUpperArm, chest, hips, head;
     private readonly System.Collections.Generic.List<Renderer> renderers = new System.Collections.Generic.List<Renderer>();
+    private SkinnedMeshRenderer[] bodyRenderers;
+    private Mesh bodyBakeBuffer;
+    private Rect visibleBodyRect;
+    private bool visibleBodyRectValid;
+    private float nextBodyRectAt;
 
     private float leftWeight, rightWeight;
     private Vector3 leftTarget, rightTarget;
@@ -66,6 +71,10 @@ public class PetReachIK : MonoBehaviour
 
     private AvatarAnimatorController dragState;
     private float dragStateRefreshAt;
+    private static readonly bool reachDiag = PetLaunchArgs.Has("-reachdiag");
+    private float nextReachDiagAt;
+    private float nextReachTrigDiagAt;
+    private int ikPassCalls;
 
     // Self-test hook: aim the reach without a real cursor.
     [System.NonSerialized] public bool useDebugMouse;
@@ -113,8 +122,17 @@ public class PetReachIK : MonoBehaviour
         head = avatarAnimator.GetBoneTransform(HumanBodyBones.Head);
 
         renderers.Clear();
-        foreach (var r in avatarAnimator.GetComponentsInChildren<SkinnedMeshRenderer>(true))
-            if (r != null && r.enabled) renderers.Add(r);
+        var skins = avatarAnimator.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+        var enabledSkins = new System.Collections.Generic.List<SkinnedMeshRenderer>(skins.Length);
+        foreach (var r in skins)
+        {
+            if (r == null || !r.enabled) continue;
+            renderers.Add(r);
+            enabledSkins.Add(r);
+        }
+        bodyRenderers = enabledSkins.ToArray();
+        visibleBodyRectValid = false;
+        nextBodyRectAt = 0f;
     }
 
     void Update()
@@ -123,39 +141,45 @@ public class PetReachIK : MonoBehaviour
 
         if (disableHandHolder) SweepHandHolder();
 
-        if (IsBeingDragged() || !enableReach || !IsValid() || !IsInAllowedState() || mainCam == null)
+        Vector2 mouse = MousePos;
+        Rect bodyRect;
+        bool bodyOk = TryGetVisibleBodyRect(out bodyRect);
+        if (reachDiag && Time.unscaledTime >= nextReachDiagAt)
+        {
+            nextReachDiagAt = Time.unscaledTime + 0.4f;
+            Vector2 hs = ScreenPos(head), ps = ScreenPos(hips), ms = MousePos;
+            Rect silDiag;
+            bool silOk = TryGetSilhouette(out silDiag);
+            Debug.Log("[ReachDiag] gate drag=" + IsBeingDragged() + " en=" + enableReach +
+                      " valid=" + IsValid() + " state=" + IsInAllowedState() +
+                      " cam=" + (mainCam != null) + " ikCalls=" + ikPassCalls +
+                      " mouse=" + ms + " head=" + hs + " hips=" + ps +
+                      " body=" + (bodyOk ? RectStr(bodyRect) : "none") +
+                      " sil=" + (silOk ? RectStr(silDiag) : "none") +
+                      " screen=" + Screen.width + "x" + Screen.height +
+                      " weights=" + leftWeight.ToString("0.00") + "/" + rightWeight.ToString("0.00"));
+        }
+
+        if (IsBeingDragged() || !enableReach || !IsValid() || !IsInAllowedState() || mainCam == null || !bodyOk)
         {
             Relax();
             return;
         }
 
-        Vector2 headScreen = ScreenPos(head);
-        Vector2 hipsScreen = ScreenPos(hips);
-        if (headScreen.x < -9000f || hipsScreen.x < -9000f) { Relax(); return; }
-
-        Vector2 mouse = MousePos;
-        float ruler = Vector2.Distance(headScreen, hipsScreen);
-        if (ruler <= 2f) { Relax(); return; }
-
-        // Only the chest box triggers a reach: moving the cursor up to the head or down to
-        // the legs must not lift the hand. Work with the head/hips interpolation rather than
-        // the Chest bone, which sits near the waist on some VRM rigs.
-        Vector2 chestCenter = Vector2.Lerp(headScreen, hipsScreen, chestZoneCenterDown);
-        Vector2 half = new Vector2(chestZoneWidthScale, chestZoneHeightScale) * (0.5f * ruler);
+        // Chest box anchored to the VISIBLE body's screen bounds, not to humanoid bones:
+        // on this Q-style VRM the Head bone sits at the neck base and the Chest bone near the
+        // waist, so any bone-interpolated box landed on the belly and missed the drawn chest.
+        Vector2 chestCenter = new Vector2(bodyRect.center.x, bodyRect.yMax - bodyRect.height * chestZoneCenterDown);
+        Vector2 half = new Vector2(bodyRect.width * chestZoneWidthScale, bodyRect.height * chestZoneHeightScale) * 0.5f;
         Vector2 d = new Vector2(Mathf.Abs(mouse.x - chestCenter.x) / Mathf.Max(1f, half.x),
                                 Mathf.Abs(mouse.y - chestCenter.y) / Mathf.Max(1f, half.y));
         float trigger = 1f - Mathf.InverseLerp(1f - chestZoneFade, 1f, Mathf.Max(d.x, d.y));
 
-        // Second hit test against the visible body silhouette: some rigs/projections put the
-        // head/hips bones far enough from the mesh that the bone box misses the drawn chest.
-        // The silhouette box is the same chest band (17%..42% down from the head, centre 50%).
-        if (trigger <= 0.001f && TryGetSilhouette(out Rect sil))
+        if (reachDiag && Time.unscaledTime >= nextReachTrigDiagAt)
         {
-            Vector2 sc = new Vector2(sil.xMin + sil.width * 0.50f, sil.yMin + sil.height * 0.295f);
-            Vector2 sh = new Vector2(sil.width * 0.47f, sil.height * 0.121f);
-            Vector2 sd = new Vector2(Mathf.Abs(mouse.x - sc.x) / Mathf.Max(1f, sh.x),
-                                     Mathf.Abs(mouse.y - sc.y) / Mathf.Max(1f, sh.y));
-            trigger = 1f - Mathf.InverseLerp(1f - chestZoneFade, 1f, Mathf.Max(sd.x, sd.y));
+            nextReachTrigDiagAt = Time.unscaledTime + 0.4f;
+            Debug.Log("[ReachTrig] mouse=" + mouse + " chest=" + chestCenter + " half=" + half +
+                      " d=" + d + " trig=" + trigger.ToString("0.00") + " body=" + RectStr(bodyRect));
         }
         if (trigger <= 0.001f)
         {
@@ -174,7 +198,7 @@ public class PetReachIK : MonoBehaviour
         leftWeight = Mathf.MoveTowards(leftWeight, wantLeft, StepTime(wantLeft, leftWeight, blendInTime, blendOutTime));
         rightWeight = Mathf.MoveTowards(rightWeight, wantRight, StepTime(wantRight, rightWeight, blendInTime, blendOutTime));
 
-        Vector3 target = ComputeTarget(mouse);
+        Vector3 target = ComputeTarget(mouse, chestCenter);
         if (!targetValid)
         {
             leftTarget = rightTarget = target;
@@ -198,14 +222,15 @@ public class PetReachIK : MonoBehaviour
     }
 
     /// <summary>
-    /// Mouse point at the chest's depth, pulled inside the arm's reach, nudged toward the
-    /// camera and kept between hips and head so the elbow never hyper-extends. Uses the same
-    /// head→hips interpolated anchor as the trigger box (the Chest bone can sit near the waist).
+    /// Mouse point at the visible chest's depth, pulled inside the arm's reach and nudged
+    /// toward the camera so the elbow never hyper-extends. Anchored at the same screen-space
+    /// chest centre as the trigger box, not at the low Chest bone.
     /// </summary>
-    Vector3 ComputeTarget(Vector2 mouse)
+    Vector3 ComputeTarget(Vector2 mouse, Vector2 chestScreen)
     {
-        Vector3 anchor = Vector3.Lerp(head.position, hips.position, chestZoneCenterDown);
-        float depth = mainCam.WorldToScreenPoint(anchor).z;
+        Vector3 boneRef = chest != null ? chest.position : (head != null ? head.position : hips.position);
+        float depth = mainCam.WorldToScreenPoint(boneRef).z;
+        Vector3 anchor = mainCam.ScreenToWorldPoint(new Vector3(chestScreen.x, chestScreen.y, depth));
         Vector3 world = mainCam.ScreenToWorldPoint(new Vector3(mouse.x, mouse.y, depth));
         Vector3 fromChest = world - anchor;
         if (fromChest.sqrMagnitude < 0.0001f) fromChest = avatarAnimator.transform.forward;
@@ -221,8 +246,10 @@ public class PetReachIK : MonoBehaviour
         target += toCamera * forwardPush;
         target.y += verticalOffset;
 
+        // The visible chest can sit above the Head bone on a chibi rig, so allow headroom
+        // above it instead of clamping the hand back down to the waist.
         if (hips != null && head != null)
-            target.y = Mathf.Clamp(target.y, hips.position.y + 0.02f, head.position.y + 0.10f);
+            target.y = Mathf.Clamp(target.y, hips.position.y - 0.15f, head.position.y + 0.55f);
 
         return target;
     }
@@ -235,6 +262,7 @@ public class PetReachIK : MonoBehaviour
 
     void OnAnimatorIK(int layerIndex)
     {
+        ikPassCalls++;
         if (avatarAnimator == null) return;
 
         // Clear immediately rather than waiting for Relax's blend-out: a hand still pointing
@@ -301,6 +329,55 @@ public class PetReachIK : MonoBehaviour
             dragState = FindObjectOfType<AvatarAnimatorController>();
         }
         return dragState != null && dragState.isDragging;
+    }
+
+    /// <summary>
+    /// Screen rect of the ACTUAL posed body, obtained by baking the skinned meshes and
+    /// projecting their vertices through the camera (refreshed at 8 Hz). Unlike
+    /// Renderer.bounds (bind-pose box) or humanoid bone positions, this follows the visible
+    /// mesh in any pose, roll or zoom, so the chest box lands on the drawn chest.
+    /// </summary>
+    bool TryGetVisibleBodyRect(out Rect rect)
+    {
+        if (visibleBodyRectValid && Time.unscaledTime < nextBodyRectAt)
+        {
+            rect = visibleBodyRect;
+            return true;
+        }
+        nextBodyRectAt = Time.unscaledTime + 0.12f;
+        if (bodyRenderers == null || bodyRenderers.Length == 0) CacheRig();
+        if (bodyRenderers == null || bodyRenderers.Length == 0 || mainCam == null)
+            return TryGetSilhouette(out rect);
+
+        if (bodyBakeBuffer == null) bodyBakeBuffer = new Mesh();
+        float minX = float.PositiveInfinity, minY = float.PositiveInfinity;
+        float maxX = float.NegativeInfinity, maxY = float.NegativeInfinity;
+        int baked = 0;
+        for (int i = 0; i < bodyRenderers.Length; i++)
+        {
+            var smr = bodyRenderers[i];
+            if (smr == null || !smr.enabled || !smr.gameObject.activeInHierarchy || smr.sharedMesh == null) continue;
+            smr.BakeMesh(bodyBakeBuffer, false);
+            baked++;
+            Vector3[] verts = bodyBakeBuffer.vertices;
+            Transform tr = smr.transform;
+            for (int v = 0; v < verts.Length; v++)
+            {
+                Vector3 sp = mainCam.WorldToScreenPoint(tr.TransformPoint(verts[v]));
+                if (sp.z <= 0f) continue;
+                if (sp.x < minX) minX = sp.x;
+                if (sp.x > maxX) maxX = sp.x;
+                if (sp.y < minY) minY = sp.y;
+                if (sp.y > maxY) maxY = sp.y;
+            }
+        }
+        if (baked == 0 || maxX <= minX || maxY <= minY)
+            return TryGetSilhouette(out rect);
+
+        visibleBodyRect = new Rect(minX, minY, maxX - minX, maxY - minY);
+        visibleBodyRectValid = true;
+        rect = visibleBodyRect;
+        return true;
     }
 
     /// <summary>Screen rect of the visible body, narrowed to cancel the bind-pose overshoot.</summary>

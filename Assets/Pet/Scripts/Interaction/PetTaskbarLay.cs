@@ -202,6 +202,7 @@ public sealed class PetTaskbarLay : MonoBehaviour
     // Opt-in diagnostic (-taskbardiag): logs the probe geometry once a second and parks the feet
     // on the bar once, so "it never triggers" can be diagnosed from Player.log instead of by eye.
     static readonly bool diag = PetLaunchArgs.Has("-taskbardiag");
+    static readonly bool layDiag = PetLaunchArgs.Has("-laydiag");
     static readonly bool diagStay = PetLaunchArgs.Has("-taskbardiagstay");
     static readonly int diagForceLay = PetLaunchArgs.TryPrefixedValue("-taskbardiagforce=", out int forcedLay) ? forcedLay : -1;
     bool diagParked;
@@ -343,7 +344,7 @@ public sealed class PetTaskbarLay : MonoBehaviour
 
         if (laid) TrackSeat(size);
 
-        if (diag) Diag(origin, size, footX, footY, band, touching);
+        if (diag || layDiag) Diag(origin, size, footX, footY, band, touching);
     }
 
     /// <summary>
@@ -391,16 +392,20 @@ public sealed class PetTaskbarLay : MonoBehaviour
         // One authoritative re-seat once the entry transition has fully finished. SeatNow
         // measures the real settled pose and snaps the offset, so a slightly high first seat
         // cannot stay frozen just because the entry blend was timed a frame too early.
-        if (laySeated && postSettleChecks < 2 && Time.unscaledTime >= postSettleCheckAt)
+        // The lying clip (BETA_PET_WINDOW_LAY) keeps drifting up ~13 px for about a second
+        // after the entry blend as its motion smoothing settles. Snapping the seat at +0.35 s
+        // therefore lands ~11 px too low, and the next snap at +0.65 s visibly bounces the
+        // body up. Wait longer before the first lying-clip check and ease late corrections
+        // instead of snapping them, while upright seated clips keep the original fast path.
+        bool prone = !IsSeatedLayIndex(activeLayIndex);
+        int maxPostChecks = prone ? 3 : 2;
+        if (laySeated && postSettleChecks < maxPostChecks && Time.unscaledTime >= postSettleCheckAt)
         {
-            if (SeatNow(layout))
+            if (SeatNow(layout, prone))
             {
                 postSettleChecks++;
-                // Two passes after the entry blend: the first catches the settled pose, the
-                // second covers a late bone/motion-smoothing update that can otherwise leave
-                // the frozen seat a few pixels high on the lying clip.
-                postSettleCheckAt = postSettleChecks < 2
-                    ? Time.unscaledTime + 0.3f
+                postSettleCheckAt = postSettleChecks < maxPostChecks
+                    ? Time.unscaledTime + (prone ? 0.4f : 0.3f)
                     : float.PositiveInfinity;
                 laySeated = true;
                 layAlignAt = float.PositiveInfinity;
@@ -460,7 +465,7 @@ public sealed class PetTaskbarLay : MonoBehaviour
             laySeated = true;
             layAlignAt = float.PositiveInfinity;
             if (postSettleChecks == 0)
-                postSettleCheckAt = Time.unscaledTime + 0.35f;
+                postSettleCheckAt = Time.unscaledTime + (IsSeatedLayIndex(activeLayIndex) ? 0.35f : 0.8f);
         }
     }
 
@@ -580,7 +585,7 @@ public sealed class PetTaskbarLay : MonoBehaviour
     /// Places the CURRENT pose's underside on the target edge, with no camera easing. Returns
     /// false only when the silhouette could not be baked.
     /// </summary>
-    bool SeatNow(PetWindowLayout layout)
+    bool SeatNow(PetWindowLayout layout, bool ease = false)
     {
         float contact, lowest;
         int meshes;
@@ -592,7 +597,10 @@ public sealed class PetTaskbarLay : MonoBehaviour
         float seat = contact - applied;
         float target = SeatTargetY(layout);
         float shift = Mathf.Clamp(target - seat, -layout.PetSize.y, layout.PetSize.y*2f);
-        layout.SnapPoseOffset(shift);
+        // seat is the pose's raw position with the applied offset already backed out, so the
+        // desired offset is shift itself (not applied + shift, which would accumulate).
+        if (ease) layout.PoseOffsetPx = shift;
+        else layout.SnapPoseOffset(shift);
 
         lastSeatPoseY = seat;
         lastContactY = contact;
@@ -925,6 +933,8 @@ public sealed class PetTaskbarLay : MonoBehaviour
                         PetWindowLayout.Instance.PoseOffsetPx.ToString("0.0")
                       : "-"));
 
+        if (!diag) return;
+
         // Staging for -taskbardiag only: walk the SEAT onto the bar's top edge, then take it away
         // again and park it just above the edge. The nudge repeats because the idle clip that
         // takes over after the spawn can stand a good 30 px higher than the pose the first
@@ -1009,7 +1019,9 @@ public sealed class PetTaskbarLay : MonoBehaviour
             lastWindowSitIndex = -1f;
             reseatHold = 0;
             postSettleChecks = 0;
-            postSettleCheckAt = Time.unscaledTime + 0.4f;
+            // The lying clip needs longer than the upright seated clips to finish its entry
+            // motion smoothing before its silhouette can be measured reliably.
+            postSettleCheckAt = Time.unscaledTime + (IsSeatedLayIndex(activeLayIndex) ? 0.4f : 0.9f);
             // Latch the geometry that triggered the pose: while laid, the rectangle's travel from
             // this point IS the probe (see TryGetContact).
             layProbeContactY = contactY;

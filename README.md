@@ -1,9 +1,4 @@
-<table>
-  <tr>
-    <td valign="middle"><img src="https://raw.githubusercontent.com/Origami-hui/starry-deskpet/main/docs/images/icon.png" width="32" alt="Starry Desk Pet 图标"></td>
-    <td valign="middle"><h1>Starry Desk Pet</h1></td>
-  </tr>
-</table>
+# <img src="https://raw.githubusercontent.com/Origami-hui/starry-deskpet/main/docs/images/icon.png" width="32" alt="Starry Desk Pet 图标"> Starry Desk Pet
 
 > **一只住在 Windows 桌面上的 AI 少女：会聊天、会看脸色、会自己找话说，也能在微信里找到你。**
 

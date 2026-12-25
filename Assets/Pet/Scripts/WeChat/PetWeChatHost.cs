@@ -844,6 +844,7 @@ public class PetWeChatHost : MonoBehaviour
         string runtimeDir = PetDshRuntime.ResolveDir(config != null && config.harness != null
             ? config.harness.dshRuntimeDir : null);
         string exe = PetDshRuntime.FindRuntime(runtimeDir);
+        PetDshRuntime.EnsureMediumIntegrity(exe);
         if (string.IsNullOrEmpty(exe))
         {
             bool busy = PetDshRuntimeInstaller.hasInstance && PetDshRuntimeInstaller.Instance.IsBusy;

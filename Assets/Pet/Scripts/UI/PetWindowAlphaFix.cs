@@ -75,8 +75,7 @@ public class PetWindowAlphaFix : MonoBehaviour
     /// <summary>How often the cheap style check runs, in seconds.</summary>
     public float checkInterval = 0.25f;
 
-    /// <summary>A forced re-arm as a self-heal heartbeat, in case the swapchain was rebuilt
-    /// without any visible handle/style change. Rare on purpose (was 5 re-arms/s).</summary>
+    /// <summary>How often the cheap poll double-checks that the window is still armed.</summary>
     public float heartbeatInterval = 5f;
 
     // Static so the layout code can re-arm the attributes the instant it re-shapes the window
@@ -88,6 +87,7 @@ public class PetWindowAlphaFix : MonoBehaviour
     private static IntPtr lastRearmedHwnd;
     private static bool lastRearmedLayered;
     private static float failRetryAt;
+    private static float lastForceAt = -10f;
 
     private float nextCheck;
     private float nextHeartbeat;
@@ -96,9 +96,12 @@ public class PetWindowAlphaFix : MonoBehaviour
     {
         if (Time.unscaledTime < nextCheck) return;
         nextCheck = Time.unscaledTime + Mathf.Max(0.05f, checkInterval);
-        bool heartbeat = Time.unscaledTime >= nextHeartbeat;
-        if (heartbeat) nextHeartbeat = Time.unscaledTime + Mathf.Max(1f, heartbeatInterval);
-        ReapplyNow(heartbeat);
+        // Never force a periodic DWM re-arm: DwmExtendFrameIntoClientArea rebuilds the
+        // composition surface and can show one opaque frame. The cheap poll below still
+        // detects real regressions (new handle, LWA_ALPHA flattening) and repairs them.
+        if (Time.unscaledTime >= nextHeartbeat)
+            nextHeartbeat = Time.unscaledTime + Mathf.Max(1f, heartbeatInterval);
+        ReapplyNow(false);
     }
 
     /// <summary>
@@ -149,7 +152,19 @@ public class PetWindowAlphaFix : MonoBehaviour
         }
 
         bool layered = (ex & WS_EX_LAYERED) != 0;
-        bool changed = force || flattened || hwnd != lastRearmedHwnd || layered != lastRearmedLayered;
+        // A forced re-arm is only safe when we are not moving the window across monitors:
+        // the DWM surface rebuild itself is what produces the visible flash. WS_EX_LAYERED
+        // toggling on/off (click-through style changes) is deliberately NOT a trigger here
+        // either - the bit does not break the per-pixel alpha composite, and re-arming on
+        // every drag start/end added a flash of its own. LWA_ALPHA flattening is detected
+        // above and always repaired.
+        if (force)
+        {
+            if (PetBodyDragHandle.IsDragActive) force = false;
+            else if (Time.unscaledTime - lastForceAt < 0.8f) force = false;
+            else lastForceAt = Time.unscaledTime;
+        }
+        bool changed = force || flattened || hwnd != lastRearmedHwnd;
         if (!changed)
         {
             if (reportedOk) return;                          // steady state: zero DWM calls

@@ -317,6 +317,8 @@ public class PetDshRuntimeInstaller : MonoBehaviour
                 string target = InstallDir;
                 if (Directory.Exists(target)) Directory.Delete(target, true);
                 Directory.Move(tmpDir, target);
+                string runtimeExe = PetDshRuntime.FindRuntime(target);
+                if (runtimeExe != null) PetDshRuntime.EnsureMediumIntegrity(runtimeExe);
                 var marker = new JObject
                 {
                     ["version"] = RuntimeVersion,

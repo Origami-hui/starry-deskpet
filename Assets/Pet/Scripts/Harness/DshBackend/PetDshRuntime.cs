@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using UnityEngine;
 using Process = System.Diagnostics.Process;
@@ -55,6 +56,51 @@ public class PetDshRuntime : IDisposable
             Debug.LogWarning("[DshRuntime] cannot create temp dir: " + e.Message);
             return null;
         }
+    }
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern int SetNamedSecurityInfoW(string pObjectName, int objectType, int securityInfo,
+        IntPtr psidOwner, IntPtr psidGroup, IntPtr pDacl, IntPtr pSacl);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool ConvertStringSidToSidW(string stringSid, out IntPtr pSid);
+
+    [DllImport("advapi32.dll")]
+    private static extern IntPtr LocalFree(IntPtr hMem);
+
+    private const int SE_FILE_OBJECT = 1;
+    private const int SACL_SECURITY_INFORMATION = 0x00000008;
+
+    /// <summary>
+    /// Windows launches a process at the integrity level of its EXE file's mandatory label.
+    /// Application.persistentDataPath lives under AppData\LocalLow, whose files inherit
+    /// "Low Mandatory Level" (S-1-16-4096), so the downloaded DSH runtime EXE always starts
+    /// Low even though the pet process itself is Medium (S-1-16-8192). Low integrity cannot
+    /// write to Desktop, user Temp or $Recycle.Bin, so tool calls that clean caches or empty
+    /// the recycle bin fail with access denied even under danger-full-access (that preset
+    /// only lifts the DSH file sandbox, not Windows Mandatory Integrity Control).
+    /// Reset the EXE's mandatory label to Medium before launch; idempotent and cheap.
+    /// </summary>
+    public static void EnsureMediumIntegrity(string path)
+    {
+        if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+        IntPtr sid;
+        if (!ConvertStringSidToSidW("S-1-16-8192", out sid)) return;
+        try
+        {
+            int rc = SetNamedSecurityInfoW(path, SE_FILE_OBJECT, SACL_SECURITY_INFORMATION,
+                IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, sid);
+            if (rc != 0)
+                Debug.LogWarning("[DshRuntime] Medium integrity label failed for " +
+                                 Path.GetFileName(path) + " err=" + rc);
+            else
+                Debug.Log("[DshRuntime] Medium integrity label set on " + Path.GetFileName(path));
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning("[DshRuntime] Medium integrity label failed: " + e.Message);
+        }
+        finally { LocalFree(sid); }
     }
 
     /// <summary>Point a DSH child process's temp variables at the pet-managed Low-labeled folder.</summary>
@@ -121,6 +167,9 @@ public class PetDshRuntime : IDisposable
             Debug.LogWarning("[DshRuntime] runtime exe not found in '" + dir + "'; DSH backend unavailable.");
             return false;
         }
+        // Self-heal existing installs copied under LocalLow: without this the runtime starts
+        // Low integrity and its tools cannot touch Desktop / Temp / $Recycle.Bin.
+        EnsureMediumIntegrity(exePath);
         if (!Directory.Exists(homeDir))
         {
             try { Directory.CreateDirectory(homeDir); }

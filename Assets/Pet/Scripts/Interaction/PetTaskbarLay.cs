@@ -216,6 +216,7 @@ public sealed class PetTaskbarLay : MonoBehaviour
         animator = GetComponent<Animator>();
         ownHwnd = ResolveOwnHwnd();
         enumProc = OnEnumWindow;
+        enumMonitorsProc = OnEnumMonitor;
         CacheParameters();
     }
 
@@ -1132,6 +1133,38 @@ public sealed class PetTaskbarLay : MonoBehaviour
         {
             bars.AddRange(lastBars);
         }
+        // Windows 11 hides Shell_TrayWnd (and can change its rect) while Start, Search or a
+        // taskbar flyout is open. On a multi-monitor setup the secondary tray stays visible,
+        // so "bars.Count == 0" never triggers the cache above and the main monitor's bar vanishes
+        // from the list -> the pet thinks its feet left the bar and stands up until the popup
+        // closes. The monitor work area always excludes the docked taskbar even while the shell
+        // popup is up, so derive the bar edge from rcMonitor - rcWork as a stable fallback.
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, enumMonitorsProc, IntPtr.Zero);
+    }
+
+    EnumMonitorsProc enumMonitorsProc;
+
+    bool OnEnumMonitor(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData)
+    {
+        var info = new MONITORINFO();
+        info.cbSize = System.Runtime.InteropServices.Marshal.SizeOf(typeof(MONITORINFO));
+        if (!GetMonitorInfo(hMonitor, ref info)) return true;
+        RECT m = info.rcMonitor, w = info.rcWork;
+        AddBarIfAbsent(m.Left, m.Top, m.Right, w.Top);       // bottom bar
+        AddBarIfAbsent(m.Left, w.Bottom, m.Right, m.Bottom); // top bar
+        AddBarIfAbsent(m.Left, m.Top, w.Left, m.Bottom);     // left bar
+        AddBarIfAbsent(w.Right, m.Top, m.Right, m.Bottom);   // right bar
+        return true;
+    }
+
+    void AddBarIfAbsent(int left, int top, int right, int bottom)
+    {
+        if (right - left < 40 || bottom - top < 4 || bottom - top > 200) return;
+        // Deduplicate against an already enumerated real taskbar window on the same edge.
+        foreach (var b in bars)
+            if (Mathf.Abs(b.Left - left) <= 8 && Mathf.Abs(b.Right - right) <= 8 &&
+                Mathf.Abs(b.Top - top) <= 8 && Mathf.Abs(b.Bottom - bottom) <= 8) return;
+        bars.Add(new RECT { Left = left, Top = top, Right = right, Bottom = bottom });
     }
 
     readonly System.Text.StringBuilder className = new System.Text.StringBuilder(128);
@@ -1194,21 +1227,46 @@ public sealed class PetTaskbarLay : MonoBehaviour
 
 #if UNITY_STANDALONE_WIN
     delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    delegate bool EnumMonitorsProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
 
     [StructLayout(LayoutKind.Sequential)]
     struct RECT { public int Left, Top, Right, Bottom; }
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct MONITORINFO
+    {
+        public int cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+    }
+
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+    [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, EnumMonitorsProc lpfnEnum, IntPtr dwData);
+    [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern IntPtr FindWindowW(string lpClassName, string lpWindowName);
 #else
     delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    delegate bool EnumMonitorsProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
 
     [StructLayout(LayoutKind.Sequential)]
     struct RECT { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MONITORINFO
+    {
+        public int cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+    }
+
+    static bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, EnumMonitorsProc cb, IntPtr dwData) => false;
+    static bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi) => false;
 #endif
 }

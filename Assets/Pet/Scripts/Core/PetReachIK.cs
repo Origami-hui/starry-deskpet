@@ -22,11 +22,13 @@ public class PetReachIK : MonoBehaviour
     // Chest-centred box, measured in units of the head→hips screen distance, so it scales
     // with the window / model size. Derived from the head and hips bones rather than the Chest
     // bone (which can sit lower than the visible chest on some VRM rigs). Defaults match the
-    // marked chest rectangle: width 0.92×ruler, height 0.60×ruler, centre 45% down from head.
-    [Range(0.1f, 1.2f)] public float chestZoneWidthScale = 0.92f;
-    [Range(0.1f, 1.2f)] public float chestZoneHeightScale = 0.60f;
-    [Range(0.1f, 0.9f)] public float chestZoneCenterDown = 0.45f;
-    [Range(0.05f, 0.5f)] public float chestZoneFade = 0.25f;   // soft fade near the box edge
+    // marked chest rectangle on the screenshot: centre 44% down from head, width 0.80×ruler,
+    // height 0.74×ruler. A silhouette-relative box is used as a second hit test so rigs whose
+    // bones sit off the visible mesh still respond in the exact same screen area.
+    [Range(0.1f, 1.2f)] public float chestZoneWidthScale = 0.80f;
+    [Range(0.1f, 1.2f)] public float chestZoneHeightScale = 0.74f;
+    [Range(0.1f, 0.9f)] public float chestZoneCenterDown = 0.44f;
+    [Range(0.05f, 0.5f)] public float chestZoneFade = 0.15f;   // soft fade near the box edge
 
     [Header("Reach envelope")]
     [Range(0.3f, 1f)] public float armReach = 0.90f;        // fraction of the real arm length
@@ -42,9 +44,12 @@ public class PetReachIK : MonoBehaviour
     public float elbowHintDistance = 0.18f;
 
     [Header("State filter")]
-    // "Drag" is intentionally absent: while the pet is being carried the cursor sits right on
-    // its body, which would otherwise make the hand chase the grab point for the whole drag.
-    public string[] allowedStates = { "Idle", "Head Pat" };
+    // Blocklist instead of an allowlist: the pet has many valid idle/seated state names
+    // (Idle, Head Pat, WindowSit, SitLoop, HoverReaction, ...), and an allowlist that misses
+    // one of them silently disables hand reach altogether. Only poses that own the arms are
+    // excluded - while the pet is carried the cursor sits right on its body, which would make
+    // the hand chase the grab point for the whole drag.
+    public string[] blockedStates = { "Drag", "Hide", "Hide Left", "Hide Right", "Dance", "BigScreenAlarm", "Sleeping" };
 
     [Header("Coexistence")]
     // HandHolder drives the same hands from a much smaller zone; two IK writers flicker.
@@ -118,15 +123,6 @@ public class PetReachIK : MonoBehaviour
 
         if (disableHandHolder) SweepHandHolder();
 
-        // Taskbar-lay / seated animations own the whole pose (hands included): drop any reach
-        // pose immediately so no stale arm IK bleeds into the lay blend or the sit loop.
-        if (PetTaskbarLay.Active)
-        {
-            leftWeight = rightWeight = 0f;
-            targetValid = false;
-            return;
-        }
-
         if (IsBeingDragged() || !enableReach || !IsValid() || !IsInAllowedState() || mainCam == null)
         {
             Relax();
@@ -142,12 +138,25 @@ public class PetReachIK : MonoBehaviour
         if (ruler <= 2f) { Relax(); return; }
 
         // Only the chest box triggers a reach: moving the cursor up to the head or down to
-        // the legs must not lift the hand.
+        // the legs must not lift the hand. Work with the head/hips interpolation rather than
+        // the Chest bone, which sits near the waist on some VRM rigs.
         Vector2 chestCenter = Vector2.Lerp(headScreen, hipsScreen, chestZoneCenterDown);
         Vector2 half = new Vector2(chestZoneWidthScale, chestZoneHeightScale) * (0.5f * ruler);
         Vector2 d = new Vector2(Mathf.Abs(mouse.x - chestCenter.x) / Mathf.Max(1f, half.x),
                                 Mathf.Abs(mouse.y - chestCenter.y) / Mathf.Max(1f, half.y));
         float trigger = 1f - Mathf.InverseLerp(1f - chestZoneFade, 1f, Mathf.Max(d.x, d.y));
+
+        // Second hit test against the visible body silhouette: some rigs/projections put the
+        // head/hips bones far enough from the mesh that the bone box misses the drawn chest.
+        // The silhouette box is the same chest band (17%..42% down from the head, centre 50%).
+        if (trigger <= 0.001f && TryGetSilhouette(out Rect sil))
+        {
+            Vector2 sc = new Vector2(sil.xMin + sil.width * 0.50f, sil.yMin + sil.height * 0.295f);
+            Vector2 sh = new Vector2(sil.width * 0.47f, sil.height * 0.121f);
+            Vector2 sd = new Vector2(Mathf.Abs(mouse.x - sc.x) / Mathf.Max(1f, sh.x),
+                                     Mathf.Abs(mouse.y - sc.y) / Mathf.Max(1f, sh.y));
+            trigger = 1f - Mathf.InverseLerp(1f - chestZoneFade, 1f, Mathf.Max(sd.x, sd.y));
+        }
         if (trigger <= 0.001f)
         {
             Relax();
@@ -190,13 +199,15 @@ public class PetReachIK : MonoBehaviour
 
     /// <summary>
     /// Mouse point at the chest's depth, pulled inside the arm's reach, nudged toward the
-    /// camera and kept between hips and head so the elbow never hyper-extends.
+    /// camera and kept between hips and head so the elbow never hyper-extends. Uses the same
+    /// head→hips interpolated anchor as the trigger box (the Chest bone can sit near the waist).
     /// </summary>
     Vector3 ComputeTarget(Vector2 mouse)
     {
-        float depth = mainCam.WorldToScreenPoint(chest.position).z;
+        Vector3 anchor = Vector3.Lerp(head.position, hips.position, chestZoneCenterDown);
+        float depth = mainCam.WorldToScreenPoint(anchor).z;
         Vector3 world = mainCam.ScreenToWorldPoint(new Vector3(mouse.x, mouse.y, depth));
-        Vector3 fromChest = world - chest.position;
+        Vector3 fromChest = world - anchor;
         if (fromChest.sqrMagnitude < 0.0001f) fromChest = avatarAnimator.transform.forward;
 
         float armLength = ArmLength(leftUpperArm, leftLowerArm, leftHand);
@@ -204,9 +215,9 @@ public class PetReachIK : MonoBehaviour
 
         Vector3 dir = fromChest.normalized;
         float want = Mathf.Clamp(fromChest.magnitude, armLength * minReach, armLength * armReach);
-        Vector3 target = chest.position + dir * want;
+        Vector3 target = anchor + dir * want;
 
-        Vector3 toCamera = (mainCam.transform.position - chest.position).normalized;
+        Vector3 toCamera = (mainCam.transform.position - anchor).normalized;
         target += toCamera * forwardPush;
         target.y += verticalOffset;
 
@@ -227,9 +238,8 @@ public class PetReachIK : MonoBehaviour
         if (avatarAnimator == null) return;
 
         // Clear immediately rather than waiting for Relax's blend-out: a hand still pointing
-        // at the grab point during a drag is exactly the awkward pose we want to avoid. The
-        // taskbar-lay pose counts too: its clips own the arms while seated/lying.
-        if (IsBeingDragged() || PetTaskbarLay.Active || !enableReach || !IsValid())
+        // at the grab point during a drag is exactly the awkward pose we want to avoid.
+        if (IsBeingDragged() || !enableReach || !IsValid())
         {
             ClearWeights();
             return;
@@ -270,11 +280,11 @@ public class PetReachIK : MonoBehaviour
 
     bool IsInAllowedState()
     {
-        if (allowedStates == null || allowedStates.Length == 0) return true;
+        if (avatarAnimator == null || blockedStates == null || blockedStates.Length == 0) return true;
         var state = avatarAnimator.GetCurrentAnimatorStateInfo(0);
-        for (int i = 0; i < allowedStates.Length; i++)
-            if (!string.IsNullOrEmpty(allowedStates[i]) && state.IsName(allowedStates[i])) return true;
-        return false;
+        for (int i = 0; i < blockedStates.Length; i++)
+            if (!string.IsNullOrEmpty(blockedStates[i]) && state.IsName(blockedStates[i])) return false;
+        return true;
     }
 
     /// <summary>
@@ -366,7 +376,7 @@ public class PetReachIK : MonoBehaviour
     bool IsValid()
     {
         return avatarAnimator != null && avatarAnimator.isHuman &&
-               leftHand != null && rightHand != null && chest != null &&
+               leftHand != null && rightHand != null &&
                head != null && hips != null;
     }
 

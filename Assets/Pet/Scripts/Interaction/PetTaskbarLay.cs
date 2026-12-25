@@ -125,6 +125,11 @@ public sealed class PetTaskbarLay : MonoBehaviour
     Animator animator;
     IntPtr ownHwnd;
     readonly List<RECT> bars = new List<RECT>(4);
+    // Windows 11 hides Shell_TrayWnd from the visible-window list while Start / Search / a
+    // taskbar flyout is open. Keep the last real bar rects so a transient shell popup is not
+    // mistaken for the pet's feet leaving the taskbar (which made it stand up until a click
+    // elsewhere dismissed the popup).
+    readonly List<RECT> lastBars = new List<RECT>(4);
     readonly HashSet<int> boolParams = new HashSet<int>();
     readonly HashSet<int> floatParams = new HashSet<int>();
     bool paramsCached;
@@ -1118,6 +1123,15 @@ public sealed class PetTaskbarLay : MonoBehaviour
         if (ownHwnd == IntPtr.Zero) ownHwnd = ResolveOwnHwnd();
         if (ownHwnd == IntPtr.Zero) return;
         EnumWindows(enumProc, IntPtr.Zero);
+        if (bars.Count > 0)
+        {
+            lastBars.Clear();
+            lastBars.AddRange(bars);
+        }
+        else if (lastBars.Count > 0)
+        {
+            bars.AddRange(lastBars);
+        }
     }
 
     readonly System.Text.StringBuilder className = new System.Text.StringBuilder(128);

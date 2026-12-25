@@ -19,14 +19,14 @@ public class PetReachIK : MonoBehaviour
     public bool enableReach = true;
 
     [Header("Trigger (screen space)")]
-    // Distance measured from the CHEST, in units of the head→hips screen distance, so it
-    // scales with the window / model size. Previously this measured distance from the whole
-    // body silhouette, which also fired when the cursor moved up to the head; the reach is
-    // now limited to the chest area and the head area is excluded explicitly.
-    [Range(0.05f, 1f)] public float releaseScale = 0.34f;   // beyond this from chest the hand drops
-    [Range(0.01f, 0.5f)] public float fullScale = 0.10f;    // this close to chest = full reach
-    [Tooltip("Cursor above chest + this fraction of the head→hips distance is the head area: no reach there.")]
-    [Range(0f, 1f)] public float headCutoffScale = 0.18f;
+    // Chest-centred box, measured in units of the head→hips screen distance, so it scales
+    // with the window / model size. Derived from the head and hips bones rather than the Chest
+    // bone (which can sit lower than the visible chest on some VRM rigs). Defaults match the
+    // marked chest rectangle: width 0.92×ruler, height 0.60×ruler, centre 45% down from head.
+    [Range(0.1f, 1.2f)] public float chestZoneWidthScale = 0.92f;
+    [Range(0.1f, 1.2f)] public float chestZoneHeightScale = 0.60f;
+    [Range(0.1f, 0.9f)] public float chestZoneCenterDown = 0.45f;
+    [Range(0.05f, 0.5f)] public float chestZoneFade = 0.25f;   // soft fade near the box edge
 
     [Header("Reach envelope")]
     [Range(0.3f, 1f)] public float armReach = 0.90f;        // fraction of the real arm length
@@ -133,23 +133,21 @@ public class PetReachIK : MonoBehaviour
             return;
         }
 
-        Vector2 chestScreen = ScreenPos(chest);
-        if (chestScreen.x < -9000f) { Relax(); return; }
+        Vector2 headScreen = ScreenPos(head);
+        Vector2 hipsScreen = ScreenPos(hips);
+        if (headScreen.x < -9000f || hipsScreen.x < -9000f) { Relax(); return; }
 
         Vector2 mouse = MousePos;
-        float ruler = HeadToHipsPixels();
+        float ruler = Vector2.Distance(headScreen, hipsScreen);
         if (ruler <= 2f) { Relax(); return; }
 
-        // Only the chest area triggers a reach: moving the cursor up to the head must not
-        // lift the hand (head-pat owns that area).
-        if (mouse.y > chestScreen.y + headCutoffScale * ruler)
-        {
-            Relax();
-            return;
-        }
-
-        float distance = Vector2.Distance(mouse, chestScreen);
-        float trigger = 1f - Mathf.InverseLerp(fullScale * ruler, releaseScale * ruler, distance);
+        // Only the chest box triggers a reach: moving the cursor up to the head or down to
+        // the legs must not lift the hand.
+        Vector2 chestCenter = Vector2.Lerp(headScreen, hipsScreen, chestZoneCenterDown);
+        Vector2 half = new Vector2(chestZoneWidthScale, chestZoneHeightScale) * (0.5f * ruler);
+        Vector2 d = new Vector2(Mathf.Abs(mouse.x - chestCenter.x) / Mathf.Max(1f, half.x),
+                                Mathf.Abs(mouse.y - chestCenter.y) / Mathf.Max(1f, half.y));
+        float trigger = 1f - Mathf.InverseLerp(1f - chestZoneFade, 1f, Mathf.Max(d.x, d.y));
         if (trigger <= 0.001f)
         {
             Relax();
@@ -368,7 +366,8 @@ public class PetReachIK : MonoBehaviour
     bool IsValid()
     {
         return avatarAnimator != null && avatarAnimator.isHuman &&
-               leftHand != null && rightHand != null && chest != null;
+               leftHand != null && rightHand != null && chest != null &&
+               head != null && hips != null;
     }
 
     /// <summary>Debug helper for the self test.</summary>

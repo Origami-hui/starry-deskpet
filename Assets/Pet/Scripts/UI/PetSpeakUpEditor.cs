@@ -5,7 +5,7 @@ using UnityEngine.UI;
 /// <summary>
 /// 主动搭话设置浮层：设置面板里只剩一行摘要 + 「设置」按钮，所有参数（启用/试运行/掷骰间隔/
 /// 峰谷命中线/冷却/安静时段/触发文案/语音回复/演练与真发）都收在这张居中的卡片里，行为与
-/// <see cref="PetPromptEditor"/> 一致（scrim + 缩放过渡 + 保持并关闭）。
+/// <see cref="PetPromptEditor"/> 一致（scrim + 缩放过渡 + 保存并关闭）。
 /// 每项改动直接写进共享的 SpeakUpConfig（引擎每轮现读），不用等「保存设置」。
 /// </summary>
 public class PetSpeakUpEditor : MonoBehaviour

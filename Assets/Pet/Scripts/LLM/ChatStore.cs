@@ -95,9 +95,15 @@ public class ChatFile
 /// </summary>
 public static class ChatStore
 {
+    /// <summary>
+    /// Guards every load/save and the folder migration cutover. A folder change runs on a
+    /// worker thread, so the lock is the only thing keeping saves and the move consistent.
+    /// </summary>
+    public static readonly object SyncRoot = new object();
+
     public static string FilePath
     {
-        get { return Path.Combine(Application.persistentDataPath, "chats.json"); }
+        get { return PetChatArchive.FilePath; }
     }
 
     private static ChatFile LoadFile()
@@ -131,27 +137,36 @@ public static class ChatStore
     /// <summary>Conversations ordered by recency (newest first).</summary>
     public static List<Conversation> List()
     {
-        var data = LoadFile();
-        return data.conversations.OrderByDescending(c => c.updatedAt).ToList();
+        lock (SyncRoot)
+        {
+            var data = LoadFile();
+            return data.conversations.OrderByDescending(c => c.updatedAt).ToList();
+        }
     }
 
     public static Conversation Find(string id)
     {
         if (string.IsNullOrEmpty(id)) return null;
-        return LoadFile().conversations.FirstOrDefault(c => c.id == id);
+        lock (SyncRoot)
+        {
+            return LoadFile().conversations.FirstOrDefault(c => c.id == id);
+        }
     }
 
     public static void Save(Conversation conv)
     {
         if (conv == null) return;
-        if (string.IsNullOrEmpty(conv.id)) conv.id = NewId();
-        conv.updatedAt = DateTimeOffset.Now.ToUnixTimeMilliseconds();
+        lock (SyncRoot)
+        {
+            if (string.IsNullOrEmpty(conv.id)) conv.id = NewId();
+            conv.updatedAt = DateTimeOffset.Now.ToUnixTimeMilliseconds();
 
-        var data = LoadFile();
-        int idx = data.conversations.FindIndex(c => c.id == conv.id);
-        if (idx >= 0) data.conversations[idx] = conv;
-        else data.conversations.Add(conv);
-        SaveFile(data);
+            var data = LoadFile();
+            int idx = data.conversations.FindIndex(c => c.id == conv.id);
+            if (idx >= 0) data.conversations[idx] = conv;
+            else data.conversations.Add(conv);
+            SaveFile(data);
+        }
     }
 
     /// <summary>
@@ -162,19 +177,25 @@ public static class ChatStore
     public static void SaveMirror(Conversation conv)
     {
         if (conv == null || string.IsNullOrEmpty(conv.id)) return;
-        var data = LoadFile();
-        int idx = data.conversations.FindIndex(c => c.id == conv.id);
-        if (idx >= 0) data.conversations[idx] = conv;
-        else data.conversations.Add(conv);
-        SaveFile(data);
+        lock (SyncRoot)
+        {
+            var data = LoadFile();
+            int idx = data.conversations.FindIndex(c => c.id == conv.id);
+            if (idx >= 0) data.conversations[idx] = conv;
+            else data.conversations.Add(conv);
+            SaveFile(data);
+        }
     }
 
     public static void Delete(string id)
     {
         if (string.IsNullOrEmpty(id)) return;
-        var data = LoadFile();
-        data.conversations.RemoveAll(c => c.id == id);
-        SaveFile(data);
+        lock (SyncRoot)
+        {
+            var data = LoadFile();
+            data.conversations.RemoveAll(c => c.id == id);
+            SaveFile(data);
+        }
     }
 
     /// <summary>
@@ -184,11 +205,14 @@ public static class ChatStore
     public static void Rename(string id, string title)
     {
         if (string.IsNullOrEmpty(id)) return;
-        var data = LoadFile();
-        var conv = data.conversations.Find(c => c.id == id);
-        if (conv == null) return;
-        conv.title = title;
-        SaveFile(data);
+        lock (SyncRoot)
+        {
+            var data = LoadFile();
+            var conv = data.conversations.Find(c => c.id == id);
+            if (conv == null) return;
+            conv.title = title;
+            SaveFile(data);
+        }
     }
 
     public static Conversation Create()

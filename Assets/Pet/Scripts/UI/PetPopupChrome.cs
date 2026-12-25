@@ -9,7 +9,7 @@ using UnityEngine.UI;
 ///
 /// Every popup used to hand-build the same six pieces: a full-size click-blocking scrim with
 /// alpha-0 image, a centered rounded panel, the PetPanelTransition values (.13/.10/.90), a
-/// bold title row with the × button, a footer with a primary "保持并关闭" button, and the
+/// bold title row with the × button, a footer with a primary "保存并关闭" button, and the
 /// FitToParent clamp. They had already drifted (two popups used .92 scale, one forgot the
 /// raycastable title row). Building them here keeps behaviour identical without copy-paste.
 /// </summary>
@@ -73,7 +73,7 @@ public static class PetPopupChrome
     /// left, flexible spacer, primary "keep" button on the right.
     /// </summary>
     public static RectTransform CreateFooter(RectTransform content, float footerH, UnityAction onKeep,
-                                             string keepLabel = "保持并关闭", UnityAction onReset = null,
+                                             string keepLabel = "保存并关闭", UnityAction onReset = null,
                                              string resetLabel = "恢复默认", float resetWidth = 82f)
     {
         var footer = PetUIFactory.Row(content, footerH, 8f, false);

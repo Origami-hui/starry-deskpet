@@ -104,6 +104,9 @@ public class ChatController : MonoBehaviour
     void Awake()
     {
         config = PetConfig.Load();
+        // Conversation archive folder (chats.json): move the legacy root file into the configured
+        // folder once and make it active before any store read.
+        PetChatArchive.Prepare(config);
         // One-off: move generated files out of memory/ into the output dir and rewrite their
         // references before any persona/session is built. Idempotent on later launches.
         PetOutputPaths.Ensure(PetOutputPaths.ResolveDir(config));

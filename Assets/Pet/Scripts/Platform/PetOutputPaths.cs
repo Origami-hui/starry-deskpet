@@ -142,4 +142,144 @@ public static class PetOutputPaths
         File.WriteAllBytes(path, all);
     }
 
+
+    // ---- folder changes (background migration) ---------------------------------
+
+    public struct DirMigrationResult
+    {
+        public int moved;
+        public int skipped;
+        public int failed;
+        public string error;
+    }
+
+    /// <summary>True when one path equals the other or one is nested inside the other.</summary>
+    public static bool PathsOverlap(string a, string b)
+    {
+        if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b)) return false;
+        string na, nb;
+        try
+        {
+            na = Path.GetFullPath(a).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            nb = Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+        catch { return false; }
+        if (string.Equals(na, nb, StringComparison.OrdinalIgnoreCase)) return true;
+        string sep = Path.DirectorySeparatorChar.ToString();
+        return na.StartsWith(nb + sep, StringComparison.OrdinalIgnoreCase) ||
+               nb.StartsWith(na + sep, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Refuses to bulk-move well-known personal/system folders: the output folder is chosen
+    /// freely, and moving an entire Desktop / Documents / drive root would destroy unrelated data.
+    /// </summary>
+    public static bool IsSafeMigrationSource(string dir)
+    {
+        if (string.IsNullOrWhiteSpace(dir)) return false;
+        string d;
+        try { d = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar); }
+        catch { return false; }
+
+        string root = Path.GetPathRoot(d);
+        if (!string.IsNullOrEmpty(root) &&
+            string.Equals(d, root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                StringComparison.OrdinalIgnoreCase)) return false;
+
+        string persistent = Path.GetFullPath(Application.persistentDataPath)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (string.Equals(d, persistent, StringComparison.OrdinalIgnoreCase)) return false;
+
+        var specials = new[]
+        {
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+            Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads")
+        };
+        foreach (string s in specials)
+        {
+            if (string.IsNullOrEmpty(s)) continue;
+            string ns = Path.GetFullPath(s).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (string.Equals(d, ns, StringComparison.OrdinalIgnoreCase)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Moves every generated file under <paramref name="fromDir"/> into
+    /// <paramref name="toDir"/>, preserving relative paths. Runs on a worker thread: pure
+    /// file I/O, no Unity API / UI. Existing destination files are skipped, never overwritten.
+    /// </summary>
+    public static DirMigrationResult MoveDirectoryFiles(string fromDir, string toDir)
+    {
+        var r = new DirMigrationResult();
+        try
+        {
+            if (string.IsNullOrWhiteSpace(fromDir) || string.IsNullOrWhiteSpace(toDir))
+            {
+                r.error = "目录为空";
+                return r;
+            }
+            string from = Path.GetFullPath(fromDir);
+            string to = Path.GetFullPath(toDir);
+            if (string.Equals(from, to, StringComparison.OrdinalIgnoreCase)) return r;
+            if (PathsOverlap(from, to))
+            {
+                r.error = "新旧目录不能相互包含";
+                return r;
+            }
+            // Caller (settings panel) checks IsSafeMigrationSource on the main thread first;
+            // this worker stays pure file I/O and never touches Unity APIs.
+            if (!Directory.Exists(from)) return r;
+            Ensure(to);
+
+            string prefix = from.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            foreach (string src in Directory.GetFiles(from, "*", SearchOption.AllDirectories))
+            {
+                string rel = src.Substring(prefix.Length);
+                string dst = Path.Combine(to, rel);
+                if (File.Exists(dst)) { r.skipped++; continue; }
+                try
+                {
+                    string parent = Path.GetDirectoryName(dst);
+                    if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+                    try { File.Move(src, dst); }
+                    catch (IOException)
+                    {
+                        File.Copy(src, dst, false);
+                        File.Delete(src);
+                    }
+                    r.moved++;
+                }
+                catch
+                {
+                    r.failed++;
+                }
+            }
+
+            // Drop subfolders emptied by the move; keep the original root folder itself.
+            try
+            {
+                var dirs = new List<string>(Directory.GetDirectories(from, "*", SearchOption.AllDirectories));
+                dirs.Sort((x, y) => y.Length.CompareTo(x.Length));
+                foreach (string d in dirs)
+                {
+                    try
+                    {
+                        if (Directory.GetFiles(d).Length == 0 && Directory.GetDirectories(d).Length == 0)
+                            Directory.Delete(d, false);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+        catch (Exception e)
+        {
+            r.error = e.Message;
+        }
+        return r;
+    }
 }

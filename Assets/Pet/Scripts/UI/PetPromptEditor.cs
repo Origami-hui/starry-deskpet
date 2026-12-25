@@ -9,7 +9,7 @@ using UnityEngine.UI;
 /// The settings list only keeps a one-line summary plus an 编辑 button: the prompt is 100+
 /// characters of prose, and parking that multi-line box inline pushed every other setting
 /// off the bottom of the card. The popup commits into the config (and the caller persists it),
-/// so 保持并关闭 never loses what was typed, while 恢复默认 refills the box with the shipped
+/// so 保存并关闭 never loses what was typed, while 恢复默认 refills the box with the shipped
 /// persona without closing the editor.
 /// </summary>
 public class PetPromptEditor : MonoBehaviour
@@ -24,7 +24,7 @@ public class PetPromptEditor : MonoBehaviour
     public float editorW = 324f;
     public float editorH = 300f;
     public string titleText = "性格设定";
-    public string hintText = "每次对话都会带入；修改后点「保持并关闭」";
+    public string hintText = "每次对话都会带入；修改后点「保存并关闭」";
     public string placeholderText = "填写身份设定、语气和回复长度…";
     public string defaultText = PetConfig.DefaultSystemPrompt;
     public bool showDefaultButton = true;
@@ -51,7 +51,7 @@ public class PetPromptEditor : MonoBehaviour
         var content = PetUIFactory.Inset(root, "Content", Inset, 0f, Inset, Inset);
 
         // ---- title -------------------------------------------------------
-        // × and 保持并关闭 do the same thing on purpose: a stray click on the chrome must not
+        // × and 保存并关闭 do the same thing on purpose: a stray click on the chrome must not
         // silently throw away a paragraph the user just typed.
         PetPopupChrome.CreateTitle(content, TitleH, titleText, 14, CommitAndClose);
 

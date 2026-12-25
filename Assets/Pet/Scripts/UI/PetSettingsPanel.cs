@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.UI;
 using SFB;
@@ -86,6 +87,14 @@ public class PetSettingsPanel : MonoBehaviour
     private Text ttsLabelA, ttsLabelB, ttsLabelC;
     private Text modelLabel;
     private Text outputDirLabel;        // 产出文件路径（图片/SVG/导出）
+    private Text chatArchiveLabel;      // 对话存档路径（chats.json 所在目录）
+    private Button outputChangeBtn;     // 更改产出目录（迁移中禁用）
+    private Button chatArchiveChangeBtn;// 更改对话存档目录（迁移中禁用）
+    private Task<PetOutputPaths.DirMigrationResult> outputMoveTask;
+    private string outputMoveTarget;
+    private Task<PetChatArchive.MoveResult> chatMoveTask;
+    private string chatMoveTarget;
+    private string chatMovePrevDir;     // 迁移失败时回滚的 chatDir 配置值
     // 开发者选项：运行时加载 .bundle 里的 AnimationClip 试播，方便动作导入调试。
     private Text devClipLabel;             // 已选动作文件路径 / 名称
     private Text devClipStatus;            // 载入 / 播放 / 错误信息
@@ -437,10 +446,23 @@ public class PetSettingsPanel : MonoBehaviour
             PetUIFactory.TextDim, TextAnchor.MiddleLeft, false);
         outputDirLabel.horizontalOverflow = HorizontalWrapMode.Wrap;
         PetUIFactory.FlexibleWidth(outputDirLabel.gameObject);
-        var outputChangeBtn = PetUIFactory.GhostBtn(outputRow, "更改", ChooseOutputDir, 11);
+        outputChangeBtn = PetUIFactory.GhostBtn(outputRow, "更改", ChooseOutputDir, 11);
         PetUIFactory.FixedWidth(outputChangeBtn.gameObject, 46f);
+        HintOn(outputChangeBtn, "更改后会把原目录中已有的产出文件迁移到新目录，在后台进行。");
         var outputOpenBtn = PetUIFactory.GhostBtn(outputRow, "打开", OpenOutputDir, 11);
         PetUIFactory.FixedWidth(outputOpenBtn.gameObject, 46f);
+
+        // Conversation archive (chats.json) folder, right below the output folder row.
+        var chatArchiveRow = Line(cardPet, "对话存档路径");
+        chatArchiveLabel = PetUIFactory.Label(chatArchiveRow, ChatArchiveDirLabel(cfg), 11,
+            PetUIFactory.TextDim, TextAnchor.MiddleLeft, false);
+        chatArchiveLabel.horizontalOverflow = HorizontalWrapMode.Wrap;
+        PetUIFactory.FlexibleWidth(chatArchiveLabel.gameObject);
+        chatArchiveChangeBtn = PetUIFactory.GhostBtn(chatArchiveRow, "更改", ChooseChatArchiveDir, 11);
+        PetUIFactory.FixedWidth(chatArchiveChangeBtn.gameObject, 46f);
+        HintOn(chatArchiveChangeBtn, "更改后会把原目录中已有的对话存档迁移到新目录，在后台进行。");
+        var chatArchiveOpenBtn = PetUIFactory.GhostBtn(chatArchiveRow, "打开", OpenChatArchiveDir, 11);
+        PetUIFactory.FixedWidth(chatArchiveOpenBtn.gameObject, 46f);
 
         var sfxRow = Line(cardPet, "音效");
         var sfxSpacer = new GameObject("Spacer", typeof(RectTransform));
@@ -639,6 +661,7 @@ public class PetSettingsPanel : MonoBehaviour
         OneLineEllipsis(memorySummary);
         OneLineEllipsis(modelLabel);
         OneLineEllipsis(outputDirLabel);
+        OneLineEllipsis(chatArchiveLabel);
         OneLineEllipsis(devClipLabel);
         OneLineEllipsis(speakUpSummary);
         OneLineEllipsis(dshRuntimeLabel);
@@ -764,6 +787,8 @@ public class PetSettingsPanel : MonoBehaviour
 
     void Update()
     {
+        PollPathMigrations();
+
         // Poll the last recognition result while the card is open: the hotkey keeps working
         // with the panel on screen, so the user can watch the engine switch live.
         if (asrDiagLabel != null && IsVisible)
@@ -1090,6 +1115,7 @@ public class PetSettingsPanel : MonoBehaviour
         if (autoStartToggle != null) autoStartToggle.Set(config.autoStart, false);
         if (modelLabel != null) modelLabel.text = CurrentModelName();
         if (outputDirLabel != null) outputDirLabel.text = OutputDirLabel(config);
+        if (chatArchiveLabel != null) chatArchiveLabel.text = ChatArchiveDirLabel(config);
         if (config.asr == null) config.asr = new AsrConfig();
         if (config.wechat == null) config.wechat = new WeChatConfig();
         if (wechatToggle != null) wechatToggle.Set(config.wechat.enabled, false);
@@ -1286,20 +1312,68 @@ public class PetSettingsPanel : MonoBehaviour
         return string.IsNullOrEmpty(dir) ? "未设置" : dir;
     }
 
+    private static string NormalizePickedDir(string path)
+    {
+        try { return Path.GetFullPath(path.Trim()); }
+        catch { return path.Trim(); }
+    }
+
+    private static string ChatArchiveDirLabel(PetConfig cfg)
+    {
+        string dir = PetChatArchive.ResolveDir(cfg);
+        return string.IsNullOrEmpty(dir) ? "未设置" : dir;
+    }
+
+    private void RefreshPathButtons()
+    {
+        bool busy = outputMoveTask != null || chatMoveTask != null;
+        if (outputChangeBtn != null) outputChangeBtn.interactable = !busy;
+        if (chatArchiveChangeBtn != null) chatArchiveChangeBtn.interactable = !busy;
+    }
+
     private void ChooseOutputDir()
     {
-        string[] paths = StandaloneFileBrowser.OpenFolderPanel("选择产出文件目录",
-            PetOutputPaths.ResolveDir(config), false);
+        if (outputMoveTask != null || chatMoveTask != null)
+        {
+            Notify("路径正在迁移中，请稍候");
+            return;
+        }
+        string oldDir = PetOutputPaths.ResolveDir(config);
+        string[] paths = StandaloneFileBrowser.OpenFolderPanel("选择产出文件目录", oldDir, false);
         if (paths == null || paths.Length == 0 || string.IsNullOrEmpty(paths[0])) return;
-        string chosen = paths[0];
+        string chosen = NormalizePickedDir(paths[0]);
+        if (string.Equals(chosen, oldDir, StringComparison.OrdinalIgnoreCase))
+        {
+            Notify("产出文件路径未变化");
+            return;
+        }
+        if (PetOutputPaths.PathsOverlap(oldDir, chosen))
+        {
+            Notify("新目录不能与原目录相同或相互包含");
+            return;
+        }
         string def = PetOutputPaths.DefaultDir;
         // Storing the default as empty keeps configs portable across machines.
         config.outputDir = string.Equals(chosen, def, StringComparison.OrdinalIgnoreCase)
             ? "" : chosen;
         config.Save();
-        PetOutputPaths.Ensure(PetOutputPaths.ResolveDir(config));
+        string target = PetOutputPaths.ResolveDir(config);
+        PetOutputPaths.Ensure(target);
         if (outputDirLabel != null) outputDirLabel.text = OutputDirLabel(config);
-        Notify("产出文件路径已更新：" + PetOutputPaths.ResolveDir(config));
+        // Keep the live chat controller on the same folder so the persona hint points at the
+        // new location immediately; the old files move in the background.
+        if (chat != null && chat.config != null) chat.config.outputDir = config.outputDir;
+        if (chat != null) chat.ApplyConfig(config);
+
+        if (!PetOutputPaths.IsSafeMigrationSource(oldDir))
+        {
+            Notify("产出文件路径已更新；原目录不是专用目录，未自动迁移旧文件");
+            return;
+        }
+        outputMoveTarget = target;
+        outputMoveTask = Task.Run(() => PetOutputPaths.MoveDirectoryFiles(oldDir, target));
+        RefreshPathButtons();
+        Notify("产出文件路径已更新，正在后台迁移已有文件…");
     }
 
     private void OpenOutputDir()
@@ -1308,6 +1382,108 @@ public class PetSettingsPanel : MonoBehaviour
         PetOutputPaths.Ensure(dir);
         Application.OpenURL("file:///" + dir.Replace("\\", "/"));
         Notify("产出文件目录：" + dir);
+    }
+
+    private void ChooseChatArchiveDir()
+    {
+        if (outputMoveTask != null || chatMoveTask != null)
+        {
+            Notify("路径正在迁移中，请稍候");
+            return;
+        }
+        string oldDir = PetChatArchive.ActiveDir;
+        string[] paths = StandaloneFileBrowser.OpenFolderPanel("选择对话存档目录", oldDir, false);
+        if (paths == null || paths.Length == 0 || string.IsNullOrEmpty(paths[0])) return;
+        string chosen = NormalizePickedDir(paths[0]);
+        if (string.Equals(chosen, oldDir, StringComparison.OrdinalIgnoreCase))
+        {
+            Notify("对话存档路径未变化");
+            return;
+        }
+        if (PetOutputPaths.PathsOverlap(oldDir, chosen))
+        {
+            Notify("新目录不能与原目录相同或相互包含");
+            return;
+        }
+        chatMovePrevDir = config.chatDir ?? "";
+        string def = PetChatArchive.DefaultDir;
+        config.chatDir = string.Equals(chosen, def, StringComparison.OrdinalIgnoreCase)
+            ? "" : chosen;
+        config.Save();
+        string target = PetChatArchive.ResolveDir(config);
+        try { Directory.CreateDirectory(target); } catch { }
+        if (chat != null && chat.config != null) chat.config.chatDir = config.chatDir;
+        if (chatArchiveLabel != null) chatArchiveLabel.text = ChatArchiveDirLabel(config);
+        chatMoveTarget = target;
+        // Old folder stays active until the worker switches it under the ChatStore lock, so
+        // messages saved during the move land in the archive instead of a fresh empty file.
+        chatMoveTask = Task.Run(() => PetChatArchive.MoveArchive(oldDir, target));
+        RefreshPathButtons();
+        Notify("对话存档路径已更新，正在后台迁移已有存档…");
+    }
+
+    private void OpenChatArchiveDir()
+    {
+        string dir = chatMoveTask != null ? PetChatArchive.ActiveDir : PetChatArchive.ResolveDir(config);
+        try { Directory.CreateDirectory(dir); } catch { }
+        Application.OpenURL("file:///" + dir.Replace("\\", "/"));
+        Notify("对话存档目录：" + dir);
+    }
+
+    private void PollPathMigrations()
+    {
+        var ot = outputMoveTask;
+        if (ot != null && ot.IsCompleted)
+        {
+            outputMoveTask = null;
+            PetOutputPaths.DirMigrationResult r;
+            if (ot.IsFaulted || ot.IsCanceled) r = new PetOutputPaths.DirMigrationResult { error = "后台任务异常" };
+            else r = ot.Result;
+            string target = outputMoveTarget;
+            outputMoveTarget = null;
+            if (!string.IsNullOrEmpty(r.error))
+            {
+                Debug.LogWarning("[Output] migration failed: " + r.error);
+                Notify("产出文件迁移失败：" + r.error);
+            }
+            else if (r.moved > 0 || r.skipped > 0 || r.failed > 0)
+            {
+                string msg = "产出文件已迁移 " + r.moved + " 个到 " + target;
+                if (r.skipped > 0) msg += "，" + r.skipped + " 个重名已跳过";
+                if (r.failed > 0) msg += "，" + r.failed + " 个失败";
+                Notify(msg);
+            }
+            if (outputDirLabel != null) outputDirLabel.text = OutputDirLabel(config);
+            RefreshPathButtons();
+        }
+
+        var ct = chatMoveTask;
+        if (ct != null && ct.IsCompleted)
+        {
+            chatMoveTask = null;
+            PetChatArchive.MoveResult r;
+            if (ct.IsFaulted || ct.IsCanceled) r = new PetChatArchive.MoveResult { error = "后台任务异常" };
+            else r = ct.Result;
+            string target = chatMoveTarget;
+            chatMoveTarget = null;
+            if (r.ok)
+            {
+                string msg = "对话存档已迁移到 " + target;
+                if (r.conversations > 0) msg += "（" + r.conversations + " 条对话）";
+                Notify(msg);
+            }
+            else
+            {
+                Debug.LogWarning("[ChatArchive] migration failed: " + r.error);
+                config.chatDir = chatMovePrevDir ?? "";
+                config.Save();
+                if (chat != null && chat.config != null) chat.config.chatDir = config.chatDir;
+                Notify("对话存档迁移失败：" + (string.IsNullOrEmpty(r.error) ? "未知错误" : r.error));
+            }
+            chatMovePrevDir = null;
+            if (chatArchiveLabel != null) chatArchiveLabel.text = ChatArchiveDirLabel(config);
+            RefreshPathButtons();
+        }
     }
 
     private IEnumerator RefreshModelLabelLater()
@@ -1411,7 +1587,7 @@ public class PetSettingsPanel : MonoBehaviour
     }
 
     /// <summary>
-    /// 保持并关闭: write the edited prose back into the config. 保存设置 still owns the actual
+    /// 保存并关闭: write the edited prose back into the config. 保存设置 still owns the actual
     /// apply (it re-initialises the harness with the new system prompt), so this only stages it.
     /// </summary>
     private void CommitPrompt(string text)

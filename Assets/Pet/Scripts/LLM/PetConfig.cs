@@ -95,6 +95,12 @@ public class PetConfig
     public string outputDir = "";
 
     /// <summary>
+    /// Directory for the conversation archive (chats.json). Empty = persistentDataPath/chats.
+    /// See PetChatArchive.
+    /// </summary>
+    public string chatDir = "";
+
+    /// <summary>
     /// Context compression threshold in thousands of estimated tokens. When a conversation's
     /// history grows past this, older turns are collapsed into a short extractive summary
     /// before the request is sent; the visible chat history is never modified.

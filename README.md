@@ -6,10 +6,9 @@
 ![Status](https://img.shields.io/badge/Status-Active%20Development-orange)
 [![Download](https://img.shields.io/badge/Download-beta1.0-4B32C3?logo=github)](https://github.com/Origami-hui/starry-deskpet/releases/tag/beta1.0)
 
-<!-- 📷 图片位 ① 主视觉：桌面全景 + 对话气泡 + Starry 本人，建议 16:9。
-     放图后把下一行注释取消即可：
-     ![Starry 在桌面上](docs/images/01-overview.png) -->
-> 🖼️ **【图片位 ① · 主视觉】** 建议放一张桌面全景：Starry 站在桌面上，旁边浮着对话气泡。
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Origami-hui/starry-deskpet/main/docs/images/chat-panel.png" width="420" alt="Starry 的对话面板：流式回复、思考与工具过程卡片、历史会话">
+</p>
 
 ---
 
@@ -31,49 +30,53 @@
    - **本地直连**：在「对话 API」里选服务商（DeepSeek / OpenAI / 豆包 / 千问 / 自定义兼容端点），填 Key、地址和模型，简单直接。
 5. 想在微信里聊：先启用 DSH 大脑，再到「远程聊天（微信）」点「扫码绑定」。
 
-<!-- 📷 图片位 ② 首次对话：设置好 Key 后的第一轮聊天。
-     ![第一次和 Starry 聊天](docs/images/02-first-chat.png) -->
-> 🖼️ **【图片位 ② · 首次对话】** 建议放第一次聊天的截图，能看到气泡和角色反应。
-
-> 💾 你的设置、会话、记忆都保存在系统用户目录 `%LOCALAPPDATA%Low\DefaultCompany\Starry Desk Pet\`，更新或重装程序不会丢。API Key 也只存在这里，不会进安装包。
+> 你的设置、会话、记忆都保存在系统用户目录 `%LOCALAPPDATA%\Low\DefaultCompany\Starry Desk Pet\`，更新或重装程序不会丢。API Key 也只存在这里，不会进安装包。
 
 ---
 
 ## 日常怎么陪她玩
 
-### 💬 聊天：文字、图片、语音都行
+### 聊天：文字、图片、语音都行
 
 点开对话面板，打字、发图、按住热键说话都可以。她会流式地把回复写进气泡，思考过程和工具调用会摊开成一张张「过程卡片」——你能看到她为了回答你，偷偷做了哪些事。回复支持 Markdown，历史会话独立保存，也能导出成文件；聊长了会自动压缩上下文，不会因为记太多而卡住。声音可选 DeepSeek / 火山 / 本地合成，也可以关掉，说话时嘴型会跟着动。
 
-<!-- 📷 图片位 ③ 对话过程：过程卡片 + 图片输入。
-     ![会展示思考过程的对话](docs/images/03-chat-trace.png) -->
-> 🖼️ **【图片位 ③ · 对话过程】** 建议截一张带思考 / 工具过程卡片的对话。
+比如发一句「帮我清空回收站」，她会把思考、调用工具和结果都摊在面板里；按下语音热键，桌边的气泡会先显示「识别中…」，转成文字后再接着答。
 
-### 🎭 互动：她真的会「看」你
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Origami-hui/starry-deskpet/main/docs/images/tool-call.gif" width="330" alt="调用工具：发送清空回收站的请求后，面板展示思考、工具调用与结果卡片">
+  <img src="https://raw.githubusercontent.com/Origami-hui/starry-deskpet/main/docs/images/voice-thinking.gif" width="290" alt="语音输入：气泡先显示识别中，随后展示思考过程和回复">
+</p>
 
-她会跟着光标转头、眼神跟随；鼠标落到身上时会有摸头、伸手等反应，Q 版比例可以一键切换。透明窗口只有落在角色和 UI 上才接收点击，其余地方完全穿透，不挡你干活。滚轮缩放、拖拽跨屏、全屏游戏自动隐藏、空闲时自动降帧省电，都是默认安排好的。拖到任务栏边她会坐下，坐姿还会轮换。
+### 互动：她真的会「看」你
 
-<!-- 🎞️ 动图位 ④ 摸头 / 转头 / 贴栏坐姿，建议 GIF，2~4 秒循环。
-     ![摸头和坐姿反应](docs/images/04-interaction.gif) -->
-> 🎞️ **【动图位 ④ · 互动反应】** 建议放摸头害羞、转头看人、贴栏坐姿轮换的短动图。
+她会跟着光标转头、眼神跟随；鼠标落到身上时会有摸头、伸手等反应，Q 版比例可以一键切换。透明窗口只有落在角色和 UI 上才接收点击，其余地方完全穿透，不挡你干活。滚轮缩放、拖拽跨屏、全屏游戏自动隐藏、空闲时自动降帧省电，都是默认安排好的。拖到屏幕边缘，她会贴着边探出半个身子，不挡屏也不会跑丢；拖到任务栏边她会坐下，坐姿还会轮换。
 
-### 🎲 主动搭话：你不开口，她也会开口
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Origami-hui/starry-deskpet/main/docs/images/edge-cling.gif" width="400" alt="贴边：拖到屏幕边缘后贴着边缘探头">
+  <img src="https://raw.githubusercontent.com/Origami-hui/starry-deskpet/main/docs/images/sit-on-taskbar.gif" width="400" alt="坐姿：拖到任务栏边坐下并轮换坐姿">
+</p>
 
-她会在合适的时候自己找话说：掷骰本地计算、不花 token，配合峰谷命中线、安静时段（默认凌晨 1~8 点不打扰）、冷却和连败加成，尽量不烦你。想调参数，到「AI能力设置 → 主动搭话 → 设置」：启用开关、掷骰间隔、命中线、安静时段、触发文案、语音回复都能改，还能「演练一次」或「真发一次」看看效果。
+### 主动搭话：你不开口，她也会开口
 
-<!-- 🎞️ 动图位 ⑤ 主动搭话气泡突然冒出来。
-     ![Starry 主动搭话](docs/images/05-speakup.gif) -->
-> 🎞️ **【动图位 ⑤ · 主动搭话】** 建议放她突然冒泡说话的动图。
+她会在合适的时候自己找话说：掷骰本地计算、不花 token，配合峰谷命中线、安静时段（默认凌晨 1~8 点不打扰）、冷却和连败加成，尽量不烦你。想调参数，到「AI能力设置 → 主动搭话 → 设置」：启用开关、掷骰间隔、命中线、安静时段、触发文案、结合历史概率、语音回复都能改，还能「演练一次」或「真发一次」看看效果。
 
-### 📱 微信：换个地方继续聊
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Origami-hui/starry-deskpet/main/docs/images/settings-ai.png" width="400" alt="主动搭话设置：触发间隔、峰谷命中率、冷却时间、安静时段、触发文案、结合历史概率与语音回复">
+</p>
 
-启用 DSH 大脑后扫码绑定微信，就能在微信里和她聊天；聊天记录会镜像回本地历史，消息可以提醒。主动搭话也能推送到微信——你在外面，她照样找得到你。
+### 微信：换个地方继续聊
 
-<!-- 📷 图片位 ⑥ 微信聊天界面。
-     ![在微信里和 Starry 聊天](docs/images/06-wechat.png) -->
-> 🖼️ **【图片位 ⑥ · 微信聊天】** 建议放手机微信侧的对话截图。
+启用 DSH 大脑后扫码绑定微信，就能在微信里和她聊天；聊天记录会镜像回本地历史，消息可以提醒。你在微信里发消息，桌面的她会弹出「微信消息：…」的气泡并作出反应；微信里的 Starry 也有自己的头像卡片。主动搭话同样会推送到微信——你在外面，她照样找得到你。
 
-### 💭 记忆：她会记住你
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Origami-hui/starry-deskpet/main/docs/images/wechat-chat.jpg" width="300" alt="微信聊天记录：Starry 在微信里聊天气、查余额并主动问候">
+</p>
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Origami-hui/starry-deskpet/main/docs/images/wechat-pet-reaction.png" width="360" alt="微信消息到达时桌宠弹出消息提示并作出反应">
+  <img src="https://raw.githubusercontent.com/Origami-hui/starry-deskpet/main/docs/images/wechat-avatar-card.png" width="330" alt="微信里的 Starry 头像卡片">
+</p>
+
+### 记忆：她会记住你
 
 她会记住你的偏好、重要的事和你们聊过的规则，下次对话自动带上。想看看她记了什么，到「设置 → Agent设置 → 长期记忆 → 管理」：每条都做成独立卡片，可以逐条删除或新增，改完立刻生效，新建会话也会带上最新记忆。
 
@@ -81,7 +84,7 @@
 
 ## 给她挑个「大脑」
 
-| | 🧠 DSH 智能体 | ⚡ 本地直连 |
+| | DSH 智能体 | 本地直连 |
 |---|---|---|
 | 适合谁 | 想让她真正「动手做事」 | 只想好好聊天，配置越简单越好 |
 | 能做什么 | 多步工具协作、联网查资料、读网页、看图、读写文件、跑命令、定时提醒、叫子代理帮忙、长会话自动压缩 | 普通对话、看图、情绪动作、长期记忆 |
@@ -96,15 +99,21 @@
 - **微信远程聊天依赖 DSH 大脑**；关掉大脑，微信侧车就不会启动。
 - 智能体默认拥有较宽的工具权限，执行命令、读写文件前会展示在过程卡片里；想收紧可以自己改配置。
 
-<!-- 📷 图片位 ⑦ 大脑选择 / 设置面板。
-     ![大脑设置面板](docs/images/07-settings.png) -->
-> 🖼️ **【图片位 ⑦ · 设置面板】** 建议放「大脑」选择或 AI 能力设置面板的截图。
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Origami-hui/starry-deskpet/main/docs/images/settings-other.png" width="330" alt="设置面板：远程聊天（微信）、桌宠模型、产出文件路径、对话存档路径、音效、全屏游戏时隐藏、开机自启动">
+  <img src="https://raw.githubusercontent.com/Origami-hui/starry-deskpet/main/docs/images/settings-ai.png" width="330" alt="设置面板：Agent 设置、AI 能力设置、主动搭话与语音输入">
+</p>
 
 ---
 
 ## 动作、外观与声音
 
-开发者设置里有一座「**动作库**」：9 种情绪各自绑定什么动作、闲置时轮播哪些姿势、贴栏坐姿怎么轮换，都能自己安排，还能试播、导入新动作包、删掉不喜欢的。模型支持 VRM 0.x / 1.0，内置角色随时可换；Q 版比例、弹簧骨骼、表情 blendshape 和口型同步都准备好了。语音识别支持火山流式识别，本地 whisper 可自动回退；合成音色可选 DeepSeek / 火山 / 本地，也可以完全静音。
+开发者设置里有一座「**动作库**」：9 种情绪各自绑定什么动作、闲置时轮播哪些姿势、贴栏坐姿怎么轮换，都能自己安排，还能试播、导入新动作包、删掉不喜欢的。模型支持 VRM 0.x / 1.0，内置角色随时可换；Q 版比例、弹簧骨骼、表情 blendshape 和口型同步都准备好了。语音识别支持火山流式识别，本地 whisper 可自动回退；合成音色可选 DeepSeek / 火山 / 本地，也可以完全静音。不需要的时候，设置面板底部可以最小化到托盘或直接退出。
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Origami-hui/starry-deskpet/main/docs/images/custom-motion.gif" width="340" alt="自定义动作：在动作调试里试播动作，桌宠做出对应姿态">
+  <img src="https://raw.githubusercontent.com/Origami-hui/starry-deskpet/main/docs/images/exit-to-tray.gif" width="360" alt="退出：在设置面板点击退出后桌宠收起">
+</p>
 
 > 启动时那层 Unity 遮罩现在只是一个小窗口；角色贴图会限制在 2048px，不再让 8K 大图把内存顶到 1 GB 以上。自带模型如果特别大，可以生成 `.opt.vrm` 缓存，桌宠会优先加载它，原图不动。
 
@@ -121,7 +130,7 @@
 
 ---
 
-## 🙏 开源项目参考与致谢
+## 开源项目参考与致谢
 
 本项目是在多个开源项目的基础上改造而来，其中 **[Mate Engine](https://github.com/shinyflvre/Mate-Engine)** 是最主要的起点：动作资产、动画状态机与桌宠底层架构都参考自它。按「直接集成」与「设计参考」两类列出，方便追溯来源与许可。
 

@@ -19,12 +19,14 @@ public class PetReachIK : MonoBehaviour
     public bool enableReach = true;
 
     [Header("Trigger (screen space)")]
-    // Distance measured from the body silhouette, in units of the head→hips screen distance,
-    // so it scales with the window / model size.
-    // Kept deliberately tight: a wide envelope makes the hand shoot out while the user is
-    // reaching for the head, which visually competes with the head-pat interaction.
-    [Range(0.05f, 2f)] public float releaseScale = 0.32f;   // beyond this the hand drops
-    [Range(0.01f, 1f)] public float fullScale = 0.05f;      // this close = full reach
+    // Distance measured from the CHEST, in units of the head→hips screen distance, so it
+    // scales with the window / model size. Previously this measured distance from the whole
+    // body silhouette, which also fired when the cursor moved up to the head; the reach is
+    // now limited to the chest area and the head area is excluded explicitly.
+    [Range(0.05f, 1f)] public float releaseScale = 0.34f;   // beyond this from chest the hand drops
+    [Range(0.01f, 0.5f)] public float fullScale = 0.10f;    // this close to chest = full reach
+    [Tooltip("Cursor above chest + this fraction of the head→hips distance is the head area: no reach there.")]
+    [Range(0f, 1f)] public float headCutoffScale = 0.18f;
 
     [Header("Reach envelope")]
     [Range(0.3f, 1f)] public float armReach = 0.90f;        // fraction of the real arm length
@@ -131,18 +133,22 @@ public class PetReachIK : MonoBehaviour
             return;
         }
 
-        Rect silhouette;
-        if (!TryGetSilhouette(out silhouette))
-        {
-            Relax();
-            return;
-        }
+        Vector2 chestScreen = ScreenPos(chest);
+        if (chestScreen.x < -9000f) { Relax(); return; }
 
         Vector2 mouse = MousePos;
         float ruler = HeadToHipsPixels();
         if (ruler <= 2f) { Relax(); return; }
 
-        float distance = DistanceToRect(mouse, silhouette);
+        // Only the chest area triggers a reach: moving the cursor up to the head must not
+        // lift the hand (head-pat owns that area).
+        if (mouse.y > chestScreen.y + headCutoffScale * ruler)
+        {
+            Relax();
+            return;
+        }
+
+        float distance = Vector2.Distance(mouse, chestScreen);
         float trigger = 1f - Mathf.InverseLerp(fullScale * ruler, releaseScale * ruler, distance);
         if (trigger <= 0.001f)
         {

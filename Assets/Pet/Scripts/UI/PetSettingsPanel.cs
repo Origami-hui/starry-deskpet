@@ -1255,8 +1255,7 @@ public class PetSettingsPanel : MonoBehaviour
         if (config == null || !config.BrainEnabled) return "需先将AI模式配置设为 DSH 智能体";
         var s = config.speakUp;
         if (s == null || !s.enabled) return "已关闭";
-        string text = "每 " + s.intervalMinutes + " 分钟（±30%）触发一次";
-        if (s.contextChance > 0) text += " · " + s.contextChance + "% 结合最近对话";
+        string text = "当前每 " + s.intervalMinutes + " 分钟左右触发一次";
         if (s.trialRun) text += " · 试运行";
         if (config.interaction != null && config.interaction.speakUpVoice) text += " · 语音回复";
         return text;

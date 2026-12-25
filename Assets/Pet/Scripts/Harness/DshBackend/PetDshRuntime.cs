@@ -65,7 +65,10 @@ public class PetDshRuntime : IDisposable
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool ConvertStringSidToSidW(string stringSid, out IntPtr pSid);
 
-    [DllImport("advapi32.dll")]
+    // ConvertStringSidToSidW allocates with LocalAlloc; LocalFree is exported by kernel32,
+    // NOT advapi32. Declaring it against advapi32 threw EntryPointNotFoundException in the
+    // finally block and aborted the whole WeChat sidecar startup.
+    [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr LocalFree(IntPtr hMem);
 
     private const int SE_FILE_OBJECT = 1;
@@ -100,7 +103,11 @@ public class PetDshRuntime : IDisposable
         {
             Debug.LogWarning("[DshRuntime] Medium integrity label failed: " + e.Message);
         }
-        finally { LocalFree(sid); }
+        finally
+        {
+            // Never let a cleanup failure escape into the caller's process-start path.
+            try { LocalFree(sid); } catch { }
+        }
     }
 
     /// <summary>Point a DSH child process's temp variables at the pet-managed Low-labeled folder.</summary>

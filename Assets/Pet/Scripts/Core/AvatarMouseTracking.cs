@@ -72,7 +72,25 @@ public class AvatarMouseTracking : MonoBehaviour
     float lastFacePitch;
     float lastDeltaAngle;
     Vector3 lastDeltaAxis;
-    static float unitsPerPixel = -1f;
+#if UNITY_STANDALONE_WIN
+    static System.IntPtr cursorHwnd;
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct WinPoint { public int X, Y; }
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct WinRect { public int Left, Top, Right, Bottom; }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool GetCursorPos(out WinPoint lpPoint);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool ScreenToClient(System.IntPtr hWnd, ref WinPoint lpPoint);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool GetClientRect(System.IntPtr hWnd, out WinRect lpRect);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool IsWindow(System.IntPtr hWnd);
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern System.IntPtr FindWindowW(string lpClassName, string lpWindowName);
+#endif
 
     // Smoothed proximity weight: 1 inside the activation radius, 0 once the cursor has left the
     // outer fade band. Multiplying the normalised aim by it pulls the head back to rest instead
@@ -181,40 +199,38 @@ public class AvatarMouseTracking : MonoBehaviour
     {
         if (Application.isEditor) return Input.mousePosition;
 
+#if UNITY_STANDALONE_WIN
+        // Win32 client coordinates, converted with Unity's own Screen size. This shares the
+        // exact origin and scale of Camera.WorldToScreenPoint (the bone positions), unlike the
+        // UniWindowController windowPosition/cursorPosition pair whose origin is the primary
+        // monitor's bottom-left and whose cached X/Y scale drifted whenever the compact host
+        // was reshaped (panel expand, taskbar seat, DPI/monitor change) - that drift made the
+        // chest reach box miss the visible chest and only hit in one extreme corner.
+        if (cursorHwnd == System.IntPtr.Zero)
+        {
+            cursorHwnd = System.Diagnostics.Process.GetCurrentProcess().MainWindowHandle;
+            if (cursorHwnd == System.IntPtr.Zero) cursorHwnd = FindWindowW("UnityWndClass", null);
+        }
+        System.IntPtr hwnd = cursorHwnd;
+        if (hwnd != System.IntPtr.Zero && !IsWindow(hwnd)) cursorHwnd = hwnd = System.IntPtr.Zero;
+        if (hwnd == System.IntPtr.Zero)
+        {
+            cursorHwnd = hwnd = System.Diagnostics.Process.GetCurrentProcess().MainWindowHandle;
+            if (hwnd == System.IntPtr.Zero) cursorHwnd = hwnd = FindWindowW("UnityWndClass", null);
+        }
+        if (hwnd != System.IntPtr.Zero &&
+            GetCursorPos(out WinPoint p) && ScreenToClient(hwnd, ref p) &&
+            GetClientRect(hwnd, out WinRect cr))
+        {
+            float cw = cr.Right - cr.Left, ch = cr.Bottom - cr.Top;
+            if (cw >= 50f && ch >= 50f && cw <= 20000f && ch <= 20000f)
+                return new Vector2(p.X * Screen.width / cw, (ch - p.Y) * Screen.height / ch);
+        }
+#endif
         var ctrl = UniWindowController.current;
         if (ctrl == null) return Input.mousePosition;
-
-        float k = WindowUnitsPerPixel();
-        if (k <= 0f) return Input.mousePosition;
-
-        // Both cursor and window position come back with Y running up from the bottom of the
-        // screen (the plugin's own convention, which is why windowPosition can be handed
-        // straight to the drag handle). No flip here: the difference is already in the same
-        // orientation as Input.mousePosition.
-        Vector2 cursor = UniWindowController.GetCursorPosition();
-        Vector2 origin = ctrl.windowPosition;
-        return new Vector2((cursor.x - origin.x) * k, (cursor.y - origin.y) * k);
-    }
-
-    /// <summary>
-    /// Window screen units per physical desktop pixel, i.e. the display scaling factor.
-    ///
-    /// Read once and cached: it is a constant for the lifetime of the process, and a read taken
-    /// while the window is being resized can return a nonsense client size. That once collapsed
-    /// the aim span to 8px, which pinned the head to its limit on the slightest cursor move.
-    /// </summary>
-    static float WindowUnitsPerPixel()
-    {
-        if (unitsPerPixel > 0f) return unitsPerPixel;
-
-        var ctrl = UniWindowController.current;
-        if (Application.isEditor || ctrl == null) return 0f;
-
-        Vector2 client = ctrl.clientSize;
-        if (client.x < 50f || client.y < 50f || client.x > 20000f || client.y > 20000f) return 0f;
-
-        unitsPerPixel = Mathf.Clamp(Screen.height / client.y, 0.25f, 4f);
-        return unitsPerPixel;
+        return (UniWindowController.GetCursorPosition() - ctrl.windowPosition) *
+               Mathf.Clamp(Screen.height / Mathf.Max(1f, ctrl.clientSize.y), 0.25f, 4f);
     }
 
     /// <summary>Head/hips screen projection done once per frame and shared by AimSpan, the

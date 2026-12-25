@@ -261,7 +261,7 @@ public class PetHistoryPanel
         PetUIFactory.IconAction(row, PetGlyph.Pencil, "重命名", () => StartRename(c.id), IconSize);
         PetUIFactory.IconAction(row, PetGlyph.Download, "导出会话记录", () => ExportConversation(c.id), IconSize);
         var del = PetUIFactory.IconAction(row, PetGlyph.Trash, "删除对话",
-            () => DeleteConversation(c.id), IconSize, null, null, true, "再点一次确认删除");
+            () => DeleteConversation(c.id), IconSize, null, null, true, "再次点击确认删除");
         if (confirmDeleteId == c.id) del.SetArmed(true, false);
     }
 

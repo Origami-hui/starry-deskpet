@@ -127,19 +127,19 @@ public class PetSpeakUpAgent : MonoBehaviour
     private void Roll(string source)
     {
         var s = SpeakUpSettings();
-        if (!s.enabled) { Record("主动搭话已关闭，这轮不动"); return; }
+        if (!s.enabled) { Record("主动搭话已关闭，本次不触发"); return; }
 
         DateTime now = DateTime.Now;
 
         if (InQuietHours(now.Hour, s.quietStartHour, s.quietEndHour))
         {
-            Record($"现在 {now.Hour} 点在安静时段（{s.quietStartHour}~{s.quietEndHour}）里，这轮不掷");
+            Record($"现在 {now.Hour} 点在安静时段（{s.quietStartHour}~{s.quietEndHour}）内，本次不触发");
             return;
         }
 
         if (!HasAgentSession())
         {
-            Record("大脑不是 DSH 智能体，或还没有会话（先和 Starry 聊一句），这轮不掷");
+            Record("大脑未设为 DSH 智能体，或尚无对话，本次不触发");
             return;
         }
 
@@ -148,7 +148,7 @@ public class PetSpeakUpAgent : MonoBehaviour
             double since = (now - lastSpeakAt).TotalMinutes;
             if (since < s.cooldownMinutes)
             {
-                Record($"自己刚开过口（{since.ToString("0.0")} 分钟前，冷却 {s.cooldownMinutes} 分钟），这轮不重复");
+                Record($"距上次主动搭话 {since.ToString("0.0")} 分钟，冷却 {s.cooldownMinutes} 分钟，本次不触发");
                 return;
             }
         }
@@ -156,7 +156,7 @@ public class PetSpeakUpAgent : MonoBehaviour
         // 用户正在聊天时不要插队：主动搭话永远排在她自己那一轮后面。
         if (chat.IsStreaming)
         {
-            Record("正在跟你说话，这轮不插队");
+            Record("对话进行中，本次不触发");
             return;
         }
 
@@ -187,7 +187,7 @@ public class PetSpeakUpAgent : MonoBehaviour
         {
             missStreak++;
             double nextLine = Math.Min(100.0, baseLine * factor + Math.Min(s.bonusCap, missStreak * s.missBonus));
-            Record($"没掷中 ✗ 掷出 {roll:0.0}（命中线 {line:0.0}）｜{(peak ? "峰时" : "谷时")} {baseLine:0} × {factor:0.00} + {bonus:0}" +
+            Record($"未触发 ✗ 数值 {roll:0.0}（触发率 {line:0.0}）｜{(peak ? "峰时" : "谷时")} {baseLine:0} × {factor:0.00} + {bonus:0}" +
                    (s.missBonus > 0 ? $"｜下次命中线 {nextLine:0.0}" : "｜没中加成关着"));
             return;
         }
@@ -195,10 +195,10 @@ public class PetSpeakUpAgent : MonoBehaviour
         missStreak = 0;
         if (s.trialRun)
         {
-            Record($"掷中 ✓ 掷出 {roll:0.0}（命中线 {line:0.0}）｜试运行：只记账，不真发");
+            Record($"已触发 ✓ 数值 {roll:0.0}（触发率 {line:0.0}）｜试运行：只记录，不发送");
             return;
         }
-        Record($"掷中 ✓ 掷出 {roll:0.0}（命中线 {line:0.0}）｜{(peak ? "峰时" : "谷时")}｜{factorNote}");
+        Record($"已触发 ✓ 数值 {roll:0.0}（触发率 {line:0.0}）｜{(peak ? "峰时" : "谷时")}｜{factorNote}");
         Speak(now);
     }
 
@@ -206,18 +206,18 @@ public class PetSpeakUpAgent : MonoBehaviour
     private void Speak(DateTime now)
     {
         var s = SpeakUpSettings();
-        if (chat == null) { Record("聊天控制器还没就绪"); return; }
-        if (chat.IsStreaming) { Record("你正在跟她说话，这轮不插队"); return; }
-        if (chat.config == null || !chat.config.BrainEnabled) { Record("大脑不是 DSH 智能体，主动搭话用不了"); return; }
-        if (!HasAgentSession()) { Record("还没有 DSH 会话（先和 Starry 聊一句）"); return; }
+        if (chat == null) { Record("对话组件尚未就绪"); return; }
+        if (chat.IsStreaming) { Record("对话进行中，本次不触发"); return; }
+        if (chat.config == null || !chat.config.BrainEnabled) { Record("大脑未设为 DSH 智能体，无法主动搭话"); return; }
+        if (!HasAgentSession()) { Record("尚无 DSH 会话，请先完成一次对话"); return; }
         string contextNote = PickContextNote(s);
         string prompt = BuildPrompt(s.triggerText, now, contextNote);
         if (!chat.SendProactive(prompt))
         {
-            Record("这一轮没发出去（后端暂时用不了）");
+            Record("本次未发送（后端暂不可用）");
             return;
         }
-        Record("已送出一句（" + (contextNote == null ? "随心所欲，不结合历史" : "结合最近对话") + "），等她回话…");
+        Record("已发送（" + (contextNote == null ? "不参考历史对话" : "结合最近对话") + "），等待回复…");
     }
 
     /// <summary>
@@ -342,7 +342,7 @@ public class PetSpeakUpAgent : MonoBehaviour
         var s = SpeakUpSettings();
         string note = PickContextNote(s);
         string prompt = BuildPrompt(s.triggerText, DateTime.Now, note);
-        Record("演练（" + (note == null ? "随心所欲，不结合历史" : "结合最近对话") + "）：本来要送一句「" +
+        Record("演练（" + (note == null ? "不参考历史对话" : "结合最近对话") + "）：拟发送内容「" +
                prompt.Replace("\n", " ") + "」");
     }
 
@@ -352,8 +352,8 @@ public class PetSpeakUpAgent : MonoBehaviour
     public void ForceSpeak()
     {
         var s = SpeakUpSettings();
-        if (!s.enabled) { Record("主动搭话已关闭，先在设置里打开"); return; }
-        if (!HasAgentSession()) { Record("大脑不是 DSH 智能体，或还没有会话（先和 Starry 聊一句）"); return; }
+        if (!s.enabled) { Record("主动搭话已关闭，请先在设置中启用"); return; }
+        if (!HasAgentSession()) { Record("大脑未设为 DSH 智能体，或尚无对话"); return; }
         Speak(DateTime.Now);
     }
 
@@ -382,7 +382,7 @@ public class PetSpeakUpAgent : MonoBehaviour
             Debug.LogWarning("[SpeakUp] no WeChat conversation to record into; only HUD/voice will show this line");
         }
 
-        Record("她开口了：" + (text.Length > 40 ? text.Substring(0, 40) + "…" : text));
+        Record("主动回复：" + (text.Length > 40 ? text.Substring(0, 40) + "…" : text));
 
         // 推送到用户的微信聊天（IM host 的主动投递通道）。
         var host = PetWeChatHost.Instance;
@@ -403,7 +403,7 @@ public class PetSpeakUpAgent : MonoBehaviour
         }
         else
         {
-            Record("微信未连接，这条没有推送到微信");
+            Record("微信未连接，未推送到微信");
         }
 
         OnReply?.Invoke(text);
@@ -413,7 +413,7 @@ public class PetSpeakUpAgent : MonoBehaviour
     private void HandleError(string message)
     {
         if (string.IsNullOrWhiteSpace(message)) return;
-        Record("没发出去：" + message);
+        Record("发送失败：" + message);
     }
 
     /// <summary>
@@ -489,7 +489,7 @@ public class PetSpeakUpAgent : MonoBehaviour
             : nextRollAt.ToString("HH:mm");
         string last = records.Count > 0 ? records[records.Count - 1] : "还没掷过";
         if (last.Length > 48) last = last.Substring(0, 48) + "…";
-        return "下次掷骰 " + next + " · " + last;
+        return "下次触发 " + next + " · " + last;
     }
 
     /// <summary>True when the pet has a DSH agent session to speak into.</summary>

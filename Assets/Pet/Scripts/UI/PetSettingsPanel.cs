@@ -65,7 +65,7 @@ public class PetSettingsPanel : MonoBehaviour
     private InputField asrApiField;     // 流式语音识别 2.0 API Key
     private Text promptSummary;         // "内置默认" / "已自定义 · 168 字"
     private PetPromptEditor promptEditor;
-    private Text memorySummary;         // "已记住 N 条 · 跨会话保留"
+    private Text memorySummary;         // "已记住 N 条 · 跨对话保留"
     private PetMemoryPanel memoryPanel; // 长期记忆管理弹窗（逐条展示 / 删除 / 新增）
     private Text contextLabel;          // 上下文上限: 128K / 300K / 1M
     private RectTransform contextTriggerRt;
@@ -172,10 +172,10 @@ public class PetSettingsPanel : MonoBehaviour
         brainConfigBtn = PetUIFactory.GhostBtn(brainRow, "配置", OpenBrainConfig, 12);
         brainConfigLabel = brainConfigBtn.GetComponentInChildren<Text>();
         PetUIFactory.FixedWidth(brainConfigBtn.gameObject, 48f);
-        HintOn(brainConfigBtn, "配置当前大脑：DSH 智能体配 DeepSeek 凭据；对话 API 配服务商/模型/Key。");
+        HintOn(brainConfigBtn, "设置当前大脑的凭据和模型：DSH 智能体使用 DeepSeek，对话 API 使用所选服务商。");
         var brainCycle = PetUIFactory.GhostBtn(brainRow, "切换", CycleBrain, 12);
         PetUIFactory.FixedWidth(brainCycle.gameObject, 48f);
-        HintOn(brainCycle, "DSH 是可选的智能体大脑，独立配置；选“无”则只用大模型 API 对话。");
+        HintOn(brainCycle, "DSH 为可选的大脑，需单独配置；选择「无」时只使用大模型 API 对话。");
 
         // DSH 运行时：不随安装包分发，首次启用 DSH 时按需从官方源下载并解压到本地目录。
         var runtimeRow = Line(cardAi, "DSH 运行时");
@@ -185,7 +185,7 @@ public class PetSettingsPanel : MonoBehaviour
         dshRuntimeBtn = PetUIFactory.GhostBtn(runtimeRow, "初始化", OnDshRuntimeButton, 11);
         dshRuntimeBtnLabel = dshRuntimeBtn.GetComponentInChildren<Text>();
         PetUIFactory.FixedWidth(dshRuntimeBtn.gameObject, 58f);
-        HintOn(dshRuntimeBtn, "首次启用 DSH 时自动下载官方运行时（约 85 MB）并解压到本地用户目录；之后免下载秒启。");
+        HintOn(dshRuntimeBtn, "首次启用 DSH 时自动下载官方运行时（约 85 MB）并解压到本地目录，之后直接启动。");
 
         // 模式：闲聊＝一问一答；智能体＝多步工具循环（需要 DSH 框架）。
         var modeRow = Line(cardAi, "AI 模式");
@@ -194,7 +194,7 @@ public class PetSettingsPanel : MonoBehaviour
         PetUIFactory.FlexibleWidth(modeLabel.gameObject);
         modeCycleBtn = PetUIFactory.GhostBtn(modeRow, "切换", CycleMode, 12);
         PetUIFactory.FixedWidth(modeCycleBtn.gameObject, 52f);
-        HintOn(modeCycleBtn, "闲聊＝一问一答；智能体＝多步工具循环（需要 DSH 框架）。");
+        HintOn(modeCycleBtn, "闲聊为单轮问答；智能体可使用工具完成多步任务，需启用 DSH 大脑。");
 
         // 性格设定 = systemPrompt. The prose itself lives in the popup editor: a 100+ character
         // box inline dominated every other setting and pushed the list off the card, while the
@@ -215,7 +215,7 @@ public class PetSettingsPanel : MonoBehaviour
         PetUIFactory.FlexibleWidth(memorySummary.gameObject);
         var memEdit = PetUIFactory.GhostBtn(memRow, "管理", OpenMemoryEditor, 12);
         PetUIFactory.FixedWidth(memEdit.gameObject, 52f);
-        HintOn(memEdit, "重要的个人信息、偏好和约定会跨会话保留；模型用 remember_memory 自动记下，也可在这里逐条查看、删除或新增。");
+        HintOn(memEdit, "长期记忆跨对话保留，用于记录个人信息、偏好和约定；可在这里查看、添加或删除，也可由对话自动写入。");
 
         // 上下文压缩阈值：超过后把较早对话压成摘要，只把摘要+最近消息发给模型。
         // 下拉框建在卡片最后（见 BuildContextDropdown），避免被滚动内容裁剪。
@@ -238,7 +238,7 @@ public class PetSettingsPanel : MonoBehaviour
         chevronRt.pivot = new Vector2(1f, 0.5f);
         chevronRt.sizeDelta = new Vector2(16f, 0f);
         chevronRt.anchoredPosition = new Vector2(-3f, 0f);
-        HintOn(contextBtn, "对话超过上限时自动压缩较早内容为摘要（不改聊天记录）；可选 128K / 300K / 1M。");
+        HintOn(contextBtn, "对话达到上限时自动压缩较早内容为摘要，不改变聊天记录；可选 128K / 300K / 1M。");
 
         // ================= 分类 2：AI能力设置 =================
         SectionTitle(bodyContent, "AI能力设置");
@@ -261,7 +261,7 @@ public class PetSettingsPanel : MonoBehaviour
         {
             config.deepThinking = on;
         });
-        HintOn(thinkWrap, "开启后回复前先思考，更准确但更慢；保存设置后生效。");
+        HintOn(thinkWrap, "开启后回复前先进行推理，响应更慢但更准确；保存设置后生效。");
 
         // 情绪动作：回复带情绪时按情绪播放对应身体动作（Humanoid bundle）。
         bool motionOn = cfg.interaction == null || cfg.interaction.emotionMotion;
@@ -275,7 +275,7 @@ public class PetSettingsPanel : MonoBehaviour
             if (config.interaction == null) config.interaction = new InteractionConfig();
             config.interaction.emotionMotion = on;
         });
-        HintOn(motionWrap, "开启后桌宠回复会按情绪播放对应动作；关闭只用面部表情。");
+        HintOn(motionWrap, "开启后根据回复情绪播放对应动作；关闭后仅显示面部表情。");
 
         // ---- 主动搭话 ----------------------------------------------------
         // 设置收进独立浮层（PetSpeakUpEditor）：这里只留一行摘要 + 「设置」按钮，
@@ -348,7 +348,7 @@ public class PetSettingsPanel : MonoBehaviour
         PetUIFactory.FixedWidth(retryBtn.gameObject, 40f);
         var logBtn = PetUIFactory.GhostBtn(diagRow, "日志", OpenVoiceLogs, 11);
         PetUIFactory.FixedWidth(logBtn.gameObject, 40f);
-        HintOn(asrApiField, "云端识别失败会自动回退本地 whisper。");
+        HintOn(asrApiField, "云端识别失败时自动切换到本地 whisper。");
 
         // ---- 语音输出 ----------------------------------------------------
         SubTitle(bodyContent, "语音输出");
@@ -363,7 +363,7 @@ public class PetSettingsPanel : MonoBehaviour
         PetUIFactory.FixedWidth(ttsTest.gameObject, 52f);
         var ttsCycle = PetUIFactory.GhostBtn(ttsRow, "切换", CycleTtsProvider, 12);
         PetUIFactory.FixedWidth(ttsCycle.gameObject, 52f);
-        HintOn(ttsCycle, "云端语音：AppID 填数字，Access Key 填 Token，音色形如 S_xxx。");
+        HintOn(ttsCycle, "云端语音需填写数字 AppID、Access Key 和音色 ID（S_ 开头）。");
 
         // Three rows are reused for whichever engine is selected:
         //   火山云端: AppID / Access Key / 音色 ID (exactly surfcore voice-cloud's three fields)
@@ -405,7 +405,7 @@ public class PetSettingsPanel : MonoBehaviour
         PetUIFactory.FlexibleWidth(wechatSpacer, 1f);
         var wechatWrap = PetUIFactory.KeepHeight(wechatRow, 24f, 42f);
         wechatToggle = PetUIFactory.Toggle(wechatWrap, cfg.wechat != null && cfg.wechat.enabled, OnWeChatToggle);
-        HintOn(wechatWrap, "需先开启「大脑」为 DSH 智能体；开启后扫码绑定，聊天记录会镜像到本地历史。");
+        HintOn(wechatWrap, "需先将大脑设为 DSH 智能体；开启后扫码绑定，微信聊天记录会同步到本地历史。");
 
         var wechatBindRow = Line(cardWeChat, "微信绑定");
         wechatStateLabel = PetUIFactory.Label(wechatBindRow, "未启用", 11, PetUIFactory.TextFaint,
@@ -490,7 +490,7 @@ public class PetSettingsPanel : MonoBehaviour
         PetUIFactory.FlexibleWidth(devClipLabel.gameObject);
         var devPickBtn = PetUIFactory.GhostBtn(devFileRow, "选择…", PickDevClip, 12);
         PetUIFactory.FixedWidth(devPickBtn.gameObject, 56f);
-        HintOn(devPickBtn, "FBX 按 Humanoid 导入后，用菜单 Assets → Convert FBX to Animation Bundle 转成 .bundle；运行时无法直接解析 .fbx。");
+        HintOn(devPickBtn, ".fbx 需先按 Humanoid 导入，再通过 Assets → Convert FBX to Animation Bundle 转为 .bundle；程序无法直接读取 .fbx。");
 
         // 播放 / 停止 共用一个按钮：选中文件后可播放，播放中点击即停止恢复。
         var devPlayRow = Line(cardDev, null);
@@ -1229,7 +1229,7 @@ public class PetSettingsPanel : MonoBehaviour
         if (config == null || !config.BrainEnabled) return "需先启用 DSH 智能体大脑";
         var s = config.speakUp;
         if (s == null || !s.enabled) return "已关闭";
-        string text = "每 " + s.intervalMinutes + " 分钟±30% 掷一次";
+        string text = "每 " + s.intervalMinutes + " 分钟（±30%）触发一次";
         if (s.contextChance > 0) text += " · " + s.contextChance + "% 结合最近对话";
         if (s.trialRun) text += " · 试运行";
         if (config.interaction != null && config.interaction.speakUpVoice) text += " · 语音回复";
@@ -1249,7 +1249,7 @@ public class PetSettingsPanel : MonoBehaviour
     {
         if (config == null || !config.BrainEnabled)
         {
-            Notify("主动搭话需要 DSH 智能体大脑，请先在「大脑」里启用");
+            Notify("主动搭话需先启用 DSH 智能体大脑");
             return;
         }
         if (speakUpEditor == null) return;
@@ -1381,14 +1381,14 @@ public class PetSettingsPanel : MonoBehaviour
     private static string MemorySummary()
     {
         int n = PetMemoryStore.List().Count;
-        return n == 0 ? "还没有记住任何事" : "已记住 " + n + " 条 · 跨会话保留";
+        return n == 0 ? "还没有记住任何事" : "已记住 " + n + " 条 · 跨对话保留";
     }
 
     private void RefreshMemorySummary()
     {
         if (memorySummary == null) return;
         int n = PetMemoryStore.List().Count;
-        memorySummary.text = n == 0 ? "还没有记住任何事" : "已记住 " + n + " 条 · 跨会话保留";
+        memorySummary.text = n == 0 ? "还没有记住任何事" : "已记住 " + n + " 条 · 跨对话保留";
         memorySummary.color = n > 0 ? PetUIFactory.TextMain : PetUIFactory.TextFaint;
     }
 
@@ -1604,7 +1604,7 @@ public class PetSettingsPanel : MonoBehaviour
     {
         if (dshEditor == null || config == null || !config.BrainEnabled)
         {
-            Notify("请先在「大脑」里启用 DSH");
+            Notify("请先在「大脑」中启用 DSH 智能体");
             return;
         }
         // 对话 API Key 不属于 DSH；DSH 固定走 DeepSeek 官方接口，所以只有

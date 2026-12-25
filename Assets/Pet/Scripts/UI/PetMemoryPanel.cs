@@ -30,7 +30,7 @@ public class PetMemoryPanel : MonoBehaviour
     private const float MinRowH = 34f;
     private const float TextWidth = 308f;    // usable width inside a row at 12px
 
-    private const string DefaultHint = "输入后按回车或点“添加”即可记住；新对话与微信下一条起生效。";
+    private const string DefaultHint = "按回车或点「添加」保存；新对话和微信下一条消息起生效。";
     private const int DefaultHintSize = 10;
 
     private static readonly Color RowBg = new Color(0.976f, 0.976f, 0.984f, 1f);
@@ -76,7 +76,7 @@ public class PetMemoryPanel : MonoBehaviour
         // ---- bottom add row + hint ----------------------------------------
         var addRow = PetUIFactory.Row(content, InputH, 8f, false);
         PetUIFactory.AnchorBottom(addRow, 0f, InputH);
-        addField = PetUIFactory.Input(addRow, "写下一条要长期记住的事…");
+        addField = PetUIFactory.Input(addRow, "输入一条长期记忆…");
         addField.characterLimit = PetMemoryStore.MaxLineChars;
         PetUIFactory.FlexibleWidth(addField.gameObject);
         addField.onEndEdit.AddListener(_ =>
@@ -176,7 +176,7 @@ public class PetMemoryPanel : MonoBehaviour
         if (items.Count == 0)
         {
             var empty = PetUIFactory.Label(list,
-                "还没有长期记忆\n在下方输入一条，或聊天时说「记住…」",
+                "暂无长期记忆\n可在下方添加，或在对话中说明需要记住的内容",
                 12, PetUIFactory.TextFaint, TextAnchor.MiddleCenter, true, false);
             PetUIFactory.Height(empty.gameObject, 58f);
             return;
@@ -202,7 +202,7 @@ public class PetMemoryPanel : MonoBehaviour
         lrt.offsetMax = new Vector2(-RowTextRight, -RowPadV);
 
         var del = PetUIFactory.IconAction(row, PetGlyph.Trash, "删除这条记忆",
-            () => DeleteMemory(idx), DelSize, null, null, true, "再点一次确认删除");
+            () => DeleteMemory(idx), DelSize, null, null, true, "再次点击确认删除");
         var drt = (RectTransform)del.transform;
         drt.anchorMin = new Vector2(1f, 0.5f);
         drt.anchorMax = new Vector2(1f, 0.5f);
@@ -235,7 +235,7 @@ public class PetMemoryPanel : MonoBehaviour
         string raw = addField.text;
         if (string.IsNullOrWhiteSpace(raw))
         {
-            SetHint("先写下要记住的内容", PetUIFactory.Danger, 2.2f);
+            SetHint("请输入记忆内容", PetUIFactory.Danger, 2.2f);
             FocusAddField();
             return;
         }
@@ -258,7 +258,7 @@ public class PetMemoryPanel : MonoBehaviour
             LayoutRebuilder.ForceRebuildLayoutImmediate(list);
             scroll.verticalNormalizedPosition = 0f;   // newest memory sits at the bottom
         }
-        SetHint("已添加，新对话与微信下一条起生效", PetUIFactory.Ok, 2.4f);
+        SetHint("已添加，新对话和微信下一条消息起生效", PetUIFactory.Ok, 2.4f);
         NotifyChanged();
         FocusAddField();
     }

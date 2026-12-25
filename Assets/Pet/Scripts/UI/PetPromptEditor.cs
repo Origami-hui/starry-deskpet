@@ -24,8 +24,8 @@ public class PetPromptEditor : MonoBehaviour
     public float editorW = 324f;
     public float editorH = 300f;
     public string titleText = "性格设定";
-    public string hintText = "随每条消息发出；改完点保持并关闭";
-    public string placeholderText = "描述它的身份、语气和说话长短…";
+    public string hintText = "每次对话都会带入；修改后点「保持并关闭」";
+    public string placeholderText = "填写身份设定、语气和回复长度…";
     public string defaultText = PetConfig.DefaultSystemPrompt;
     public bool showDefaultButton = true;
 

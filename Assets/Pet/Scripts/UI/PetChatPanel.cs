@@ -123,16 +123,16 @@ public class PetChatPanel
         // child and the 30px trash button silently stretches to fill the rest of the row.
         var toolbar = PetUIFactory.Row(content, ToolbarH, 6f, false);
         PetUIFactory.AnchorTop(toolbar, TitleH + 10f, ToolbarH);
-        PetUIFactory.IconTextAction(toolbar, PetGlyph.List, "历史", "历史对话（右侧独立卡片）",
+        PetUIFactory.IconTextAction(toolbar, PetGlyph.List, "历史", "在独立面板中查看历史对话",
             () => { if (History != null) History.Toggle(); }, 72f);
-        PetUIFactory.IconTextAction(toolbar, PetGlyph.Plus, "新建", "新建对话（从零开始）",
+        PetUIFactory.IconTextAction(toolbar, PetGlyph.Plus, "新建", "新建空白对话",
             () => { chat.NewConversation(); RefreshAll(); }, 72f);
         // Push the destructive action to the far edge so it is nowhere near the two safe ones.
         var toolbarSpacer = new GameObject("Spacer", typeof(RectTransform));
         toolbarSpacer.transform.SetParent(toolbar, false);
         PetUIFactory.FlexibleWidth(toolbarSpacer, 1f);
         deleteBtn = PetUIFactory.IconAction(toolbar, PetGlyph.Trash, "删除当前对话",
-            DeleteWithConfirm, ToolbarH, null, null, true, "再点一次确认删除");
+            DeleteWithConfirm, ToolbarH, null, null, true, "再次点击确认删除");
 
         // ---- message log -------------------------------------------------
         logContent = PetUIFactory.Scroll(content, out logScroll);

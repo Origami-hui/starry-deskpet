@@ -281,7 +281,7 @@ public class PetWeChatBindPanel : MonoBehaviour
             default: // Ready
                 if (h.BotConnected || h.ProvisionStatus == "connected")
                 {
-                    SetTexts("已连接微信", "直接在微信里给我发消息就行；聊天记录会同步到本地「历史」。", PetUIFactory.Ok);
+                    SetTexts("已连接微信", "可直接通过微信发送消息，聊天记录会同步到本地「历史」。", PetUIFactory.Ok);
                     placeholder = "✓ 已连接";
                     primaryVisible = false;
                 }
@@ -298,12 +298,12 @@ public class PetWeChatBindPanel : MonoBehaviour
                     {
                         if (h.QrTexture != null)
                         {
-                            SetTexts("请用微信扫码绑定", "打开微信「扫一扫」扫描二维码（约 2 分钟内有效）", PetUIFactory.TextMain);
+                            SetTexts("请用微信扫码绑定", "用微信「扫一扫」扫描下方二维码（约 2 分钟内有效）", PetUIFactory.TextMain);
                             qr = h.QrTexture;
                         }
                         else
                         {
-                            SetTexts("正在生成二维码…", "请稍候片刻", PetUIFactory.Accent);
+                            SetTexts("正在生成二维码…", "请稍候", PetUIFactory.Accent);
                             placeholder = "正在生成二维码…";
                         }
                     }

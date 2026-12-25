@@ -98,11 +98,11 @@ public class PetSpeakUpEditor : MonoBehaviour
             RefreshStatus();
         });
 
-        intervalField = NumberRow(body, ref y, "掷骰间隔", "30", "分钟", 34f, 1, 720,
+        intervalField = NumberRow(body, ref y, "触发间隔", "30", "分钟", 34f, 1, 720,
             v => SpeakUp().intervalMinutes = v);
-        peakField = NumberRow(body, ref y, "峰时命中线", "20", "%", 22f, 0, 100,
+        peakField = NumberRow(body, ref y, "峰时触发率", "20", "%", 22f, 0, 100,
             v => SpeakUp().peakHitLine = v);
-        valleyField = NumberRow(body, ref y, "谷时命中线", "60", "%", 22f, 0, 100,
+        valleyField = NumberRow(body, ref y, "谷时触发率", "60", "%", 22f, 0, 100,
             v => SpeakUp().valleyHitLine = v);
         cooldownField = NumberRow(body, ref y, "冷却时间", "20", "分钟", 34f, 0, 1440,
             v => SpeakUp().cooldownMinutes = v);
@@ -111,7 +111,7 @@ public class PetSpeakUpEditor : MonoBehaviour
         BuildQuietRow(body, ref y);
 
         var triggerRow = RowAt(body, ref y, "触发文案");
-        triggerField = PetUIFactory.Input(triggerRow, "她主动开口的动机", false);
+        triggerField = PetUIFactory.Input(triggerRow, "主动搭话的触发内容", false);
         PetUIFactory.FlexibleWidth(triggerField.gameObject);
         triggerField.onEndEdit.AddListener(txt =>
         {
@@ -131,7 +131,7 @@ public class PetSpeakUpEditor : MonoBehaviour
 
         // 说明小字。
         var hint = PetUIFactory.Label(body,
-            "掷骰完全在本地算，不花 token；实际间隔在设定值 ±30% 内随机，掷中后才用桌宠自己内置的 DSH 会话开一轮。峰时 = 工作日 09:00–12:00 与 14:00–18:00。「结合历史概率」= 主动搭话时引用最近对话记录的概率，没中则随心所欲不提旧话题（0 = 全随心，100 = 全结合）。「试运行」只记账不发言。",
+            "间隔按设定值上下浮动 30%，触发后才发起一轮对话。峰时为工作日 09:00–12:00 与 14:00–18:00。「结合历史概率」指主动搭话时参考最近对话的可能性，0% 为不参考，100% 为总是参考。「试运行」只记录结果，不实际发送。",
             10, PetUIFactory.TextFaint, TextAnchor.UpperLeft, true);
         hint.horizontalOverflow = HorizontalWrapMode.Wrap;
         hint.verticalOverflow = VerticalWrapMode.Truncate;
@@ -387,32 +387,32 @@ public class PetSpeakUpEditor : MonoBehaviour
     {
         if (statusLabel == null) return;
         var agent = PetSpeakUpAgent.Instance;
-        statusLabel.text = agent == null ? "引擎未就绪（重启桌宠后可用）" : agent.StatusText();
+        statusLabel.text = agent == null ? "尚未就绪（重启桌宠后可用）" : agent.StatusText();
     }
 
     /// <summary>演练：走一遍「本来要说什么」，绝不真发，也不花 token。</summary>
     private void DryRun()
     {
         var agent = PetSpeakUpAgent.Instance;
-        if (agent == null) { Notify("主动搭话引擎未就绪，请重启桌宠"); return; }
+        if (agent == null) { Notify("主动搭话尚未就绪，请重启桌宠"); return; }
         agent.DryRun();
         RefreshStatus();
-        Notify("演练完成（没有真的发出去）");
+        Notify("演练完成（未实际发送）");
     }
 
     /// <summary>立刻真发一次：跳过等待与试运行，当场验证整条链路。</summary>
     private void ForceSpeak()
     {
         var agent = PetSpeakUpAgent.Instance;
-        if (agent == null) { Notify("主动搭话引擎未就绪，请重启桌宠"); return; }
+        if (agent == null) { Notify("主动搭话尚未就绪，请重启桌宠"); return; }
         if (!agent.Ready)
         {
-            Notify("还不能开口：需要先把大脑设为 DSH 智能体，并先和她聊一句（要有会话）");
+            Notify("暂时无法发送：需先将大脑设为 DSH 智能体，并先完成一次对话");
             return;
         }
         agent.ForceSpeak();
         RefreshStatus();
-        Notify("已送出，等她回话…");
+        Notify("已发送，等待回复…");
     }
 
     private void Notify(string message)

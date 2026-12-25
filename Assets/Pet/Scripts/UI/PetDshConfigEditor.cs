@@ -20,32 +20,32 @@ public class PetDshConfigEditor : MonoBehaviour
     private static readonly Color PetEnabledGreen = new Color(0.20f, 0.72f, 0.36f, 1f);
 
     /// <summary>
-    /// 每个内置工具的鼠标悬停说明（只给人看，不进模型的工具定义）。
-    /// 用大白话讲清「干嘛的」和「关了会怎样」，禁用只是不让她用这个工具，不会卸载任何东西。
+    /// 内置工具的鼠标悬停说明（只给人看，不进模型的工具定义）。
+    /// 统一用「用途 / 停用后」两段说明，措辞平实、客观，不堆实现术语。
     /// </summary>
     private static readonly Dictionary<string, string> ToolHints = new Dictionary<string, string>
     {
         { "set_emotion",
-            "干嘛的：让 Starry 按当下的心情自己换表情，开心、难过、惊讶这些。\n" +
-            "关了会怎样：她不再主动去调换表情的开关，但说话时该有的表情、语气和动作照常，基本看不出差别。" },
+            "用途：让模型在回复时设置桌宠的表情与情绪强度。\n" +
+            "停用后：不再通过工具调整表情；回复中的情绪标记仍生效，表情和动作基本不受影响。" },
         { "play_motion",
-            "干嘛的：让 Starry 自己冒出几个小动作，比如跳舞、挥手、害羞。\n" +
-            "关了会怎样：她不会主动做这四个动作了；你摸她、点她、贴任务栏时的动作都照常。" },
+            "用途：让模型主动播放跳舞、开心、害羞、挥手四个动作。\n" +
+            "停用后：模型不再主动触发这四个动作，互动和贴栏动作不受影响。" },
         { "remember_memory",
-            "干嘛的：你说「记住……」或者提到喜好、习惯时，让她顺手记到小本本里，下次聊天还记得。\n" +
-            "关了会怎样：她不会自己往小本本里添新内容了；你在设置里手动加记忆照样能用。" },
+            "用途：把用户明确要求记住的信息或稳定偏好写入长期记忆。\n" +
+            "停用后：对话中不会自动新增记忆；仍可在「长期记忆」面板手动添加。" },
         { "recall_memory",
-            "干嘛的：让她翻翻小本本，把以前记过、但不常提起的事找出来。\n" +
-            "关了会怎样：她只记得每次聊天都会摆在眼前的几条要紧事，别的翻不到；设置里手动看记忆不受影响。" },
+            "用途：按需查找长期记忆中的历史条目。\n" +
+            "停用后：模型只能看到每次对话自动带入的常用记忆，其他条目需在「长期记忆」面板查看。" },
         { "update_memory",
-            "干嘛的：你说的话跟以前记的不一样、或者事情变了，让她把旧记录改掉，别再记一条重复的。\n" +
-            "关了会怎样：她改不了旧记录，碰到纠正只能新记一条（前提「记住」还开着）或者没反应；你手动改还是可以的。" },
+            "用途：修改或补充已有的长期记忆，避免重复记录。\n" +
+            "停用后：模型无法修改已有记忆，只能新增记录（若「记住」仍启用）或忽略变更；面板中仍可手动编辑。" },
         { "forget_memory",
-            "干嘛的：你说「忘了吧」或者某件事不算数了，让她把那条记录划掉。\n" +
-            "关了会怎样：她没法自己清理，得你去「长期记忆 → 管理」里点垃圾桶删。" },
+            "用途：将不再有效的长期记忆归档，不再参与对话。\n" +
+            "停用后：模型无法清理记忆，需在「长期记忆」面板手动删除。" },
         { "pin_memory",
-            "干嘛的：把某条记忆钉在最显眼的地方，每次聊天都带着它；也能取消钉住。\n" +
-            "关了会怎样：她不能自己钉或者取消钉，已经钉住的照旧生效，你手动管理也没问题。" },
+            "用途：将记忆设为常用或取消常用，常用记忆每次对话都会带入。\n" +
+            "停用后：模型无法调整常用记忆，已设为常用的条目仍生效；面板中仍可手动管理。" },
     };
 
     private RectTransform root;
@@ -110,11 +110,10 @@ public class PetDshConfigEditor : MonoBehaviour
         PetUIFactory.FixedWidth(toolsToggleBtn.gameObject, 70f);
 
         y += RowH + 4f;
-        pythonField = PetUIFactory.FormInputRow(body, "Python 路径", "留空自动找（不装也能聊天）", y, 92f);
+        pythonField = PetUIFactory.FormInputRow(body, "Python 路径", "留空自动检测", y, 92f);
         pythonField.gameObject.AddComponent<PetHintHover>().Bind(
-            "留空就行，Starry 会自己找电脑里的 Python。\n" +
-            "它只用来跑桌宠自带的几个小工具（换表情、做动作、记事情）。没装 Python 也不影响聊天，只是这几个工具用不了；" +
-            "如果装了多个 Python、或者自动找不到，就在这里填 python.exe 的完整路径。");
+            "用于运行桌宠自带工具的服务程序。留空时自动查找电脑中的 Python；" +
+            "未安装 Python 不影响对话，但这几个工具不可用。自动查找失败时，可填写 python.exe 的完整路径。");
 
         y += RowH + 12f;
         var listLabel = PetUIFactory.Label(body, "桌宠内置工具（点击切换启用）：", 10,
@@ -127,8 +126,8 @@ public class PetDshConfigEditor : MonoBehaviour
         llRt.offsetMax = new Vector2(0f, -(y - 16f));
         listLabel.raycastTarget = true;
         listLabel.gameObject.AddComponent<PetHintHover>().Bind(
-            "这些是 Starry 自己带的本领，不是你装的插件。\n" +
-            "点右边的勾只是决定让不让她用，不会卸载任何东西；鼠标放到每一行上，能看到具体干嘛的、关了会怎样。");
+            "这些是桌宠自带的功能，不是外部安装的插件。勾选只决定模型能否调用，不会卸载或改动文件；" +
+            "悬停每一行可查看用途和停用后的影响。");
 
         // Tools list container, filled on Open(). Fixed height ~4 rows.
         y += 18f;
@@ -250,10 +249,10 @@ public class PetDshConfigEditor : MonoBehaviour
     {
         string info;
         if (!ToolHints.TryGetValue(entry.Name, out info))
-            info = "干嘛的：" + (string.IsNullOrEmpty(entry.Description) ? "桌宠自带的小工具" : entry.Description) +
-                   "\n关了会怎样：Starry 就不会再用到它，桌宠其他功能不受影响。";
-        return entry.Name + (entry.Builtin ? "（Starry 自带）" : "（扩展）") + "\n" + info +
-               "\n现在：" + (enabled ? "开着，点一下关掉" : "关着，点一下打开");
+            info = "用途：" + (string.IsNullOrEmpty(entry.Description) ? "桌宠内置工具" : entry.Description) +
+                   "\n停用后：模型不再调用此工具，桌宠其他功能不受影响。";
+        return entry.Name + (entry.Builtin ? "（桌宠内置）" : "（扩展）") + "\n" + info +
+               "\n当前：" + (enabled ? "已启用，点击停用" : "已停用，点击启用");
     }
 
     private void ToggleOneTool(string name)

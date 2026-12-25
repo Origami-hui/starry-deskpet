@@ -116,7 +116,7 @@ public class PetMotionLibraryEditor : MonoBehaviour
         PetUIFactory.FixedWidth(addBtn.gameObject, 108f);
 
         hintLabel = PetUIFactory.Label(body,
-            "点“播放”试播当前分类里的动作；删除只从列表移除，.bundle 文件仍保留。",
+            "点「播放」试播当前分类的动作；删除仅从列表移除，不删除 .bundle 文件。",
             10, PetUIFactory.TextFaint, TextAnchor.UpperLeft, true);
         PetUIFactory.AnchorTop((RectTransform)hintLabel.transform, 70f, 24f);
 
@@ -316,8 +316,8 @@ public class PetMotionLibraryEditor : MonoBehaviour
         get
         {
             if (IsIdleCategory)
-                return "点“播放”试播当前分类里的动作；删除只从列表移除，可用下方“加入”重新启用。";
-            return "点“播放”试播当前分类里的动作；删除只从列表移除，.bundle 文件仍保留，可用下方“加入”重新启用。";
+                return "点「播放」试播当前分类的动作；删除仅从列表移除，可用下方「加入」重新启用。";
+            return "点「播放」试播当前分类的动作；删除仅从列表移除，不删除 .bundle 文件，可用下方「加入」重新启用。";
         }
     }
 
@@ -488,7 +488,7 @@ public class PetMotionLibraryEditor : MonoBehaviour
     private void Play(string stem)
     {
         var player = FindObjectOfType<EmotionMotionPlayer>();
-        if (player == null) { SetStatus("动作播放器未就绪"); return; }
+        if (player == null) { SetStatus("动作播放组件未就绪"); return; }
         string msg;
         bool ok = player.PlayBundle(stem, out msg);
         SetStatus(msg, !ok);
@@ -503,7 +503,7 @@ public class PetMotionLibraryEditor : MonoBehaviour
     private void PlayIdleClip(string clipName)
     {
         var ctrl = FindObjectOfType<AvatarAnimatorController>();
-        if (ctrl == null) { SetStatus("动作控制器未就绪"); return; }
+        if (ctrl == null) { SetStatus("动作播放组件未就绪"); return; }
         bool ok = ctrl.PlayIdleByName(clipName);
         SetStatus(ok ? PlayingStatus(FriendlyName(clipName)) : "该动作当前不在轮播清单里", !ok);
     }
@@ -521,11 +521,11 @@ public class PetMotionLibraryEditor : MonoBehaviour
     private void PlaySitLoopClip(string clipName)
     {
         var ctrl = FindObjectOfType<AvatarAnimatorController>();
-        if (ctrl == null) { SetStatus("动作控制器未就绪"); return; }
+        if (ctrl == null) { SetStatus("动作播放组件未就绪"); return; }
         var clip = ctrl.ResolveSitLoopClip(clipName);
         if (clip == null) { SetStatus("找不到动作：" + FriendlyName(clipName)); return; }
         var player = FindObjectOfType<EmotionMotionPlayer>();
-        if (player == null) { SetStatus("动作播放器未就绪"); return; }
+        if (player == null) { SetStatus("动作播放组件未就绪"); return; }
         string msg;
         bool ok = player.PlayClip(clip, FriendlyName(clipName), out msg);
         SetStatus(ok ? PlayingStatus(FriendlyName(clipName)) + " · " + clip.length.ToString("0.0") + "s" : msg, !ok);
@@ -544,9 +544,9 @@ public class PetMotionLibraryEditor : MonoBehaviour
     private void StopPlayback()
     {
         var player = FindObjectOfType<EmotionMotionPlayer>();
-        if (player == null) { SetStatus("动作播放器未就绪"); return; }
+        if (player == null) { SetStatus("动作播放组件未就绪"); return; }
         player.StopMotion();
-        SetStatus("已停止，桌宠恢复正常状态", false);
+        SetStatus("已停止播放", false);
     }
 
     /// <summary>Upload one or more .bundle files, then bind them to the selected mood.</summary>
@@ -554,7 +554,7 @@ public class PetMotionLibraryEditor : MonoBehaviour
     {
         if (IsIdleCategory)
         {
-            SetStatus("闲置动作只能用固定槽位，请用下方“加入”选择已有片段");
+            SetStatus("闲置动作使用固定槽位，请在下方「加入」中选择已有动作");
             return;
         }
         var filters = new[]

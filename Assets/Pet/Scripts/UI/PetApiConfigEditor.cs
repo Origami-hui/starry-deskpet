@@ -44,7 +44,7 @@ public class PetApiConfigEditor : MonoBehaviour
         scrim = PetPopupChrome.CreateScrim(parent, "ApiConfigScrim", CommitAndClose);
         root = PetPopupChrome.CreateDialog(parent, "ApiConfigEditor", EditorW, EditorH, out transition);
         var content = PetUIFactory.Inset(root, "Content", Inset, 0f, Inset, Inset);
-        PetPopupChrome.CreateTitle(content, TitleH, "对话 API 配置（「大脑 = 无」时生效）", 13, CommitAndClose);
+        PetPopupChrome.CreateTitle(content, TitleH, "对话 API 配置（大脑设为「无」时生效）", 13, CommitAndClose);
 
         var body = PetUIFactory.Inset(content, "Body", 0f, TitleH + 8f, 0f, FooterH + 6f);
 
@@ -184,7 +184,7 @@ public class PetApiConfigEditor : MonoBehaviour
             config.providers[id] = new LlmProviderConfig { apiKey = "", baseUrl = url, model = mdl };
         }
         FillFromConfig();
-        Notify("已切换服务商：" + LlmProviderConfig.DisplayName(id) + "（各自配置独立保存）");
+        Notify("已切换服务商：" + LlmProviderConfig.DisplayName(id) + "（各服务商配置单独保存）");
     }
 
     public void Open(PetConfig cfg)

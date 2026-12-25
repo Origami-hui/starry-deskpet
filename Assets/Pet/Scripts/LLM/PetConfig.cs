@@ -70,7 +70,7 @@ public class PetConfig
     /// negative = pulled back in. The cling pose is anchored by its silhouette on both sides,
     /// so this is the TOTAL overhang (no hidden pose compensation stacked on top).
     /// </summary>
-    public float edgeAlignOffsetPx = 120f;
+    public float edgeAlignOffsetPx = 180f;
 
     [Header("Sound effects")]
     public bool sfxEnabled = true;

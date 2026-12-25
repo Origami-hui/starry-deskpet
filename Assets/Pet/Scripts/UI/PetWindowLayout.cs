@@ -135,6 +135,8 @@ public class PetWindowLayout : MonoBehaviour
     private float styleNextAt;
     private IntPtr sizedHwnd;
     private float nextHostCheck;
+    private float dpiLogAt;
+    private float driftLogAt;
 
     // Measured world height of the character, locked after the model loads. The camera is scaled
     // from it so one pet pixel stays one screen pixel: whatever rig the VRM uses, filling
@@ -553,10 +555,60 @@ public class PetWindowLayout : MonoBehaviour
             RefreshFrame();
             ApplyView();
         }
-        else if (Time.unscaledTime >= styleNextAt)
+        else
         {
-            EnsureBorderless(false);
+            if (Time.unscaledTime >= styleNextAt) EnsureBorderless(false);
+            ReassertHostRect(hwnd);
         }
+    }
+
+    /// <summary>
+    /// Called by the window-procedure subclass when Windows offers its DPI-change rectangle
+    /// (WM_DPICHANGED). The message is swallowed there so neither Unity nor DefWindowProc
+    /// rescales the fixed-pixel host; this only records the event, rate-limited, so a
+    /// cross-monitor move is visible in the log without flooding it.
+    /// </summary>
+    public void OnDpiChangedAbsorbed(IntPtr wParam)
+    {
+        if (Time.unscaledTime < dpiLogAt) return;
+        dpiLogAt = Time.unscaledTime + 1f;
+        int dpi = (int)(wParam.ToInt64() & 0xFFFF);
+        Debug.Log("[PetWindowLayout] absorbed WM_DPICHANGED dpi=" + dpi +
+                  " (kept host " + hostPos + " " + hostSize + ", no resize)");
+    }
+
+    /// <summary>
+    /// Safety net for anything that still changes the native window rectangle behind the
+    /// layout's back: put the host back on the cached rect instead of leaving the camera mapped
+    /// to a client size that no longer matches. Skipped during the guarded open/close
+    /// transitions (which reshape on purpose) and during a drag (where a mismatch is either a
+    /// same-frame ordering artefact or the edge-pinned pose, never a persistent drift).
+    /// </summary>
+    private void ReassertHostRect(IntPtr hwnd)
+    {
+        if (startupConfined || resizeHidden || expandPending || expandRoutine != null ||
+            shrinkPending || shrinkRoutine != null || pendingSettle != null) return;
+        if (PetBodyDragHandle.IsDragActive) return;
+
+        RECT wr;
+        if (!GetWindowRect(hwnd, out wr)) return;
+        int wantX = Mathf.RoundToInt(hostPos.x), wantY = Mathf.RoundToInt(hostPos.y);
+        int wantW = Mathf.RoundToInt(hostSize.x), wantH = Mathf.RoundToInt(hostSize.y);
+        int gotW = wr.Right - wr.Left, gotH = wr.Bottom - wr.Top;
+        if (Mathf.Abs(wr.Left - wantX) <= 1 && Mathf.Abs(wr.Top - wantY) <= 1 &&
+            Mathf.Abs(gotW - wantW) <= 1 && Mathf.Abs(gotH - wantH) <= 1) return;
+
+        if (Time.unscaledTime >= driftLogAt)
+        {
+            driftLogAt = Time.unscaledTime + 1f;
+            Debug.LogWarning("[PetWindowLayout] host rect changed externally (" + gotW + "x" + gotH +
+                             " @ " + wr.Left + "," + wr.Top + ") -> restoring " + wantW + "x" + wantH +
+                             " @ " + wantX + "," + wantY);
+        }
+        ApplyHostRect(true);
+        frameNextAt = 0f;
+        RefreshFrame();
+        ApplyView();
     }
 
     /// <summary>

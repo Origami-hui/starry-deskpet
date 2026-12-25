@@ -34,6 +34,7 @@ public class PetClickThrough : MonoBehaviour
     private const int WS_EX_LAYERED = 0x00080000;
 
     private const int WM_NCHITTEST = 0x0084;
+    private const uint WM_DPICHANGED = 0x02E0;
     private const int HTTRANSPARENT = -1;
     private const int GWLP_WNDPROC = -4;
 
@@ -281,6 +282,19 @@ public class PetClickThrough : MonoBehaviour
         {
             hitTests++;
             if (!petOwnsClick) { transparentAnswers++; return new IntPtr(HTTRANSPARENT); }
+        }
+        // The host is a fixed-pixel compact window and the character is mapped 1:1 to desktop
+        // pixels, so a DPI change must not rescale it. Windows offers a DPI-scaled "suggested
+        // rectangle" through this message; if it reaches Unity (or DefWindowProc) the window is
+        // resized on every crossing between monitors with different scaling, the swapchain is
+        // rebuilt and the pet visibly blinks - and when the suggested rect straddles the border
+        // the window flips back and forth between the two DPIs. Swallow the message: the native
+        // rect stays exactly as the layout set it.
+        if (msg == WM_DPICHANGED)
+        {
+            var layout = PetWindowLayout.Instance;
+            if (layout != null) layout.OnDpiChangedAbsorbed(wParam);
+            return IntPtr.Zero;
         }
         if (prevProc == IntPtr.Zero) return DefWindowProcW(hWnd, msg, wParam, lParam);
         return CallWindowProcW(prevProc, hWnd, msg, wParam, lParam);

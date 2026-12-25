@@ -41,6 +41,10 @@ public class PetSettingsPanel : MonoBehaviour
     private PetToggle sfxToggle;
     private PetToggle fullscreenHideToggle;
     private PetToggle autoStartToggle;
+    private Slider edgeOffsetSlider;    // 贴边偏移量（正 = 更往外探出屏幕）
+    private Text edgeOffsetValue;
+    private const float EdgeOffsetMinPx = -80f;
+    private const float EdgeOffsetMaxPx = 240f;
     private PetToggle deepThinkingToggle;
     private PetToggle emotionMotionToggle;
     private PetToggle wechatToggle;
@@ -463,6 +467,17 @@ public class PetSettingsPanel : MonoBehaviour
         HintOn(chatArchiveChangeBtn, "更改后会把原目录中已有的对话存档迁移到新目录，在后台进行。");
         var chatArchiveOpenBtn = PetUIFactory.GhostBtn(chatArchiveRow, "打开", OpenChatArchiveDir, 11);
         PetUIFactory.FixedWidth(chatArchiveOpenBtn.gameObject, 46f);
+
+        // 贴边偏移量：拖动即时生效（不用等保存），数值写进 pet-config.json 下次启动沿用。
+        var edgeRow = Line(cardPet, "贴边偏移");
+        edgeOffsetSlider = PetUIFactory.Slider(edgeRow, EdgeOffsetMinPx, EdgeOffsetMaxPx,
+            Mathf.Clamp(cfg.edgeAlignOffsetPx, EdgeOffsetMinPx, EdgeOffsetMaxPx), OnEdgeOffsetChanged);
+        edgeOffsetSlider.wholeNumbers = true;
+        PetUIFactory.FlexibleWidth(edgeOffsetSlider.gameObject);
+        HintOn(edgeOffsetSlider, "角色贴到屏幕左右边缘时探出屏幕的像素数，数值越大越往外；拖动即时生效。");
+        edgeOffsetValue = PetUIFactory.Label(edgeRow, FormatEdgeOffset(cfg.edgeAlignOffsetPx), 11,
+            PetUIFactory.TextDim, TextAnchor.MiddleRight, false);
+        PetUIFactory.FixedWidth(edgeOffsetValue.gameObject, 48f);
 
         var sfxRow = Line(cardPet, "音效");
         var sfxSpacer = new GameObject("Spacer", typeof(RectTransform));
@@ -1113,6 +1128,12 @@ public class PetSettingsPanel : MonoBehaviour
         if (sfxToggle != null) sfxToggle.Set(config.sfxEnabled, false);
         if (fullscreenHideToggle != null) fullscreenHideToggle.Set(config.HideOnFullscreenApp, false);
         if (autoStartToggle != null) autoStartToggle.Set(config.autoStart, false);
+        if (edgeOffsetSlider != null)
+        {
+            float px = Mathf.Clamp(config.edgeAlignOffsetPx, EdgeOffsetMinPx, EdgeOffsetMaxPx);
+            edgeOffsetSlider.SetValueWithoutNotify(Mathf.Round(px));
+            if (edgeOffsetValue != null) edgeOffsetValue.text = FormatEdgeOffset(px);
+        }
         if (modelLabel != null) modelLabel.text = CurrentModelName();
         if (outputDirLabel != null) outputDirLabel.text = OutputDirLabel(config);
         if (chatArchiveLabel != null) chatArchiveLabel.text = ChatArchiveDirLabel(config);
@@ -2026,6 +2047,23 @@ public class PetSettingsPanel : MonoBehaviour
     }
 
     // ---- 远程聊天（微信） ------------------------------------------------
+
+    private static string FormatEdgeOffset(float px)
+    {
+        return Mathf.RoundToInt(px) + " px";
+    }
+
+    private void OnEdgeOffsetChanged(float value)
+    {
+        float px = Mathf.Round(value);
+        if (edgeOffsetValue != null) edgeOffsetValue.text = FormatEdgeOffset(px);
+        if (config == null) return;
+        if (Mathf.Approximately(config.edgeAlignOffsetPx, px)) return;
+        config.edgeAlignOffsetPx = px;
+        var hide = FindObjectOfType<AvatarHideHandler>();
+        if (hide != null) hide.ApplyAlign(px);
+        config.Save();
+    }
 
     private void OnAutoStartToggle(bool on)
     {

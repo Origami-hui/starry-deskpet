@@ -1,15 +1,11 @@
 using UnityEngine;
 
 /// <summary>
-/// Edge hide: carrying the pet to the OUTER left or right edge of the desktop pins the
-/// character's visible silhouette at the same overhang past that edge, holds it there for a
-/// short beat, then hides the pet window to the tray. Showing it again from the tray steps it
-/// inwards so it does not immediately hide itself again.
-///
-/// The animator's Hide Left/Hide Right states are intentionally not used: they could only be
-/// entered from the Drag state, which is skipped when window-sitting or movement-blocking is
-/// active, so only one side used to play the cling clip and it slid around while the other
-/// stayed put. Pinning the carried pose directly keeps both edges identical and stable.
+/// Edge hide: carrying the pet to the OUTER left or right edge of the desktop plays the
+/// edge-cling clip (PET_HIDE_SHOW_LOOP_LEFT / PET_HIDE_SHOW_LOOP_RIGHT, wired as the animator's
+/// Hide Left / Hide Right states through the HideLeft / HideRight bools), keeps the character
+/// flush against that edge, then hides the pet window to the tray. Showing it again from the
+/// tray steps it inwards so it does not immediately hide itself again.
 ///
 /// With multiple monitors only the leftmost monitor's left edge and the rightmost monitor's
 /// right edge count; inner borders between monitors are ignored.
@@ -234,15 +230,31 @@ public class AvatarHideHandler : MonoBehaviour
             if (dragHandle.IsDragging)
                 dragHandle.PinAt(layout != null ? layout.PetOrigin : edgeOrigin);
 
-            // Hide after a fixed beat of hanging at the edge. This deliberately no longer waits
-            // for the animator's "Hide Left/Hide Right" state: those states can only be entered
-            // from the Drag state, and the Drag state is skipped whenever movement is blocked or
-            // window-sitting wins the transition order (Drag -> WindowSit is evaluated before
-            // Drag -> Hide Right/Hide Left). The clip only played on the side whose drag happened
-            // to stay in the Drag state, so one edge clung and slid while the other hung steadily.
-            // Both clips are also authored for the same direction, which reads wrong on the left.
-            // Pinning the visible silhouette at the same overhang on both sides and hiding after
-            // hideDelaySeconds gives the two edges exactly the same, stable behaviour.
+            // Hide only after the whole cling clip has played once. The clip is authored as a
+            // loop, so the library's default transition is short and a fixed 2 s timer used to
+            // cut it off mid-gesture. Wait for the animator to actually enter Hide Left/Right,
+            // then run for the state's own length. If the controller has no such state (custom
+            // rigs), fall back to hideDelaySeconds.
+            if (!hideClockStarted)
+            {
+                AnimatorStateInfo st = animator.GetCurrentAnimatorStateInfo(0);
+                if (st.IsName("Hide Left") || st.IsName("Hide Right"))
+                {
+                    hideClockStarted = true;
+                    hideClipLength = st.length > 0.05f ? st.length : Mathf.Max(0.05f, hideDelaySeconds);
+                    hideAt = Time.unscaledTime + hideClipLength;
+                    Debug.Log("[AvatarHideHandler] hide clip started state=" + st.IsName("Hide Left") +
+                              " length=" + hideClipLength.ToString("0.00") + "s -> hide at +" + hideClipLength.ToString("0.00") + "s");
+                }
+                else if (Time.unscaledTime >= hideFallbackAt)
+                {
+                    hideClockStarted = true;
+                    hideClipLength = Mathf.Max(0.05f, hideDelaySeconds);
+                    hideAt = Time.unscaledTime + hideClipLength;
+                    Debug.LogWarning("[AvatarHideHandler] Hide state not reached, fallback timer " + hideClipLength.ToString("0.00") + "s");
+                }
+            }
+
             if (Time.unscaledTime >= nextSideLog)
             {
                 nextSideLog = Time.unscaledTime + 0.5f;
@@ -256,9 +268,9 @@ public class AvatarHideHandler : MonoBehaviour
                           "/" + edgeOrigin.x.ToString("0"));
             }
 
-            if (Time.unscaledTime >= hideAt)
+            if (hideClockStarted && Time.unscaledTime >= hideAt)
             {
-                Debug.Log("[AvatarHideHandler] hang time finished (" + hideClipLength.ToString("0.00") + "s), hiding");
+                Debug.Log("[AvatarHideHandler] full hide clip finished (" + hideClipLength.ToString("0.00") + "s), hiding");
                 FinishHide();
             }
             return;
@@ -337,17 +349,19 @@ public class AvatarHideHandler : MonoBehaviour
         // camera has caught up with the reposition above before the hips reading is taken.
         hipsAnchorValid = false;
 
-        // Never drive the animator's Hide Left/Hide Right states: they are only reachable from
-        // the Drag state, which makes the result depend on window-sit/movement-block state.
-        // Keep the carried pose and pin it at the edge instead (see Update).
-        if (animator != null) ClearHideFlags();
-        hideClockStarted = true;
-        hideClipLength = Mathf.Max(0.05f, hideDelaySeconds);
-        hideAt = Time.unscaledTime + hideClipLength;
-        hideFallbackAt = hideAt;
+        if (animator != null)
+        {
+            animator.SetBool(hideLeftHash, which == Side.Left);
+            animator.SetBool(hideRightHash, which == Side.Right);
+        }
+        hideClockStarted = false;
+        hideClipLength = 0f;
+        hideAt = float.MaxValue;
+        hideFallbackAt = Time.unscaledTime + 2.0f;
         Debug.Log("[AvatarHideHandler] edge touch side=" + which + " base=" + origin +
                   " final=" + layout.PetOrigin + " push=" + appliedPushPx.ToString("0.0") +
-                  " -> hanging " + hideClipLength.ToString("0.00") + "s then hide");
+                  " -> playing Hide " + which + " until its clip finishes" +
+                  " hipsAnchor=pending");
     }
 
     /// <summary>

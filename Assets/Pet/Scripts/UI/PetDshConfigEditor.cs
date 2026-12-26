@@ -153,7 +153,6 @@ public class PetDshConfigEditor : MonoBehaviour
         y += 16f;
         toolsList = PetUIFactory.Scroll(body, out toolsScroll);
         PetUIFactory.FillBetween((RectTransform)toolsScroll.transform, y, 0f);
-        PetUIFactory.VerticalScrollbar((Transform)toolsScroll.transform, 4f, 1f, 2f);
 
         PetPopupChrome.CreateFooter(content, FooterH, CommitAndClose);
 

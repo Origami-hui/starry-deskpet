@@ -24,8 +24,10 @@ public class PetDshPluginsPanel : MonoBehaviour
     private RectTransform list;
     private ScrollRect scroll;
     private PetPanelTransition transition;
-    private Text pathLabel;
+    private Text headerLabel;
+    private Text toggleBuiltinText;
     private Text statusLabel;
+    private bool showBuiltin;
 
     private PetConfig cfg;
     private Action onRestart;
@@ -43,15 +45,30 @@ public class PetDshPluginsPanel : MonoBehaviour
         var content = PetUIFactory.Inset(root, "Content", Inset, 0f, Inset, Inset);
         PetPopupChrome.CreateTitle(content, TitleH, "插件管理（DSH 运行时）", 14, Close);
 
-        pathLabel = PetUIFactory.Label(content, "", 10, PetUIFactory.TextFaint, TextAnchor.MiddleLeft, false);
-        pathLabel.horizontalOverflow = HorizontalWrapMode.Overflow;
-        PetUIFactory.AnchorTop((RectTransform)pathLabel.transform, TitleH + 4f, 14f);
-        pathLabel.raycastTarget = true;
-        pathLabel.gameObject.AddComponent<PetHintHover>().Bind("");
+        // Header row: filter caption on the left, "show built-in" toggle on the right.
+        // The long profile path lives in the hover hint instead of this one-line caption
+        // (it used to overflow the card).
+        var headerRow = PetUIFactory.Row(content, 20f, 6f, true);
+        PetUIFactory.AnchorTop(headerRow, TitleH + 2f, 20f);
+        headerLabel = PetUIFactory.Label(headerRow, "仅显示额外安装 / 新建的插件", 10,
+            PetUIFactory.TextFaint, TextAnchor.MiddleLeft, false);
+        PetUIFactory.FlexibleWidth(headerLabel.gameObject);
+        headerLabel.raycastTarget = true;
+        headerLabel.gameObject.AddComponent<PetHintHover>().Bind("");
+        var toggleBuiltin = PetUIFactory.GhostBtn(headerRow, "显示内置", OnToggleBuiltin, 10);
+        PetUIFactory.FixedWidth(toggleBuiltin.gameObject, 72f);
+        toggleBuiltinText = toggleBuiltin.GetComponentInChildren<Text>();
 
         list = PetUIFactory.Scroll(content, out scroll);
-        PetUIFactory.FillBetween((RectTransform)scroll.transform, TitleH + 22f, FooterH + 20f);
-        PetUIFactory.VerticalScrollbar((Transform)scroll.transform, 4f, 1f, 2f);
+        PetUIFactory.FillBetween((RectTransform)scroll.transform, TitleH + 26f, FooterH + 20f);
+        // Keep rows clear of the scrollbar / right edge.
+        var listLayout = list.GetComponent<VerticalLayoutGroup>();
+        if (listLayout != null)
+        {
+            var pad = listLayout.padding;
+            pad.right = 18;
+            listLayout.padding = pad;
+        }
 
         statusLabel = PetUIFactory.Label(content, "", 10, PetUIFactory.TextDim, TextAnchor.MiddleLeft, false);
         statusLabel.horizontalOverflow = HorizontalWrapMode.Overflow;
@@ -81,13 +98,16 @@ public class PetDshPluginsPanel : MonoBehaviour
         onNotify = notify;
         dirty = false;
         statusOverride = null;
-        if (pathLabel != null)
+        string profileDir = PetDshPlugins.ProfileDir(cfg);
+        if (headerLabel != null)
         {
-            string dir = PetDshPlugins.ProfileDir(cfg);
-            pathLabel.text = "仅管理桌宠 DSH 的 sdk 配置：" + dir;
-            var hint = pathLabel.GetComponent<PetHintHover>();
-            if (hint != null) hint.Bind("只改 " + dir + " 下的 cordis.patch.yml / package.json，不碰全局 DSH 与微信配置");
+            var hint = headerLabel.GetComponent<PetHintHover>();
+            if (hint != null)
+                hint.Bind("只管理桌宠自己的 DSH 配置：" + profileDir +
+                          "\n只改该目录下的 cordis.patch.yml / package.json，不碰全局 DSH（~/.dsh）与微信配置；" +
+                          "内置插件（@deepseek-ai/*，随运行时自带）默认隐藏");
         }
+        UpdateHeader(0);
         Fit();
         if (scrim != null) scrim.gameObject.SetActive(true);
         root.gameObject.SetActive(true);
@@ -215,21 +235,28 @@ public class PetDshPluginsPanel : MonoBehaviour
         RefreshStatus();
 
         string err;
-        var plugins = PetDshPlugins.List(cfg, out err);
-        if (!string.IsNullOrEmpty(err) && plugins.Count == 0)
+        var all = PetDshPlugins.List(cfg, out err);
+        if (!string.IsNullOrEmpty(err) && all.Count == 0)
         {
             statusOverride = err;
             RefreshStatus();
             return;
         }
+        int builtinCount = all.Count(x => x.Builtin);
+        var plugins = showBuiltin ? all : all.Where(x => !x.Builtin).ToList();
+        UpdateHeader(builtinCount);
 
-        // ---- bundles ----
+        // ---- bundles: only extra (installed) ones unless "show built-in" is on ----
+        var bundles = PetDshPlugins.Bundles(cfg)
+            .Where(b => showBuiltin || !PetDshPlugins.IsCoreBundle(b)).ToList();
         AddSection("配置包（bundles）");
-        foreach (string pkg in PetDshPlugins.Bundles(cfg))
+        if (bundles.Count == 0)
+            AddPlaceholder("还没有额外安装的配置包。在 profile 里安装插件（如 dsh-speak-up / link: 本地包）后，对应的 bundle 会出现在这里。");
+        foreach (string pkg in bundles)
         {
             string p = pkg;
             bool core = PetDshPlugins.IsCoreBundle(p);
-            var row = AddRow(p, core ? "核心配置包，不可停用" : "点击右侧按钮停用该 bundle（重启后生效）");
+            var row = AddRow(p, core ? "核心配置包（随运行时自带），不可停用" : "点击右侧按钮停用该 bundle（重启后生效）");
             var btn = row.GetComponentInChildren<Button>();
             if (core)
             {
@@ -257,6 +284,9 @@ public class PetDshPluginsPanel : MonoBehaviour
 
         // ---- plugins ----
         AddSection("插件（点击 ✓ / ○ 切换启停）");
+        if (plugins.Count == 0)
+            AddPlaceholder("还没有额外安装或新建的插件（如 dsh-speak-up）。内置的 " + builtinCount +
+                           " 个官方插件已隐藏，可点右上角「显示内置」查看。");
         foreach (var e in plugins)
         {
             var entry = e;
@@ -297,6 +327,29 @@ public class PetDshPluginsPanel : MonoBehaviour
         }
         Canvas.ForceUpdateCanvases();
         if (scroll != null) scroll.verticalNormalizedPosition = 1f;
+    }
+
+    private void OnToggleBuiltin()
+    {
+        showBuiltin = !showBuiltin;
+        if (cfg != null && root != null && root.gameObject.activeSelf) Reload();
+        else UpdateHeader(0);
+    }
+
+    private void UpdateHeader(int builtinCount)
+    {
+        if (headerLabel != null)
+            headerLabel.text = showBuiltin
+                ? "显示全部插件（含内置 " + builtinCount + " 个）"
+                : "仅显示额外安装 / 新建的插件";
+        if (toggleBuiltinText != null) toggleBuiltinText.text = showBuiltin ? "隐藏内置" : "显示内置";
+    }
+
+    private void AddPlaceholder(string text)
+    {
+        var lab = PetUIFactory.Label(list, text, 10, PetUIFactory.TextFaint, TextAnchor.UpperLeft, true);
+        PetUIFactory.Height(lab.gameObject, 34f);
+        lab.raycastTarget = false;
     }
 
     private static string StateText(DshPluginEntry e)

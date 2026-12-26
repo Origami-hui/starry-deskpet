@@ -27,6 +27,7 @@ public class DshPluginEntry
     public bool OverrideDisabled;
     public bool Disabled;            // effective for display
     public bool Core;                // protected: cannot be disabled
+    public bool Builtin;             // shipped with the runtime (@deepseek-ai/* package)
 }
 
 public static class PetDshPlugins
@@ -82,6 +83,16 @@ public static class PetDshPlugins
     public static bool IsCore(string id)
     {
         return CoreIds.Contains(id ?? "");
+    }
+
+    /// <summary>
+    /// Built-in plugin: its package ships with the bundled core bundles (@deepseek-ai/*).
+    /// Anything else (npm-installed plugins like dsh-speak-up, or local `link:` packages such
+    /// as @local/process-monitor) is an extra plugin the user added to this profile.
+    /// </summary>
+    public static bool IsBuiltinPackage(string pkg)
+    {
+        return !string.IsNullOrEmpty(pkg) && pkg.StartsWith("@deepseek-ai/", StringComparison.OrdinalIgnoreCase);
     }
 
     // ---- dump-config (run on a worker thread; never call on the Unity main thread) ----
@@ -215,7 +226,7 @@ public static class PetDshPlugins
             e.HasOverride = overrides.TryGetValue(e.Id, out ov);
             e.OverrideDisabled = ov;
             e.Disabled = e.HasOverride ? e.OverrideDisabled : e.BaseDisabled;
-            if (e.Core) e.Core = true;
+            e.Builtin = IsBuiltinPackage(e.Package);
         }
         return list;
     }

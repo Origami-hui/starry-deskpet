@@ -109,6 +109,10 @@ def main():
             "-screen-width", str(width),
             "-screen-height", str(height),
             "-monitor", str(monitor)]
+    # Forward the sign-in auto-start switch: the player hides itself in the tray instead of
+    # showing the splash/window until the user asks for the pet from the tray icon.
+    if any(a.lower() in ("-silent", "-tray", "-minimized") for a in sys.argv[1:]):
+        args.append("-silent")
     try:
         subprocess.Popen(args, cwd=base)
     except OSError:

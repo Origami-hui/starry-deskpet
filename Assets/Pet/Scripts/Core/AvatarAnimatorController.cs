@@ -148,7 +148,8 @@ public class AvatarAnimatorController : MonoBehaviour
     private readonly List<string> activeSitLoopNames = new List<string>();
     private readonly Dictionary<string, AnimationClip> sitLoopClipCache =
         new Dictionary<string, AnimationClip>(System.StringComparer.OrdinalIgnoreCase);
-    private readonly List<AssetBundle> sitLoopBundles = new List<AssetBundle>();
+    private readonly Dictionary<string, AssetBundle> sitLoopBundles =
+        new Dictionary<string, AssetBundle>(System.StringComparer.OrdinalIgnoreCase);
     private AnimationClip sitLoopTemplateClip, sitLoopTemplateClipB;
     // Replacement clips currently bound to the two seated placeholder slots (null = original).
     private AnimationClip sitLoopSlotClipA, sitLoopSlotClipB;
@@ -766,12 +767,38 @@ public class AvatarAnimatorController : MonoBehaviour
         return cache;
     }
 
+    /// <summary>
+    /// Drop the loaded sit-loop bundle for one stem so its .bundle file can be overwritten by
+    /// the action library. The next Resolve/Load re-reads the fresh file from disk.
+    /// </summary>
+    public void ReleaseSitLoopBundle(string stem)
+    {
+        if (string.IsNullOrEmpty(stem)) return;
+        string key = CanonicalSitLoopClip(stem) ?? stem;
+        sitLoopClipCache.Remove(key);
+        if (!string.Equals(key, stem, System.StringComparison.OrdinalIgnoreCase))
+            sitLoopClipCache.Remove(stem);
+        AssetBundle ab;
+        if (sitLoopBundles.TryGetValue(key, out ab))
+        {
+            try { if (ab != null) ab.Unload(true); } catch { }
+            sitLoopBundles.Remove(key);
+        }
+        if (!string.Equals(key, stem, System.StringComparison.OrdinalIgnoreCase) &&
+            sitLoopBundles.TryGetValue(stem, out ab))
+        {
+            try { if (ab != null) ab.Unload(true); } catch { }
+            sitLoopBundles.Remove(stem);
+        }
+    }
+
     private AnimationClip LoadSitLoopClip(string stem)
     {
         if (string.IsNullOrEmpty(stem)) return null;
-        if (sitLoopClipCache.TryGetValue(stem, out var cached) && cached != null) return cached;
+        string key = CanonicalSitLoopClip(stem) ?? stem;
+        if (sitLoopClipCache.TryGetValue(key, out var cached) && cached != null) return cached;
         string path = Path.Combine(
-            Path.Combine(Application.streamingAssetsPath, AnimationBundleSubfolder), stem + ".bundle");
+            Path.Combine(Application.streamingAssetsPath, AnimationBundleSubfolder), key + ".bundle");
         if (!File.Exists(path))
         {
             UnityEngine.Debug.LogWarning("[SitLoop] bundle missing: " + path);
@@ -779,15 +806,19 @@ public class AvatarAnimatorController : MonoBehaviour
         }
         try
         {
-            var ab = AssetBundle.LoadFromFile(path);
-            if (ab == null) return null;
-            sitLoopBundles.Add(ab);
+            AssetBundle ab;
+            if (!sitLoopBundles.TryGetValue(key, out ab) || ab == null)
+            {
+                ab = AssetBundle.LoadFromFile(path);
+                if (ab == null) return null;
+                sitLoopBundles[key] = ab;
+            }
             var clips = ab.LoadAllAssets<AnimationClip>();
             if (clips == null || clips.Length == 0) return null;
             AnimationClip pick = null;
             for (int i = 0; i < clips.Length; i++)
                 if (clips[i] != null && (pick == null || clips[i].length > pick.length)) pick = clips[i];
-            if (pick != null) sitLoopClipCache[stem] = pick;
+            if (pick != null) sitLoopClipCache[key] = pick;
             return pick;
         }
         catch (System.Exception e)
@@ -803,9 +834,9 @@ public class AvatarAnimatorController : MonoBehaviour
         sitLoopCurrentSlot = 0;
         sitLoopSlotClipA = null;
         sitLoopSlotClipB = null;
-        for (int i = 0; i < sitLoopBundles.Count; i++)
+        foreach (var kv in sitLoopBundles)
         {
-            try { if (sitLoopBundles[i] != null) sitLoopBundles[i].Unload(true); } catch { }
+            try { if (kv.Value != null) kv.Value.Unload(true); } catch { }
         }
         sitLoopBundles.Clear();
         sitLoopClipCache.Clear();

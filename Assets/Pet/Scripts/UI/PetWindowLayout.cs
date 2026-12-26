@@ -763,7 +763,10 @@ public class PetWindowLayout : MonoBehaviour
         {
             int want = style & ~(WS_CAPTION | WS_THICKFRAME | WS_BORDER |
                                  WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
-            want |= WS_POPUP | WS_VISIBLE;
+            // Keep the current visibility (WS_VISIBLE lives in GWL_STYLE): a silent sign-in
+            // launch hides the window before the splash and EnsureBorderless must not bring it
+            // back while the compact host is being configured.
+            want |= WS_POPUP;
             SetWindowLong(hwnd, GWL_STYLE, want);
             int wantEx = (exStyle | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW;
             SetWindowLong(hwnd, GWL_EXSTYLE, wantEx);

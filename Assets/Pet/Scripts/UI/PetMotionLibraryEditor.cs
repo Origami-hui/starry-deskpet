@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
@@ -527,7 +528,7 @@ public class PetMotionLibraryEditor : MonoBehaviour
         var player = FindObjectOfType<EmotionMotionPlayer>();
         if (player == null) { SetStatus("动作播放组件未就绪"); return; }
         string msg;
-        bool ok = player.PlayClip(clip, FriendlyName(clipName), out msg);
+        bool ok = player.PlayClip(clip, FriendlyName(clipName), out msg, clipName);
         SetStatus(ok ? PlayingStatus(FriendlyName(clipName)) + " · " + clip.length.ToString("0.0") + "s" : msg, !ok);
     }
 
@@ -565,16 +566,26 @@ public class PetMotionLibraryEditor : MonoBehaviour
         string[] paths = StandaloneFileBrowser.OpenFilePanel(
             "选择动作 bundle（加入 " + CurrentCategory + "）", "", filters, true);
         if (paths == null || paths.Length == 0) return;
+        StartCoroutine(AddBundleRoutine(paths));
+    }
 
+    private sealed class ImportItem
+    {
+        public string src;
+        public string fullSrc;
+        public string fullDest;
+        public string stem;
+        public bool needsCopy;
+    }
+
+    private IEnumerator AddBundleRoutine(string[] paths)
+    {
         string dir = LibraryDir();
-        int added = 0, skipped = 0;
+        var plan = new List<ImportItem>();
+        int skipped = 0;
         try
         {
             Directory.CreateDirectory(dir);
-            // Drop cached clips before overwriting a bundle that may still be loaded.
-            var player = FindObjectOfType<EmotionMotionPlayer>();
-            if (player != null) player.ClearClipCache();
-
             foreach (string src in paths)
             {
                 if (string.IsNullOrEmpty(src) || !File.Exists(src)) continue;
@@ -594,43 +605,120 @@ public class PetMotionLibraryEditor : MonoBehaviour
                     skipped++;
                     continue;
                 }
-
-                if (!string.Equals(fullSrc, fullDest, StringComparison.OrdinalIgnoreCase))
-                    File.Copy(fullSrc, fullDest, true);
-
-                if (IsSitLoopCategory)
+                plan.Add(new ImportItem
                 {
-                    if (library.sitLoopClips == null) library.sitLoopClips = new List<string>();
-                    if (!library.sitLoopClips.Contains(stem))
-                    {
-                        library.sitLoopClips.Add(stem);
-                        added++;
-                    }
-                    else skipped++;
-                }
-                else
-                {
-                    var entry = library.Ensure(CurrentMood);
-                    if (entry.bundles == null) entry.bundles = new List<string>();
-                    if (!entry.bundles.Contains(stem))
-                    {
-                        entry.bundles.Add(stem);
-                        added++;
-                    }
-                    else skipped++;
-                }
+                    src = src,
+                    fullSrc = fullSrc,
+                    fullDest = fullDest,
+                    stem = stem,
+                    needsCopy = !string.Equals(fullSrc, fullDest, StringComparison.OrdinalIgnoreCase)
+                });
             }
         }
         catch (Exception e)
         {
             SetStatus("导入失败：" + e.Message);
-            return;
+            yield break;
         }
 
-        if (added == 0 && skipped == 0) { SetStatus("没有选中有用的 bundle"); return; }
+        if (plan.Count == 0 && skipped == 0) { SetStatus("没有选中有用的 bundle"); yield break; }
+
+        // A bundle loaded via AssetBundle.LoadFromFile keeps the .bundle locked on Windows.
+        // Release every handle that may point at a file we are about to overwrite before
+        // copying (including the currently playing clip, the sit-loop cache and the dev player).
+        bool anyCopy = false;
+        for (int i = 0; i < plan.Count; i++) if (plan[i].needsCopy) { anyCopy = true; break; }
+        if (anyCopy)
+        {
+            var player = FindObjectOfType<EmotionMotionPlayer>();
+            var controllers = FindObjectsOfType<AvatarAnimatorController>();
+            var dev = DevClipPlayer.Instance;
+            for (int i = 0; i < plan.Count; i++)
+            {
+                var item = plan[i];
+                if (!item.needsCopy) continue;
+                if (controllers != null)
+                {
+                    for (int c = 0; c < controllers.Length; c++)
+                    {
+                        if (controllers[c] == null) continue;
+                        if (player != null) player.StopIfPlayingStem(item.stem);
+                        controllers[c].ReleaseSitLoopBundle(item.stem);
+                    }
+                }
+                if (player != null) player.ReleaseBundle(item.stem);
+                if (dev != null) dev.ReleaseBundleAt(item.fullDest);
+            }
+            // Give Unity a frame to finish unloading the bundles before the file copy.
+            yield return null;
+        }
+
+        int added = 0;
+        var failed = new List<string>();
+        for (int i = 0; i < plan.Count; i++)
+        {
+            var item = plan[i];
+            bool fileReady = !item.needsCopy;
+            if (item.needsCopy)
+            {
+                for (int attempt = 0; attempt < 6 && !fileReady; attempt++)
+                {
+                    try
+                    {
+                        File.Copy(item.fullSrc, item.fullDest, true);
+                        fileReady = true;
+                        break;
+                    }
+                    catch (Exception e)
+                    {
+                        if (attempt == 5)
+                        {
+                            Debug.LogWarning("[MotionLibrary] overwrite failed " + item.fullDest + ": " + e.Message);
+                            break;
+                        }
+                    }
+                    yield return new WaitForSecondsRealtime(0.08f);
+                }
+            }
+            if (!fileReady)
+            {
+                failed.Add(item.stem);
+                continue;
+            }
+
+            if (IsSitLoopCategory)
+            {
+                if (library.sitLoopClips == null) library.sitLoopClips = new List<string>();
+                if (!library.sitLoopClips.Contains(item.stem))
+                {
+                    library.sitLoopClips.Add(item.stem);
+                    added++;
+                }
+                else skipped++;
+            }
+            else
+            {
+                var entry = library.Ensure(CurrentMood);
+                if (entry.bundles == null) entry.bundles = new List<string>();
+                if (!entry.bundles.Contains(item.stem))
+                {
+                    entry.bundles.Add(item.stem);
+                    added++;
+                }
+                else skipped++;
+            }
+        }
+
+        if (added == 0 && skipped == 0 && failed.Count == 0) { SetStatus("没有选中有用的 bundle"); yield break; }
         Persist();
         RefreshAll();
-        SetStatus("已加入 " + added + " 个动作" + (skipped > 0 ? "，跳过 " + skipped + " 个" : ""));
+        string msg = "已加入 " + added + " 个动作" + (skipped > 0 ? "，跳过 " + skipped + " 个" : "");
+        if (failed.Count > 0)
+        {
+            msg += (added > 0 ? "；" : "") + failed.Count + " 个覆盖失败（文件被占用：" + string.Join("、", failed) + "）";
+            SetStatus(msg, true);
+        }
+        else SetStatus(msg, added > 0);
     }
 
     private bool ValidateBundle(string path)
@@ -779,12 +867,11 @@ public class PetMotionLibraryEditor : MonoBehaviour
         if (config == null) return;
         config.motionLibrary = library;
         config.Save();
+        // Only hand over the edited catalogue: clearing the clip cache here used to stop the
+        // action that was playing every time any list entry was added/removed. Bundles are
+        // released selectively by AddBundleRoutine right before a file is overwritten.
         var player = FindObjectOfType<EmotionMotionPlayer>();
-        if (player != null)
-        {
-            player.SetLibrary(library);
-            player.ClearClipCache();
-        }
+        if (player != null) player.SetLibrary(library);
         var controllers = FindObjectsOfType<AvatarAnimatorController>();
         if (controllers != null)
             foreach (var c in controllers)

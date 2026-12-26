@@ -215,6 +215,13 @@ public class PetHUD : MonoBehaviour
         var windowCtrl = PetWindowBootstrap.Controller;
         if (windowCtrl == null) windowCtrl = FindObjectOfType<Kirurobo.UniWindowController>();
         PetWindowBootstrap.RestoreGeometry(windowCtrl, config);
+        // Sign-in auto-start stays hidden in the tray; the tray menu's 显示桌宠 shows the pet.
+        if (PetLaunchArgs.SilentStart)
+        {
+            PetVisibility.SetVisible(false);
+            PetSplashHost.StopSilentGuard();
+            Debug.Log("[PetHUD] silent start -> hidden in tray (visible=" + PetVisibility.IsVisible + ")");
+        }
 
         var animCtrl = FindObjectOfType<AvatarAnimatorController>();
         if (animCtrl != null)
@@ -847,6 +854,10 @@ public class PetHUD : MonoBehaviour
 
     void Update()
     {
+        // AI 思考 / 调用工具、正文尚未产出期间：循环随机播放动作库 thinking 分类的动作。
+        if (emotionMotionPlayer != null && chat != null)
+            emotionMotionPlayer.SetThinkingActive(chat.IsAwaitingAnswer);
+
         if (chatPanel != null) chatPanel.Tick();
         if (historyPanel != null) historyPanel.Tick();
 

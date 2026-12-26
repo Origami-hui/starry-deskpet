@@ -50,6 +50,9 @@ public class ChatController : MonoBehaviour
     private ChatMessage pendingAssistant;
     private string accumulated;
     private bool turnStreaming;
+    // True from the moment a turn is dispatched until the answer text starts arriving (or the
+    // turn ends): AI 思考 / 调用工具阶段. Drives the looping thinking motion in EmotionMotionPlayer.
+    private bool awaitingAnswer;
     // True while a 主动搭话 turn is in flight: its traces / errors must not touch the
     // conversation the user is currently looking at.
     private bool proactiveTurn;
@@ -88,6 +91,19 @@ public class ChatController : MonoBehaviour
 
     public Conversation Current { get; private set; }
     public bool IsStreaming { get { return mockStreaming || turnStreaming || (client != null && client.IsBusy); } }
+
+    /// <summary>
+    /// True while a turn is waiting for the answer to start: the model is thinking / calling
+    /// tools and no reply text has been produced yet. The pet loops its "thinking" motion list
+    /// for exactly this window.
+    /// </summary>
+    public bool IsAwaitingAnswer { get { return awaitingAnswer; } }
+
+    private void SetAwaitingAnswer(bool on)
+    {
+        if (awaitingAnswer == on) return;
+        awaitingAnswer = on;
+    }
 
     /// <summary>
     /// Unix ms of the last message the **user** sent. 主动搭话 uses it to judge how long
@@ -261,6 +277,8 @@ public class ChatController : MonoBehaviour
             proactiveTurn = false;
             turnStreaming = false;
         }
+        // Rebuilding the backends drops any in-flight turn, so the thinking phase is over too.
+        SetAwaitingAnswer(false);
         // Stored interaction.mode is the user's preference; without the DSH brain agent tools
         // are unavailable so the effective mode degrades to Chat without overwriting that
         // preference (switching the brain back on restores Agent automatically).
@@ -360,12 +378,23 @@ public class ChatController : MonoBehaviour
         if (turnStreaming) lastTurnActivity = Time.unscaledTime;
 
         var text = ev as TextDeltaEvent;
-        if (text != null) { HandleDelta(text.Text); return; }
+        if (text != null)
+        {
+            // Answer text has started: the thinking / tool-calling phase is over.
+            SetAwaitingAnswer(false);
+            HandleDelta(text.Text);
+            return;
+        }
 
         var status = ev as StatusChangedEvent;
         if (status != null)
         {
-            if (status.Status == HarnessStatus.Thinking) turnStreaming = true;
+            if (status.Status == HarnessStatus.Thinking)
+            {
+                turnStreaming = true;
+                SetAwaitingAnswer(true);
+            }
+            else SetAwaitingAnswer(false);
             // 主动搭话期间的 Idle / Error 不打扰用户：她是自己开口的，失败也不该弹气泡。
             if (!proactiveTurn) OnBackendStatus?.Invoke(status.Status);
             return;
@@ -377,6 +406,7 @@ public class ChatController : MonoBehaviour
         {
             proactiveTurn = false;
             turnStreaming = false;
+            SetAwaitingAnswer(false);
             if (pdone.HasMood) OnMood?.Invoke(pdone.Mood, pdone.Intensity);
             OnProactiveReply?.Invoke(pdone.RawReply ?? "");
             return;
@@ -393,6 +423,8 @@ public class ChatController : MonoBehaviour
                 if (!string.IsNullOrEmpty(delta)) OnAssistantDelta?.Invoke(delta);
                 pendingAssistant.content = done.RawReply;
             }
+            // A completed turn is never in the thinking phase, whether or not it carried mood.
+            SetAwaitingAnswer(false);
             if (done.HasMood) OnMood?.Invoke(done.Mood, done.Intensity);
             turnStreaming = false;
             HandleDone();
@@ -416,6 +448,7 @@ public class ChatController : MonoBehaviour
         var unavailable = ev as BackendUnavailableEvent;
         if (unavailable != null)
         {
+            SetAwaitingAnswer(false);
             if (proactiveTurn)
             {
                 proactiveTurn = false;
@@ -445,6 +478,7 @@ public class ChatController : MonoBehaviour
         var backendError = ev as BackendErrorEvent;
         if (backendError != null)
         {
+            SetAwaitingAnswer(false);
             if (proactiveTurn)
             {
                 proactiveTurn = false;
@@ -649,6 +683,9 @@ public class ChatController : MonoBehaviour
         EmitTrace(new HarnessTraceEvent(HarnessTraceKind.Status, "正在处理",
             "后端 " + ActiveBackendId + " · " + (Mode == InteractionMode.Agent ? "智能体" : "闲聊") + "模式"));
         OnMessageAdded?.Invoke(assistant);
+        // The thought / tool-calling phase starts now; it ends when the first answer text
+        // arrives (or the turn finishes without one).
+        SetAwaitingAnswer(true);
 
         if (offlineMode)
         {
@@ -692,6 +729,7 @@ public class ChatController : MonoBehaviour
 
         proactiveTurn = true;
         turnStreaming = true;
+        SetAwaitingAnswer(true);
         lastTurnActivity = Time.unscaledTime;
         try
         {
@@ -705,6 +743,7 @@ public class ChatController : MonoBehaviour
         {
             proactiveTurn = false;
             turnStreaming = false;
+            SetAwaitingAnswer(false);
             Debug.LogWarning("[Chat] proactive turn could not start: " + e.Message);
             OnProactiveError?.Invoke("这一轮没能发出去：" + e.Message);
             return false;
@@ -892,6 +931,7 @@ public class ChatController : MonoBehaviour
 
     private void HandleDone()
     {
+        SetAwaitingAnswer(false);
         if (pendingAssistant != null && string.IsNullOrEmpty(pendingAssistant.content))
             Current.messages.Remove(pendingAssistant);
         pendingAssistant = null;
@@ -913,6 +953,7 @@ public class ChatController : MonoBehaviour
 
     private void HandleError(string message)
     {
+        SetAwaitingAnswer(false);
         if (pendingAssistant != null)
         {
             // A failed turn still carries a useful process card (reasoning / tool calls that ran
@@ -946,6 +987,7 @@ public class ChatController : MonoBehaviour
         if (client != null) client.Cancel();
         turnStreaming = false;
         proactiveTurn = false;
+        SetAwaitingAnswer(false);
     }
 
     /// <summary>
@@ -959,6 +1001,7 @@ public class ChatController : MonoBehaviour
         if (Time.unscaledTime - lastTurnActivity < TurnStallSeconds) return;
 
         turnStreaming = false;
+        SetAwaitingAnswer(false);
         if (registry != null) registry.Cancel();
         if (client != null) client.Cancel();
         Debug.LogWarning("[Chat] turn stalled: no event for " + TurnStallSeconds + "s; aborted");

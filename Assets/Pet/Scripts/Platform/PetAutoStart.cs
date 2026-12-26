@@ -12,9 +12,9 @@ public static class PetAutoStart
     private const string ValueName = "StarryDeskPet";
 
     /// <summary>
-    /// The launcher to put in the Run key: SplashLauncher.exe beside (or one level above) the
-    /// player when the user has one - that is the supported way to start the pet - otherwise
-    /// the player executable itself. Empty when neither can be found.
+    /// The player executable of this install (SplashLauncher.exe forwards to it, but the Run
+    /// entry points straight at the player so it can carry the -silent switch reliably).
+    /// Empty when no player can be found.
     /// </summary>
     public static string ExecutablePath()
     {
@@ -30,11 +30,9 @@ public static class PetAutoStart
             for (int i = 0; i < dirs.Length; i++)
             {
                 if (string.IsNullOrEmpty(dirs[i])) continue;
-                string launcher = Path.Combine(dirs[i], "SplashLauncher.exe");
-                if (File.Exists(launcher)) return launcher;
+                string player = Path.Combine(dirs[i], "StarryDeskPet.exe");
+                if (File.Exists(player)) return player;
             }
-            string player = Path.Combine(dir, "StarryDeskPet.exe");
-            if (File.Exists(player)) return player;
             return "";
         }
         catch
@@ -44,21 +42,16 @@ public static class PetAutoStart
     }
 
     /// <summary>
-    /// Command line for the Run value. SplashLauncher takes no extra flags (it adds the popup
-    /// / monitor arguments itself). Launched directly, the player must be told to create the
-    /// borderless popup window up front: without -popupwindow Unity first creates a framed
-    /// window at its own default size/placement and PetWindowLayout only strips the frame
-    /// afterwards, which is exactly the sign-in path that left the pet's screen metrics and
-    /// cursor mapping inconsistent while a normal launch (same borderless window from frame 0)
-    /// was fine.
+    /// Command line for the Run value. Sign-in starts hidden in the notification area: -silent
+    /// makes the player hide the native window before Unity paints its splash and stay in the
+    /// tray until the user picks 显示桌宠. -popupwindow keeps the window borderless from frame 0
+    /// (the earlier sign-in cursor-mapping bug came from a framed startup window). The small
+    /// initial size only keeps the hidden swapchain tiny until PetWindowLayout takes over.
     /// </summary>
     public static string CommandLine(string exe)
     {
         if (string.IsNullOrEmpty(exe)) return "";
-        string cmd = "\"" + exe + "\"";
-        if (exe.EndsWith("StarryDeskPet.exe", StringComparison.OrdinalIgnoreCase))
-            cmd += " -popupwindow -screen-fullscreen 0";
-        return cmd;
+        return "\"" + exe + "\" -silent -popupwindow -screen-fullscreen 0 -screen-width 720 -screen-height 540";
     }
 
     /// <summary>Writes or removes the Run entry. Returns false when the registry write failed.</summary>
@@ -94,9 +87,8 @@ public static class PetAutoStart
 
     /// <summary>
     /// Keep an existing sign-in entry in step with this executable: an entry left by an older
-    /// build (bare player path without the popup flags, or pointing at a folder that now has
-    /// SplashLauncher beside the player) is rewritten once on startup. Never creates an entry
-    /// the user did not ask for.
+    /// build (bare player path, launcher path, or without -silent) is rewritten once on
+    /// startup. Never creates an entry the user did not ask for.
     /// </summary>
     public static void RepairIfNeeded()
     {
@@ -111,8 +103,12 @@ public static class PetAutoStart
                 if (string.IsNullOrEmpty(exe)) return;
                 string want = CommandLine(exe);
                 if (string.Equals(cur.Trim(), want, StringComparison.OrdinalIgnoreCase)) return;
-                // Only touch an entry that still starts this folder's player; leave anything else.
-                if (cur.IndexOf(Path.GetFileName(exe), StringComparison.OrdinalIgnoreCase) < 0) return;
+                // Only touch an entry that still starts this install (player or the launcher
+                // beside it); leave entries pointing at another folder alone.
+                string dir = Path.GetDirectoryName(exe) ?? "";
+                bool sameInstall = cur.IndexOf(Path.GetFileName(exe), StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                   (dir.Length > 0 && cur.IndexOf(dir, StringComparison.OrdinalIgnoreCase) >= 0);
+                if (!sameInstall) return;
                 key.SetValue(ValueName, want, Microsoft.Win32.RegistryValueKind.String);
                 Debug.Log("[AutoStart] repaired Run entry -> " + want + " (was " + cur + ")");
             }

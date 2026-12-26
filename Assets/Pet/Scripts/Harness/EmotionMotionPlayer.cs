@@ -75,7 +75,10 @@ public class EmotionMotionPlayer : MonoBehaviour
 
     private readonly Dictionary<string, AnimationClip> clipCache =
         new Dictionary<string, AnimationClip>(StringComparer.OrdinalIgnoreCase);
-    private readonly List<AssetBundle> loadedBundles = new List<AssetBundle>();
+    // One loaded AssetBundle per stem: a bundle overwritten by the action library can release
+    // exactly the handle that points at that file instead of unloading every loaded clip.
+    private readonly Dictionary<string, AssetBundle> bundleByStem =
+        new Dictionary<string, AssetBundle>(StringComparer.OrdinalIgnoreCase);
 
     private Animator animator;
     private RuntimeAnimatorController controllerBeforePlay;
@@ -87,6 +90,15 @@ public class EmotionMotionPlayer : MonoBehaviour
     private PetVoicePlayer voicePlayer;
     private float motionStartedAt;
     private MotionLibraryConfig library;
+    private string playingStem;
+
+    // 思考动作循环：AI 正在思考 / 调用工具、还没有产出回答时，随机循环播放动作库
+    // 「thinking」分类里的动作。由 PetHUD 根据 ChatController.IsAwaitingAnswer 驱动。
+    private bool thinkingWanted;
+    private bool thinkingPlaying;
+    private string thinkingLastStem;
+    private float thinkingClipEndsAt;
+    private float thinkingRetryAt;
 
     /// <summary>True while a mood or debug bundle is driving the avatar's override slot.</summary>
     public bool IsPlaying { get { return playing; } }
@@ -115,12 +127,54 @@ public class EmotionMotionPlayer : MonoBehaviour
     public void ClearClipCache()
     {
         if (playing) StopMotion();
-        foreach (var ab in loadedBundles)
+        foreach (var kv in bundleByStem)
+        {
+            try { if (kv.Value != null) kv.Value.Unload(true); } catch { }
+        }
+        bundleByStem.Clear();
+        clipCache.Clear();
+    }
+
+    /// <summary>
+    /// Release the loaded bundle for one stem so its .bundle file can be overwritten on disk.
+    /// Stops playback first when the playing clip is the one from this stem.
+    /// </summary>
+    public void ReleaseBundle(string stem)
+    {
+        if (string.IsNullOrEmpty(stem)) return;
+        if (playing && string.Equals(playingStem, stem, StringComparison.OrdinalIgnoreCase))
+            StopMotion();
+        clipCache.Remove(stem);
+        AssetBundle ab;
+        if (bundleByStem.TryGetValue(stem, out ab))
         {
             try { if (ab != null) ab.Unload(true); } catch { }
+            bundleByStem.Remove(stem);
         }
-        loadedBundles.Clear();
-        clipCache.Clear();
+    }
+
+    /// <summary>Stop the current motion if it is the clip previewed from <paramref name="stem"/>.</summary>
+    public void StopIfPlayingStem(string stem)
+    {
+        if (!playing || string.IsNullOrEmpty(stem)) return;
+        if (string.Equals(playingStem, stem, StringComparison.OrdinalIgnoreCase))
+            StopMotion();
+    }
+
+    /// <summary>
+    /// 进入/退出「等待回答」阶段（AI 思考、调用工具、尚未产出正文）。
+    /// 为 true 时循环随机播放动作库 thinking 分类的动作；答案开始产出或回合结束即停止。
+    /// </summary>
+    public void SetThinkingActive(bool active)
+    {
+        if (thinkingWanted == active) return;
+        thinkingWanted = active;
+        if (!active)
+        {
+            EndThinkingMotion();
+            return;
+        }
+        thinkingRetryAt = 0f;
     }
 
     private string[] CandidatesFor(string mood)
@@ -151,7 +205,7 @@ public class EmotionMotionPlayer : MonoBehaviour
         if (string.IsNullOrEmpty(stem)) { message = "未选择动作 bundle"; return false; }
         var clip = GetClip(stem);
         if (clip == null) { message = "找不到或无法加载：" + stem + ".bundle"; return false; }
-        return PlayClipInternal(clip, stem, out message);
+        return PlayClipInternal(clip, stem, out message, stem);
     }
 
     /// <summary>
@@ -160,12 +214,17 @@ public class EmotionMotionPlayer : MonoBehaviour
     /// </summary>
     public bool PlayClip(AnimationClip clip, string label, out string message)
     {
-        message = "";
-        if (clip == null) { message = "未选择动作"; return false; }
-        return PlayClipInternal(clip, string.IsNullOrEmpty(label) ? clip.name : label, out message);
+        return PlayClip(clip, label, out message, null);
     }
 
-    private bool PlayClipInternal(AnimationClip clip, string label, out string message)
+    public bool PlayClip(AnimationClip clip, string label, out string message, string stem)
+    {
+        message = "";
+        if (clip == null) { message = "未选择动作"; return false; }
+        return PlayClipInternal(clip, string.IsNullOrEmpty(label) ? clip.name : label, out message, stem);
+    }
+
+    private bool PlayClipInternal(AnimationClip clip, string label, out string message, string stem = null)
     {
         message = "";
         try
@@ -177,7 +236,7 @@ public class EmotionMotionPlayer : MonoBehaviour
         if (playing) StopMotion();
 
         followVoice = false;
-        StartMotion(clip);
+        StartMotion(clip, 0f, true, stem);
         if (!playing) { message = "无法接管 Animator（控制器没有 CUSTOM_DANCE 占位）"; return false; }
         message = "正在播放：" + label + " · " + clip.length.ToString("0.0") + "s";
         return true;
@@ -252,7 +311,7 @@ public class EmotionMotionPlayer : MonoBehaviour
         // Latest mood wins: tear down any previous motion first.
         if (playing) StopMotion();
         followVoice = expectSpeech;
-        StartMotion(clip);
+        StartMotion(clip, 0f, true, pick);
     }
 
     private AnimationClip GetClip(string bundleStem)
@@ -272,9 +331,13 @@ public class EmotionMotionPlayer : MonoBehaviour
 
         try
         {
-            var ab = AssetBundle.LoadFromFile(path);
-            if (ab == null) return null;
-            loadedBundles.Add(ab);
+            AssetBundle ab;
+            if (!bundleByStem.TryGetValue(bundleStem, out ab) || ab == null)
+            {
+                ab = AssetBundle.LoadFromFile(path);
+                if (ab == null) return null;
+                bundleByStem[bundleStem] = ab;
+            }
             var clips = ab.LoadAllAssets<AnimationClip>();
             if (clips == null || clips.Length == 0) return null;
             var clip = clips.OrderByDescending(c => c.length).First();
@@ -308,12 +371,14 @@ public class EmotionMotionPlayer : MonoBehaviour
         return null;
     }
 
-    private void StartMotion(AnimationClip clip, float crossFadeSeconds = 0f)
+    private void StartMotion(AnimationClip clip, float crossFadeSeconds = 0f, bool autoStop = true,
+        string stem = null)
     {
         var target = FindDanceAnimator();
         if (target == null) return;
         animator = target;
         motionStartedAt = Time.unscaledTime;
+        thinkingPlaying = false;
 
         try
         {
@@ -341,6 +406,8 @@ public class EmotionMotionPlayer : MonoBehaviour
             JumpBaseLayerTo(DanceStateHash, crossFadeSeconds);
 
             playing = true;
+            playingStem = stem;
+            if (!autoStop) return;
             float fallback = clip.length;
             if (maxSeconds > 0f) fallback = Mathf.Min(fallback, maxSeconds);
             fallback = Mathf.Max(MinVisibleSeconds, fallback);
@@ -350,6 +417,7 @@ public class EmotionMotionPlayer : MonoBehaviour
         {
             Debug.LogWarning("[EmotionMotion] start failed: " + e.Message);
             playing = false;
+            playingStem = null;
             animator = null;
             overrideController = null;
             controllerBeforePlay = null;
@@ -425,6 +493,109 @@ public class EmotionMotionPlayer : MonoBehaviour
         return false;
     }
 
+    // ---- thinking loop -------------------------------------------------------------
+
+    private CustomDancePlayer.AvatarDanceHandler danceHandler;
+
+    void Update()
+    {
+        UpdateThinkingMotion();
+    }
+
+    private void UpdateThinkingMotion()
+    {
+        if (!thinkingWanted)
+        {
+            if (thinkingPlaying) EndThinkingMotion();
+            return;
+        }
+        if (!enabledMotion)
+        {
+            if (thinkingPlaying) EndThinkingMotion();
+            return;
+        }
+
+        float now = Time.unscaledTime;
+        if (!thinkingPlaying)
+        {
+            // A mood / library preview / anything else owns the override slot: wait for it.
+            if (playing) return;
+            if (now < thinkingRetryAt) return;
+            if (BaseActionOwnsPose() || ExternalMotionActive())
+            {
+                thinkingRetryAt = now + 0.25f;
+                return;
+            }
+            if (!StartThinkingClip()) thinkingRetryAt = now + 0.75f;
+            return;
+        }
+
+        if (BaseActionOwnsPose() || ExternalMotionActive())
+        {
+            EndThinkingMotion();
+            thinkingRetryAt = Time.unscaledTime + 0.25f;
+            return;
+        }
+        if (now >= thinkingClipEndsAt && !StartThinkingClip())
+            thinkingRetryAt = now + 0.75f;
+    }
+
+    private void EndThinkingMotion()
+    {
+        thinkingPlaying = false;
+        if (playing) StopMotion();
+    }
+
+    private bool ExternalMotionActive()
+    {
+        try
+        {
+            var dev = DevClipPlayer.Instance;
+            if (dev != null && dev.IsPlaying) return true;
+            if (danceHandler == null) danceHandler = FindObjectOfType<CustomDancePlayer.AvatarDanceHandler>();
+            if (danceHandler != null && danceHandler.IsPlaying) return true;
+        }
+        catch { }
+        return false;
+    }
+
+    private string[] ThinkingCandidates()
+    {
+        var list = CandidatesFor("thinking");
+        if (list != null) return list;   // a deliberately emptied list stays silent
+        string[] fallback;
+        return DefaultMotions.TryGetValue("thinking", out fallback) ? fallback : null;
+    }
+
+    private bool StartThinkingClip()
+    {
+        var candidates = ThinkingCandidates();
+        if (candidates == null || candidates.Length == 0) return false;
+        int count = candidates.Length;
+        int start = UnityEngine.Random.Range(0, count);
+        if (count > 1 && string.Equals(candidates[start], thinkingLastStem, StringComparison.OrdinalIgnoreCase))
+            start = (start + 1) % count;
+        for (int k = 0; k < count; k++)
+        {
+            int i = (start + k) % count;
+            string stem = candidates[i];
+            if (count > 1 && string.Equals(stem, thinkingLastStem, StringComparison.OrdinalIgnoreCase))
+                continue;
+            var clip = GetClip(stem);
+            if (clip == null) continue;
+            if (playing) StopMotion();
+            followVoice = false;
+            StartMotion(clip, 0f, false, stem);
+            if (!playing) continue;
+            thinkingPlaying = true;
+            thinkingLastStem = stem;
+            thinkingClipEndsAt = Time.unscaledTime + Mathf.Max(MinVisibleSeconds, clip.length);
+            Debug.Log("[EmotionMotion] thinking loop -> " + stem + " (" + clip.length.ToString("0.0") + "s)");
+            return true;
+        }
+        return false;
+    }
+
     private static bool GetBoolParam(Animator rig, int hash)
     {
         if (rig == null) return false;
@@ -474,6 +645,8 @@ public class EmotionMotionPlayer : MonoBehaviour
         finally
         {
             playing = false;
+            playingStem = null;
+            thinkingPlaying = false;
             overrideController = null;
             placeholderClip = null;
             animator = null;
@@ -526,11 +699,18 @@ public class EmotionMotionPlayer : MonoBehaviour
 
     private static AnimationClip FindPlaceholder(RuntimeAnimatorController ctrl)
     {
+        // Unwrap override controllers (the idle rotation installs one) so the check does not rely
+        // on `new AnimatorOverrideController(ctrl)` accepting another override controller.
+        while (ctrl is AnimatorOverrideController aoc)
+            ctrl = aoc.runtimeAnimatorController;
         if (ctrl == null) return null;
         try
         {
-            var probe = new AnimatorOverrideController(ctrl);
-            return probe.animationClips.FirstOrDefault(c => c != null && c.name == PlaceholderName);
+            var clips = ctrl.animationClips;
+            if (clips == null) return null;
+            for (int i = 0; i < clips.Length; i++)
+                if (clips[i] != null && clips[i].name == PlaceholderName) return clips[i];
+            return null;
         }
         catch { return null; }
     }
@@ -546,11 +726,11 @@ public class EmotionMotionPlayer : MonoBehaviour
     void OnDestroy()
     {
         StopMotion();
-        foreach (var ab in loadedBundles)
+        foreach (var kv in bundleByStem)
         {
-            try { if (ab != null) ab.Unload(true); } catch { }
+            try { if (kv.Value != null) kv.Value.Unload(true); } catch { }
         }
-        loadedBundles.Clear();
+        bundleByStem.Clear();
         clipCache.Clear();
     }
 }

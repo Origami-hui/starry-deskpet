@@ -20,6 +20,44 @@ using UnityEngine;
 /// </summary>
 public static class PetSplashHost
 {
+    /// <summary>
+    /// Sign-in auto-start must not show even Unity's splash window. BeforeSplashScreen hides it
+    /// once, but the engine shows the native window again when it renders the Personal splash;
+    /// this tiny watcher puts it back to SW_HIDE until PetHUD.Start finishes wiring the pet
+    /// (StopSilentGuard). The tray menu's 显示桌宠 shows it later on demand.
+    /// </summary>
+    private static volatile bool silentGuardStop;
+    private static System.Threading.Thread silentGuardThread;
+
+    private static void StartSilentGuard(IntPtr initial)
+    {
+        silentGuardStop = false;
+        if (silentGuardThread != null && silentGuardThread.IsAlive) return;
+        silentGuardThread = new System.Threading.Thread(delegate()
+        {
+            IntPtr hwnd = initial;
+            // ShowWindowAsync only posts the command: a synchronous cross-thread ShowWindow
+            // blocks while the player thread is busy loading and lets the splash flash through.
+            if (hwnd != IntPtr.Zero) ShowWindowAsync(hwnd, SW_HIDE);
+            while (!silentGuardStop)
+            {
+                if (hwnd == IntPtr.Zero || !IsWindow(hwnd))
+                    hwnd = FindWindowW("UnityWndClass", null);
+                if (hwnd != IntPtr.Zero && IsWindowVisible(hwnd))
+                    ShowWindowAsync(hwnd, SW_HIDE);
+                System.Threading.Thread.Sleep(5);
+            }
+        });
+        silentGuardThread.IsBackground = true;
+        silentGuardThread.Start();
+    }
+
+    /// <summary>Called once the pet finished starting; a later tray show is left alone.</summary>
+    public static void StopSilentGuard()
+    {
+        silentGuardStop = true;
+    }
+
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSplashScreen)]
     private static void ConfineBeforeSplash()
     {
@@ -28,6 +66,16 @@ public static class PetSplashHost
         {
             IntPtr hwnd = FindWindowW("UnityWndClass", null);
             if (hwnd == IntPtr.Zero) return;
+
+            // Sign-in auto-start: hide before the splash paints. The window then stays in the
+            // notification area (tray icon is installed by PetTrayIcon) until the user picks
+            // 显示桌宠; PetWindowLayout keeps the hidden state while sizing the host.
+            if (PetLaunchArgs.SilentStart)
+            {
+                ShowWindow(hwnd, SW_HIDE);
+                StartSilentGuard(hwnd);
+                Debug.Log("[PetSplashHost] silent start -> window hidden before splash");
+            }
 
             RECT win;
             if (!GetWindowRect(hwnd, out win)) return;
@@ -132,9 +180,22 @@ public static class PetSplashHost
 
     private const uint SWP_NOZORDER = 0x0004;
     private const uint SWP_NOACTIVATE = 0x0010;
+    private const int SW_HIDE = 0;
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr FindWindowW(string lpClassName, string lpWindowName);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
 
     [DllImport("user32.dll")]
     private static extern bool GetWindowRect(IntPtr hWnd, out RECT r);

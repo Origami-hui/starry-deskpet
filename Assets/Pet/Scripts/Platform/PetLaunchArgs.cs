@@ -13,6 +13,15 @@ public static class PetLaunchArgs
 {
     private static readonly string[] Args = Environment.GetCommandLineArgs();
 
+    /// <summary>
+    /// Sign-in auto-start runs hidden in the tray (nothing on screen until the user asks for the
+    /// pet from the tray icon). Manual launches keep the normal visible startup.
+    /// </summary>
+    public static bool SilentStart
+    {
+        get { return Has("-silent") || Has("-tray") || Has("-minimized"); }
+    }
+
     public static bool Has(string flag)
     {
         for (int i = 0; i < Args.Length; i++)

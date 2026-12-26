@@ -112,6 +112,25 @@ public class DevClipPlayer : MonoBehaviour
         }
     }
 
+    /// <summary>
+    /// Release the dev-preview clip when it is the bundle at <paramref name="fullPath"/> so the
+    /// action library can overwrite that file (LoadFromFile keeps the bundle locked).
+    /// </summary>
+    public void ReleaseBundleAt(string fullPath)
+    {
+        if (string.IsNullOrEmpty(fullPath) || string.IsNullOrEmpty(loadedPath)) return;
+        try
+        {
+            if (!string.Equals(Path.GetFullPath(loadedPath), Path.GetFullPath(fullPath),
+                    StringComparison.OrdinalIgnoreCase))
+                return;
+        }
+        catch { return; }
+        if (playing) Stop(out _);
+        UnloadClip();
+        Raise();
+    }
+
     /// <summary>Start playing the loaded clip on the avatar.</summary>
     public bool Play(out string message)
     {

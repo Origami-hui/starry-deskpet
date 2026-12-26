@@ -78,6 +78,7 @@ public class PetHUD : MonoBehaviour
     void Start()
     {
         config = PetConfig.Load();
+        PetAutoStart.RepairIfNeeded();
         PetAudio.Apply(config);
         PetAudio.Preload();
 

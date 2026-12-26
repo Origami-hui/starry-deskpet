@@ -88,8 +88,13 @@ public class AvatarMouseTracking : MonoBehaviour
     static extern bool GetClientRect(System.IntPtr hWnd, out WinRect lpRect);
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     static extern bool IsWindow(System.IntPtr hWnd);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(System.IntPtr hWnd, out uint lpdwProcessId);
     [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
     static extern System.IntPtr FindWindowW(string lpClassName, string lpWindowName);
+
+    static int cursorSelfPid;
+    static bool cursorDiagLogged;
 #endif
 
     // Smoothed proximity weight: 1 inside the activation radius, 0 once the cursor has left the
@@ -185,7 +190,7 @@ public class AvatarMouseTracking : MonoBehaviour
     /// </summary>
     Vector2 CursorOnScreen()
     {
-        return ScreenCursor();
+        return ScreenCursor(mainCam);
     }
 
     /// <summary>
@@ -194,37 +199,47 @@ public class AvatarMouseTracking : MonoBehaviour
     /// Shared with PetReachIK: Input.mousePosition stops updating whenever the pointer is over
     /// a transparent (click-through) pixel or outside the compact host window, which is most of
     /// the area around the character. The OS cursor is independent of focus and hit-testing.
+    ///
+    /// basisCamera: the camera whose WorldToScreenPoint results the cursor will be compared
+    /// against. Its pixelWidth x pixelHeight is the projection space; passing it keeps the
+    /// cursor and the bone/body projections on one basis even if Screen.width/height briefly
+    /// lags a host resize or a DPI change that was absorbed in the window procedure.
     /// </summary>
-    public static Vector2 ScreenCursor()
+    public static Vector2 ScreenCursor(Camera basisCamera = null)
     {
         if (Application.isEditor) return Input.mousePosition;
 
 #if UNITY_STANDALONE_WIN
-        // Win32 client coordinates, converted with Unity's own Screen size. This shares the
-        // exact origin and scale of Camera.WorldToScreenPoint (the bone positions), unlike the
+        // Win32 client coordinates, converted with the projection basis. This shares the exact
+        // origin and scale of Camera.WorldToScreenPoint (the bone positions), unlike the
         // UniWindowController windowPosition/cursorPosition pair whose origin is the primary
         // monitor's bottom-left and whose cached X/Y scale drifted whenever the compact host
         // was reshaped (panel expand, taskbar seat, DPI/monitor change) - that drift made the
         // chest reach box miss the visible chest and only hit in one extreme corner.
-        if (cursorHwnd == System.IntPtr.Zero)
-        {
-            cursorHwnd = System.Diagnostics.Process.GetCurrentProcess().MainWindowHandle;
-            if (cursorHwnd == System.IntPtr.Zero) cursorHwnd = FindWindowW("UnityWndClass", null);
-        }
         System.IntPtr hwnd = cursorHwnd;
-        if (hwnd != System.IntPtr.Zero && !IsWindow(hwnd)) cursorHwnd = hwnd = System.IntPtr.Zero;
-        if (hwnd == System.IntPtr.Zero)
-        {
-            cursorHwnd = hwnd = System.Diagnostics.Process.GetCurrentProcess().MainWindowHandle;
-            if (hwnd == System.IntPtr.Zero) cursorHwnd = hwnd = FindWindowW("UnityWndClass", null);
-        }
+        if (!IsOwnPlayerWindow(hwnd)) cursorHwnd = hwnd = ResolveCursorWindow();
         if (hwnd != System.IntPtr.Zero &&
             GetCursorPos(out WinPoint p) && ScreenToClient(hwnd, ref p) &&
             GetClientRect(hwnd, out WinRect cr))
         {
             float cw = cr.Right - cr.Left, ch = cr.Bottom - cr.Top;
             if (cw >= 50f && ch >= 50f && cw <= 20000f && ch <= 20000f)
-                return new Vector2(p.X * Screen.width / cw, (ch - p.Y) * Screen.height / ch);
+            {
+                float sw = Mathf.Max(1, Screen.width), sh = Mathf.Max(1, Screen.height);
+                if (basisCamera != null)
+                {
+                    int pw = basisCamera.pixelWidth, ph = basisCamera.pixelHeight;
+                    if (pw >= 50 && ph >= 50) { sw = pw; sh = ph; }
+                }
+                if (!cursorDiagLogged)
+                {
+                    cursorDiagLogged = true;
+                    Debug.Log("[ScreenCursor] window=0x" + hwnd.ToInt64().ToString("X") +
+                              " client=" + cw + "x" + ch + " screen=" + Screen.width + "x" + Screen.height +
+                              " cam=" + sw + "x" + sh);
+                }
+                return new Vector2(p.X * sw / cw, (ch - p.Y) * sh / ch);
+            }
         }
 #endif
         var ctrl = UniWindowController.current;
@@ -232,6 +247,40 @@ public class AvatarMouseTracking : MonoBehaviour
         return (UniWindowController.GetCursorPosition() - ctrl.windowPosition) *
                Mathf.Clamp(Screen.height / Mathf.Max(1f, ctrl.clientSize.y), 0.25f, 4f);
     }
+
+#if UNITY_STANDALONE_WIN
+    /// <summary>True when h is a living top-level window owned by THIS process.</summary>
+    static bool IsOwnPlayerWindow(System.IntPtr h)
+    {
+        if (h == System.IntPtr.Zero || !IsWindow(h)) return false;
+        if (cursorSelfPid == 0) cursorSelfPid = System.Diagnostics.Process.GetCurrentProcess().Id;
+        uint pid;
+        GetWindowThreadProcessId(h, out pid);
+        return pid == (uint)cursorSelfPid;
+    }
+
+    /// <summary>
+    /// Resolve the player's own window and never another Unity application's window:
+    /// FindWindowW("UnityWndClass", null) returns the first match on the whole desktop, which
+    /// at sign-in can be a second Unity app that auto-started alongside the pet. Latching that
+    /// handle mapped every cursor position into the wrong rectangle for the rest of the
+    /// session, so head/eye tracking and the chest reach both stopped responding while drag
+    /// and edge-cling (which never use this cursor) kept working.
+    /// </summary>
+    static System.IntPtr ResolveCursorWindow()
+    {
+        // 1) The window PetClickThrough subclassed is by definition our player window.
+        System.IntPtr h = PetClickThrough.HookedWindow;
+        if (IsOwnPlayerWindow(h)) return h;
+        // 2) Same lookup the layout uses, accepted only when it belongs to this process.
+        h = FindWindowW("UnityWndClass", null);
+        if (IsOwnPlayerWindow(h)) return h;
+        // 3) Process.MainWindowHandle, validated against a hidden helper window as well.
+        h = System.Diagnostics.Process.GetCurrentProcess().MainWindowHandle;
+        if (IsOwnPlayerWindow(h)) return h;
+        return System.IntPtr.Zero;
+    }
+#endif
 
     /// <summary>Head/hips screen projection done once per frame and shared by AimSpan, the
     /// range probe and TryGetAim.</summary>

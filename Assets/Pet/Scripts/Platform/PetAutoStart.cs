@@ -43,6 +43,24 @@ public static class PetAutoStart
         }
     }
 
+    /// <summary>
+    /// Command line for the Run value. SplashLauncher takes no extra flags (it adds the popup
+    /// / monitor arguments itself). Launched directly, the player must be told to create the
+    /// borderless popup window up front: without -popupwindow Unity first creates a framed
+    /// window at its own default size/placement and PetWindowLayout only strips the frame
+    /// afterwards, which is exactly the sign-in path that left the pet's screen metrics and
+    /// cursor mapping inconsistent while a normal launch (same borderless window from frame 0)
+    /// was fine.
+    /// </summary>
+    public static string CommandLine(string exe)
+    {
+        if (string.IsNullOrEmpty(exe)) return "";
+        string cmd = "\"" + exe + "\"";
+        if (exe.EndsWith("StarryDeskPet.exe", StringComparison.OrdinalIgnoreCase))
+            cmd += " -popupwindow -screen-fullscreen 0";
+        return cmd;
+    }
+
     /// <summary>Writes or removes the Run entry. Returns false when the registry write failed.</summary>
     public static bool Apply(bool enabled)
     {
@@ -55,8 +73,9 @@ public static class PetAutoStart
                 {
                     string exe = ExecutablePath();
                     if (string.IsNullOrEmpty(exe)) return false;
-                    key.SetValue(ValueName, "\"" + exe + "\"", Microsoft.Win32.RegistryValueKind.String);
-                    Debug.Log("[AutoStart] enabled -> " + exe);
+                    string cmd = CommandLine(exe);
+                    key.SetValue(ValueName, cmd, Microsoft.Win32.RegistryValueKind.String);
+                    Debug.Log("[AutoStart] enabled -> " + cmd);
                 }
                 else
                 {
@@ -70,6 +89,37 @@ public static class PetAutoStart
         {
             Debug.LogWarning("[AutoStart] failed: " + e.Message);
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Keep an existing sign-in entry in step with this executable: an entry left by an older
+    /// build (bare player path without the popup flags, or pointing at a folder that now has
+    /// SplashLauncher beside the player) is rewritten once on startup. Never creates an entry
+    /// the user did not ask for.
+    /// </summary>
+    public static void RepairIfNeeded()
+    {
+        try
+        {
+            using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey, true))
+            {
+                if (key == null) return;
+                string cur = key.GetValue(ValueName, null) as string;
+                if (string.IsNullOrEmpty(cur)) return;
+                string exe = ExecutablePath();
+                if (string.IsNullOrEmpty(exe)) return;
+                string want = CommandLine(exe);
+                if (string.Equals(cur.Trim(), want, StringComparison.OrdinalIgnoreCase)) return;
+                // Only touch an entry that still starts this folder's player; leave anything else.
+                if (cur.IndexOf(Path.GetFileName(exe), StringComparison.OrdinalIgnoreCase) < 0) return;
+                key.SetValue(ValueName, want, Microsoft.Win32.RegistryValueKind.String);
+                Debug.Log("[AutoStart] repaired Run entry -> " + want + " (was " + cur + ")");
+            }
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning("[AutoStart] repair failed: " + e.Message);
         }
     }
 }

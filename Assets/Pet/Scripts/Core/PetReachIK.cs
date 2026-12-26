@@ -84,7 +84,7 @@ public class PetReachIK : MonoBehaviour
     // transparent pixels and stops receiving mouse moves as soon as the pointer leaves it, so
     // Unity's reading froze right where the reach zone lives (most visible on the side of the
     // pet parked against the screen edge, where the host's pad is cut off).
-    private Vector2 MousePos { get { return useDebugMouse ? debugMouse : AvatarMouseTracking.ScreenCursor(); } }
+    private Vector2 MousePos { get { return useDebugMouse ? debugMouse : AvatarMouseTracking.ScreenCursor(mainCam); } }
 
     public float LeftWeight { get { return leftWeight; } }
     public float RightWeight { get { return rightWeight; } }

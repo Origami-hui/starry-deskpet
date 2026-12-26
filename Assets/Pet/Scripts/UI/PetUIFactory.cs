@@ -1114,6 +1114,50 @@ public static class PetUIFactory
         return contentRt;
     }
 
+    /// <summary>
+    /// A thin vertical scrollbar in the same style as <see cref="Scroll"/>'s bar, for an
+    /// embedded scroll view (e.g. the height-capped process card). It is anchored to the right
+    /// edge of <paramref name="parent"/>; add it AFTER the viewport as a sibling so it draws on
+    /// top of the content, then assign it to the ScrollRect's verticalScrollbar.
+    /// </summary>
+    public static Scrollbar VerticalScrollbar(Transform parent, float width = 4f,
+                                               float rightInset = 2f, float verticalInset = 0f)
+    {
+        var sbGo = new GameObject("Scrollbar", typeof(RectTransform), typeof(Image), typeof(Scrollbar));
+        sbGo.transform.SetParent(parent, false);
+        var sbTrack = RoundedGraphic(sbGo, 3, new Color(0.067f, 0.067f, 0.102f, 0.05f));
+        var sbRt = (RectTransform)sbGo.transform;
+        sbRt.anchorMin = new Vector2(1f, 0f);
+        sbRt.anchorMax = new Vector2(1f, 1f);
+        sbRt.pivot = new Vector2(1f, 0.5f);
+        sbRt.sizeDelta = new Vector2(width, -2f * verticalInset);
+        sbRt.anchoredPosition = new Vector2(-rightInset, 0f);
+
+        var slideArea = new GameObject("Sliding Area", typeof(RectTransform));
+        slideArea.transform.SetParent(sbGo.transform, false);
+        Stretch((RectTransform)slideArea.transform, 0f, 0f, 0f, 0f);
+
+        var handleGo = new GameObject("Handle", typeof(RectTransform));
+        handleGo.transform.SetParent(slideArea.transform, false);
+        var handleImg = RoundedGraphic(handleGo, 3, new Color(0.067f, 0.067f, 0.102f, 0.24f));
+        var handleRt = (RectTransform)handleGo.transform;
+        handleRt.anchorMin = Vector2.zero;
+        handleRt.anchorMax = Vector2.one;
+        handleRt.offsetMin = Vector2.zero;
+        handleRt.offsetMax = Vector2.zero;
+
+        var sb = sbGo.GetComponent<Scrollbar>();
+        sb.handleRect = handleRt;
+        sb.targetGraphic = handleImg;
+        sb.direction = Scrollbar.Direction.BottomToTop;
+
+        var hover = sbGo.AddComponent<PetScrollbarHover>();
+        hover.Setup(sbRt, sbTrack, handleImg, width, width + 3f,
+            KeyFlat(new Color(0.067f, 0.067f, 0.102f, 0.11f)),
+            KeyFlat(new Color(0.067f, 0.067f, 0.102f, 0.46f)));
+        return sb;
+    }
+
     // ---- layout helpers ----------------------------------------------------
     public static LayoutElement Height(GameObject go, float height, float preferedWidth = -1f)
     {

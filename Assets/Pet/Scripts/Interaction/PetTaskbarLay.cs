@@ -404,23 +404,27 @@ public sealed class PetTaskbarLay : MonoBehaviour
             return;
         }
 
-        // One authoritative re-seat once the entry transition has fully finished. SeatNow
-        // measures the real settled pose and snaps the offset, so a slightly high first seat
-        // cannot stay frozen just because the entry blend was timed a frame too early.
-        // The lying clip (BETA_PET_WINDOW_LAY) keeps drifting up ~13 px for about a second
-        // after the entry blend as its motion smoothing settles. Snapping the seat at +0.35 s
-        // therefore lands ~11 px too low, and the next snap at +0.65 s visibly bounces the
-        // body up. Wait longer before the first lying-clip check and ease late corrections
-        // instead of snapping them, while upright seated clips keep the original fast path.
+        // One authoritative re-seat once the entry transition has fully finished for UPRIGHT
+        // seated clips: their anchor is the Hips bone, which does not move in the clip, so a
+        // re-probe is free and simply confirms the same offset.
+        //
+        // The lying clip (BETA_PET_WINDOW_LAY) is different and must NOT be re-probed: its
+        // torso-only silhouette still varies over the 20 s loop (arms / hands / hair and any
+        // hips-weighted skirt fold keep moving), so every later SeatNow measures a different
+        // "underside" and eases the whole body up or down a second after it lay down - the
+        // "rose again after a moment" the user sees now and then. The lying seat is calibrated
+        // ONCE on the settled frame and from then on the Hips-bone lock (FollowLockedHips)
+        // holds the pelvis at that exact height for the whole loop, exactly like the seated
+        // clips hold their own Hips anchor. So prone gets zero post-settle checks.
         bool prone = !IsSeatedLayIndex(activeLayIndex);
-        int maxPostChecks = prone ? 4 : 2;
+        int maxPostChecks = prone ? 0 : 2;
         if (laySeated && postSettleChecks < maxPostChecks && Time.unscaledTime >= postSettleCheckAt)
         {
-            if (SeatNow(layout, prone))
+            if (SeatNow(layout, false))
             {
                 postSettleChecks++;
                 postSettleCheckAt = postSettleChecks < maxPostChecks
-                    ? Time.unscaledTime + (prone ? 0.5f : 0.3f)
+                    ? Time.unscaledTime + 0.3f
                     : float.PositiveInfinity;
                 laySeated = true;
                 layAlignAt = float.PositiveInfinity;

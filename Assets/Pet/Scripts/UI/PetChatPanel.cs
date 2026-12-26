@@ -89,6 +89,7 @@ public class PetChatPanel
         public RectTransform ScrollHost;     // capped scroll box (shown only while expanded)
         public RectTransform Body;           // content inside the scroll viewport
         public PetTraceScroll Scroll;
+        public RectTransform HeaderRow;      // the clickable header line (kept fixed while expanding)
         public Text HeaderText;
         public int Reasoning, ToolCall, ToolResult, Status, Error;
         // Last tool that was called, so the collapsed header can say what is running right now.
@@ -611,7 +612,7 @@ public class PetChatPanel
         }
         foreach (var b in traceBlocks)
         {
-            b.Root = null; b.ScrollHost = null; b.Body = null; b.Scroll = null;
+            b.Root = null; b.ScrollHost = null; b.Body = null; b.Scroll = null; b.HeaderRow = null;
             b.HeaderText = null; b.ReasoningDetailLabel = null;
         }
         foreach (Transform child in logContent) DestroyGo(child.gameObject);
@@ -900,6 +901,7 @@ public class PetChatPanel
             ht.alignment = TextAnchor.MiddleLeft;
             PetUIFactory.Stretch((RectTransform)ht.transform, 9f, 2f, 8f, 2f);
         }
+        block.HeaderRow = (RectTransform)header.transform;
         block.HeaderText = ht;
 
         // Capped scroll box: the expanded trace card never grows past TraceBodyMaxHeight; the
@@ -931,7 +933,7 @@ public class PetChatPanel
         bodyRt.offsetMin = Vector2.zero;
         bodyRt.offsetMax = Vector2.zero;
         var bl = body.GetComponent<VerticalLayoutGroup>();
-        bl.padding = new RectOffset(4, 4, 2, 2);
+        bl.padding = new RectOffset(4, 10, 2, 2);
         bl.spacing = 6f;
         bl.childControlHeight = true;
         bl.childControlWidth = true;
@@ -950,6 +952,11 @@ public class PetChatPanel
         scroll.movementType = ScrollRect.MovementType.Clamped;
         scroll.scrollSensitivity = 60f;
         scroll.inertia = false;
+        // Slim bar on the right edge of the capped box; shown only while the body overflows.
+        var traceBar = PetUIFactory.VerticalScrollbar(box.transform, 4f, 2f, 2f);
+        scroll.verticalScrollbar = traceBar;
+        scroll.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.AutoHide;
+        scroll.verticalScrollbarSpacing = 0f;
 
         block.Scroll = scroll;
         block.ScrollHost = (RectTransform)box.transform;
@@ -1010,6 +1017,16 @@ public class PetChatPanel
 
     private void ToggleTrace(TraceBlock block)
     {
+        // Expanding/collapsing changes the card's height in the middle of the log. The header the
+        // user just clicked must stay exactly where it is on screen and the body unfolds below
+        // it - never let a layout shift or a scroll-to-bottom drag that line up under the cursor.
+        // Anchor on the HEADER ROW (not the card: the card's pivot is its centre, so its own
+        // position moves by half the height change when it grows).
+        bool anchored = logScroll != null && logScroll.viewport != null && block.HeaderRow != null;
+        Vector2 beforeLocal = anchored
+            ? (Vector2)logScroll.viewport.InverseTransformPoint(block.HeaderRow.position)
+            : Vector2.zero;
+
         block.Expanded = !block.Expanded;
         if (block.ScrollHost != null) block.ScrollHost.gameObject.SetActive(block.Expanded);
         if (block.Expanded && block.Scroll != null)
@@ -1018,7 +1035,34 @@ public class PetChatPanel
             block.Scroll.verticalNormalizedPosition = 1f;   // read from the top of the process
         }
         UpdateTraceHeader(block);
-        ScrollToBottom();
+        if (anchored) KeepLogAnchor(block.HeaderRow, beforeLocal);
+    }
+
+    /// <summary>
+    /// Reflows the chat log after a process card expanded/collapsed, then nudges the log's
+    /// content so <paramref name="target"/> sits at the same viewport-local Y it had before
+    /// (<paramref name="beforeLocal"/>), clamped to the scrollable range. Keeps the clicked
+    /// header line in place while its body grows or shrinks beneath it.
+    /// </summary>
+    private void KeepLogAnchor(RectTransform target, Vector2 beforeLocal)
+    {
+        if (logScroll == null || logScroll.viewport == null || logContent == null || target == null) return;
+        Canvas.ForceUpdateCanvases();
+        LayoutRebuilder.ForceRebuildLayoutImmediate(logContent);
+        Canvas.ForceUpdateCanvases();
+        Vector2 after = logScroll.viewport.InverseTransformPoint(target.position);
+        float dy = after.y - beforeLocal.y;   // canvas units, positive = the header drifted upward
+        if (Mathf.Abs(dy) > 0.1f)
+        {
+            Vector2 p = logContent.anchoredPosition;
+            p.y -= dy;
+            logContent.anchoredPosition = p;
+            LayoutRebuilder.ForceRebuildLayoutImmediate(logContent);
+        }
+        float maxScroll = Mathf.Max(0f, logContent.rect.height - logScroll.viewport.rect.height);
+        Vector2 q = logContent.anchoredPosition;
+        q.y = Mathf.Clamp(q.y, 0f, maxScroll);
+        logContent.anchoredPosition = q;
     }
 
     private void UpdateTraceHeader(TraceBlock block)

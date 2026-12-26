@@ -601,8 +601,13 @@ public class PetSettingsPanel : MonoBehaviour
         // DSH 大脑独立配置弹窗（Key / 模型），与对话 API 完全分开。
         dshEditor = root.gameObject.AddComponent<PetDshConfigEditor>();
         dshEditor.Build(root);
+        dshEditor.OwnerConfig = config;
         dshEditor.OnCommit = CommitDshConfig;
         dshEditor.OnToolsCommit = CommitDshTools;
+        dshEditor.OnRestartDsh = () =>
+        {
+            if (chat != null && !chat.IsStreaming) chat.ApplyConfig(config);
+        };
 
         // 对话 API 配置弹窗（服务商 / 模型 / Key / 地址），仅「大脑 = 无」时由配置按钮打开。
         apiEditor = root.gameObject.AddComponent<PetApiConfigEditor>();
@@ -2110,7 +2115,12 @@ public class PetSettingsPanel : MonoBehaviour
             return;
         }
         if (wechatPanel == null) { Notify("微信绑定面板未就绪"); return; }
-        if (PetWeChatHost.Instance != null) PetWeChatHost.Instance.ApplyConfig(config);
+        if (PetWeChatHost.Instance != null)
+        {
+            // 未绑定账号时 sidecar 是按需启动的：进入绑定流程才拉起，并在 Ready 后自动开始扫码。
+            PetWeChatHost.Instance.EnsureStartedForBinding();
+            Notify("正在准备微信服务，稍等片刻会出现二维码…");
+        }
         if (PetWeChatMirror.Instance != null) PetWeChatMirror.Instance.ApplyConfig(config);
         wechatPanel.Open();
     }

@@ -811,9 +811,13 @@ public class AvatarAnimatorController : MonoBehaviour
             {
                 ab = AssetBundle.LoadFromFile(path);
                 if (ab == null) return null;
-                sitLoopBundles[key] = ab;
             }
             var clips = ab.LoadAllAssets<AnimationClip>();
+            // Clip extracted -> drop the bundle container (Unload(false) keeps the clip asset).
+            if (!sitLoopBundles.ContainsKey(key))
+            {
+                try { ab.Unload(false); } catch { }
+            }
             if (clips == null || clips.Length == 0) return null;
             AnimationClip pick = null;
             for (int i = 0; i < clips.Length; i++)

@@ -21,6 +21,7 @@ public class PetHUD : MonoBehaviour
     private PetChatPanel chatPanel;
     private PetHistoryPanel historyPanel;
     private PetSettingsPanel settingsPanel;
+    private PetSkillsPanel skillsPanel;
     private PetWindowLayout layout;
     private PetWindowZoom zoom;
     private Text hudText;
@@ -175,6 +176,13 @@ public class PetHUD : MonoBehaviour
         settingsPanel.Build(canvas.transform, config, chat);
         settingsPanel.OnApplied += OnConfigApplied;
         settingsPanel.OnNotify += msg => ShowHud(msg, 2.2f);
+
+        // 技能面板（主菜单第三个按钮）：查看/新建/导入/启停技能，点「使用」跳到最近可写会话并预填 /技能名。
+        skillsPanel = gameObject.AddComponent<PetSkillsPanel>();
+        skillsPanel.Build(canvas.transform, config, chat);
+        skillsPanel.OnUseSkill = OnUseSkill;
+        skillsPanel.OnConfigChanged = OnSkillsConfigChanged;
+        skillsPanel.OnNotify = msg => ShowHud(msg, 2.2f);
 
         // On-demand DSH runtime: surface download completion/failure to the user even when the
         // settings/card is closed (e.g. the download was kicked off by enabling DSH).
@@ -865,6 +873,7 @@ public class PetHUD : MonoBehaviour
 
         bool panelOpen = (chatPanel != null && chatPanel.IsVisible) ||
                          (settingsPanel != null && settingsPanel.IsVisible) ||
+                         (skillsPanel != null && skillsPanel.IsVisible) ||
                          (historyPanel != null && historyPanel.IsVisible);
 
         // Panels own the host transition now: they call SetExpanded before making themselves
@@ -952,6 +961,7 @@ public class PetHUD : MonoBehaviour
 
         if (chatPanel != null && chatPanel.IsVisible) chatPanel.ShiftByScreen(travelPx);
         if (settingsPanel != null && settingsPanel.IsVisible) settingsPanel.ShiftByScreen(travelPx);
+        if (skillsPanel != null && skillsPanel.IsVisible) skillsPanel.ShiftByScreen(travelPx);
         if (historyPanel != null && historyPanel.IsVisible) historyPanel.ShiftByScreen(travelPx);
     }
 
@@ -1001,7 +1011,7 @@ public class PetHUD : MonoBehaviour
         topBar.anchorMin = new Vector2(0.5f, 0.5f);
         topBar.anchorMax = new Vector2(0.5f, 0.5f);
         topBar.pivot = new Vector2(0f, 0.5f);
-        topBar.sizeDelta = new Vector2(MenuBtnW, MenuBtnH * 2f + MenuGap);
+        topBar.sizeDelta = new Vector2(MenuBtnW, MenuBtnH * 3f + MenuGap * 2f);
 
         var barLayout = bar.GetComponent<VerticalLayoutGroup>();        barLayout.spacing = MenuGap;
         barLayout.childControlHeight = true;
@@ -1022,6 +1032,7 @@ public class PetHUD : MonoBehaviour
             // Hide the other panel WITHOUT resizing the host: a Show(false) here would cancel
             // the EnterHost that chatPanel.Show(true) just started, leaving no panel on screen.
             settingsPanel.HideWithoutLayout();
+            if (skillsPanel != null) skillsPanel.HideWithoutLayout();
             chatPanel.Show(true);
             chatPanel.FocusInput();
         }, 12, Color.white, PetUIFactory.TextMain, 13, PetUIFactory.BorderColor);
@@ -1030,10 +1041,23 @@ public class PetHUD : MonoBehaviour
         chatLe.preferredHeight = MenuBtnH;
         chatLe.flexibleHeight = 0f;
 
+        var skillsBtn = PetUIFactory.Btn(bar.transform, "技能", () =>
+        {
+            HideMenu();
+            chatPanel.HideWithoutLayout();
+            settingsPanel.HideWithoutLayout();
+            if (skillsPanel != null) skillsPanel.Show(true);
+        }, 12, Color.white, PetUIFactory.TextMain, 13, PetUIFactory.BorderColor);
+        PetUIFactory.AddShadow(skillsBtn.targetGraphic, 0.16f, -2f);
+        var skillsLe = skillsBtn.gameObject.AddComponent<LayoutElement>();
+        skillsLe.preferredHeight = MenuBtnH;
+        skillsLe.flexibleHeight = 0f;
+
         var settingsBtn = PetUIFactory.Btn(bar.transform, "设置", () =>
         {
             HideMenu();
             chatPanel.HideWithoutLayout();
+            if (skillsPanel != null) skillsPanel.HideWithoutLayout();
             settingsPanel.Show(true);
         }, 12, Color.white, PetUIFactory.TextMain, 13, PetUIFactory.BorderColor);
         PetUIFactory.AddShadow(settingsBtn.targetGraphic, 0.16f, -2f);
@@ -1109,6 +1133,7 @@ public class PetHUD : MonoBehaviour
     {
         return (chatPanel != null && chatPanel.IsVisible) ||
                (settingsPanel != null && settingsPanel.IsVisible) ||
+               (skillsPanel != null && skillsPanel.IsVisible) ||
                (historyPanel != null && historyPanel.IsVisible);
     }
 
@@ -1116,6 +1141,7 @@ public class PetHUD : MonoBehaviour
     {
         if (chatPanel != null && chatPanel.ContainsScreenPoint(screenPoint)) return true;
         if (settingsPanel != null && settingsPanel.ContainsScreenPoint(screenPoint)) return true;
+        if (skillsPanel != null && skillsPanel.ContainsScreenPoint(screenPoint)) return true;
         if (historyPanel != null && historyPanel.ContainsScreenPoint(screenPoint)) return true;
         return false;
     }
@@ -1138,6 +1164,7 @@ public class PetHUD : MonoBehaviour
     {
         if (chatPanel != null && chatPanel.IsVisible) chatPanel.Show(false);
         if (settingsPanel != null && settingsPanel.IsVisible) settingsPanel.Show(false);
+        if (skillsPanel != null && skillsPanel.IsVisible) skillsPanel.Show(false);
         if (historyPanel != null && historyPanel.IsVisible) historyPanel.Show(false);
     }
 
@@ -1566,7 +1593,30 @@ public class PetHUD : MonoBehaviour
     {
         if (chatPanel == null) return;
         settingsPanel.HideWithoutLayout();
+        if (skillsPanel != null) skillsPanel.HideWithoutLayout();
         chatPanel.Show(true);
+    }
+
+    /// <summary>技能面板点「使用」：跳到最近可写会话，打开对话面板并预填 /技能名 。</summary>
+    private void OnUseSkill(PetSkill skill)
+    {
+        if (skill == null || chatPanel == null || chat == null) return;
+        if (skillsPanel != null) skillsPanel.HideWithoutLayout();
+        if (settingsPanel != null) settingsPanel.HideWithoutLayout();
+        chat.OpenLatestWritableConversation();
+        chatPanel.Show(true);
+        chatPanel.BeginSkill(skill.Name);
+        ShowHud("已选择技能 " + skill.Name + "，输入你的需求后回车发送", 2.6f);
+    }
+
+    /// <summary>技能面板改了配置（目录 / 启停）：落盘并重建后端（空闲时立即，流式中延后到新会话）。</summary>
+    private void OnSkillsConfigChanged(PetConfig cfg)
+    {
+        if (cfg == null) return;
+        config = cfg;
+        cfg.Normalize();
+        cfg.Save();
+        if (chat != null && !chat.IsStreaming) chat.ApplyConfig(cfg);
     }
 
     /// <summary>
@@ -1606,6 +1656,7 @@ public class PetHUD : MonoBehaviour
         // 手部追踪总开关（设置 → 其他）：立即作用到已挂好的伸手 IK，无需重启。
         handTracking = cfg == null || cfg.interaction == null || cfg.interaction.handTracking;
         if (reach != null) reach.enableReach = handTracking;
+        if (skillsPanel != null) skillsPanel.SetConfig(cfg);
     }
 
     private void OnWeChatIncoming(Conversation conv, ChatMessage msg)

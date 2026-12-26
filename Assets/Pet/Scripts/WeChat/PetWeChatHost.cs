@@ -79,7 +79,13 @@ public class PetWeChatHost : MonoBehaviour
     // Turning the switch off/on or restarting the pet must NOT push the user through the QR
     // flow again while the account is still bound.
     private bool accountBound;
+    // M2 on-demand sidecar: an unbound user does not pay ~200 MB for the IM host at boot.
+    // The sidecar is only started when the user opens the bind flow (EnsureStartedForBinding).
+    private bool bindingStartRequested;
+    private bool deferredForBinding;
     public bool IsBound { get { return BotConnected || botCount > 0 || accountBound; } }
+    /// <summary>Sidecar intentionally not running because no WeChat account is bound yet.</summary>
+    public bool DeferredForBinding { get { return deferredForBinding; } }
 
     /// <summary>Reads dsh-im's persisted account list (survives sidecar restarts / toggles).</summary>
     public static bool HasStoredBinding()
@@ -181,6 +187,15 @@ public class PetWeChatHost : MonoBehaviour
             Stop();
             return;
         }
+        // 未绑定微信账号：不常驻 ~200 MB 的 sidecar，等用户点「绑定微信」时再按需启动。
+        if (!accountBound && !bindingStartRequested)
+        {
+            if (Phase != WeChatHostPhase.Disabled || !deferredForBinding) Stop();
+            deferredForBinding = true;
+            Bump();
+            return;
+        }
+        deferredForBinding = false;
         string fp = BuildFingerprint(cfg);
         if (Phase == WeChatHostPhase.Preparing || Phase == WeChatHostPhase.Starting ||
             Phase == WeChatHostPhase.Ready)
@@ -191,6 +206,51 @@ public class PetWeChatHost : MonoBehaviour
         fingerprint = fp;
         if (startRoutine != null) StopCoroutine(startRoutine);
         startRoutine = StartCoroutine(StartRoutine());
+    }
+
+    /// <summary>
+    /// Start the sidecar on demand for the bind flow (unbound users), then automatically begin
+    /// provisioning once it is Ready. Already-running / already-ready hosts just provision.
+    /// </summary>
+    public void EnsureStartedForBinding()
+    {
+        bindingStartRequested = true;
+        deferredForBinding = false;
+        if (Phase == WeChatHostPhase.Ready)
+        {
+            StartProvisioning();
+            return;
+        }
+        var cfg = config != null ? config : PetConfig.Load();
+        if (cfg == null || !cfg.BrainEnabled || cfg.wechat == null || !cfg.wechat.enabled)
+        {
+            SetProvision("failed", "请先启用 DSH 智能体并打开「远程聊天（微信）」");
+            return;
+        }
+        config = cfg;
+        if (Phase != WeChatHostPhase.Preparing && Phase != WeChatHostPhase.Starting)
+        {
+            if (startRoutine != null) StopCoroutine(startRoutine);
+            fingerprint = BuildFingerprint(cfg);
+            startRoutine = StartCoroutine(StartRoutine());
+        }
+        StartCoroutine(ProvisionWhenReadyRoutine());
+    }
+
+    private IEnumerator ProvisionWhenReadyRoutine()
+    {
+        float deadline = Time.realtimeSinceStartup + 120f;
+        while ((Phase == WeChatHostPhase.Preparing || Phase == WeChatHostPhase.Starting) &&
+               Time.realtimeSinceStartup < deadline)
+            yield return null;
+        if (Phase == WeChatHostPhase.Ready)
+        {
+            StartProvisioning();
+        }
+        else if (Phase == WeChatHostPhase.Error)
+        {
+            SetProvision("failed", string.IsNullOrEmpty(LastError) ? "微信服务启动失败" : LastError);
+        }
     }
 
     public void Stop()
@@ -212,6 +272,8 @@ public class PetWeChatHost : MonoBehaviour
         proactiveGuidance = "";
         proactiveContextRoutine = null;
         accountBound = HasStoredBinding();
+        bindingStartRequested = false;
+        deferredForBinding = false;
         BotConnected = false;   // refreshed by the status loop below, not reset to "unbound"
         BotState = "";
         botId = "";
@@ -293,7 +355,8 @@ public class PetWeChatHost : MonoBehaviour
     {
         switch (Phase)
         {
-            case WeChatHostPhase.Disabled: return "未启用";
+            case WeChatHostPhase.Disabled:
+                return deferredForBinding ? "未绑定 · 点「绑定微信」时再启动服务" : "未启用";
             case WeChatHostPhase.Preparing: return "正在准备…";
             case WeChatHostPhase.Starting: return "正在启动…";
             case WeChatHostPhase.Error: return "服务异常";
@@ -413,6 +476,8 @@ public class PetWeChatHost : MonoBehaviour
         }
 
         accountBound = HasStoredBinding();
+        bindingStartRequested = false;
+        deferredForBinding = false;
         Phase = WeChatHostPhase.Ready;
         PrepareHint = null;
         LastError = null;

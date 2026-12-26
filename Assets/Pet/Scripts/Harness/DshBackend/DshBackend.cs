@@ -35,6 +35,14 @@ public class DshBackend : MonoBehaviour, IHarnessBackend
     private bool pendingProactive;   // 主动搭话：排队的这一轮是桌宠自己开口的
     private float retryAt = -1f;
     private int failures;
+    // Idle shutdown: the Node runtime costs ~190 MB; after DshIdleStopMinutes without a turn
+    // (and with no turn in flight / handshake pending) it is stopped and the next Send lazily
+    // starts + resumes the persisted session. idleStopped keeps Update from treating that
+    // deliberate exit as a runtime failure.
+    private float lastActiveAt;
+    private bool inFlight;
+    private bool idleStopped;
+    private int idleStopSeconds;
 
     public string Id { get { return "dsh"; } }
     public string DisplayName { get { return "DSH 智能体"; } }
@@ -53,7 +61,7 @@ public class DshBackend : MonoBehaviour, IHarnessBackend
             if (!initialized || failures >= 3) return false;
             // A lazy backend is available before its process exists; EnsureStarted() spawns it
             // on the first turn. Once spawned, the normal liveness check applies.
-            return lazyStart || (runtime != null && runtime.IsRunning);
+            return lazyStart || idleStopped || (runtime != null && runtime.IsRunning);
         }
     }
 
@@ -70,6 +78,10 @@ public class DshBackend : MonoBehaviour, IHarnessBackend
         failures = 0;
         retryAt = -1f;
         lazyStart = ctx.DshLazyStart;
+        idleStopSeconds = Mathf.Max(0, ctx.DshIdleStopMinutes) * 60;
+        lastActiveAt = Time.realtimeSinceStartup;
+        inFlight = false;
+        idleStopped = false;
 
         string dir = PetDshRuntime.ResolveDir(ctx.DshRuntimeDir);
 
@@ -106,7 +118,7 @@ public class DshBackend : MonoBehaviour, IHarnessBackend
         bool started = runtime.Start(dir, ctx.DshHomeDir, dshKey, ctx.PermissionMode,
             BuildPersona(ctx.SystemPrompt),
             ctx.ToolsEnabled ? ToolRegistry.ToMcpToolsJson() : null,
-            ctx.PythonPath);
+            ctx.PythonPath, ctx.SkillsEnabled ? ctx.SkillsRoot : null, ctx.SkillsDisabled);
         if (!started)
         {
             initialized = false;
@@ -117,7 +129,10 @@ public class DshBackend : MonoBehaviour, IHarnessBackend
 
         rpc = new PetDshJsonRpc(runtime.Stdin, runtime.Stdout, msg => Debug.Log(msg));
         bridge = new PetDshSessionBridge(rpc);
-        bridge.Bind(ev => OnEvent?.Invoke(ev));
+        bridge.Bind(OnBridgeEvent);
+        idleStopped = false;
+        inFlight = false;
+        lastActiveAt = Time.realtimeSinceStartup;
         bridge.OnSessionIdChanged += id => ctx.SaveSessionId?.Invoke(id);
         rpc.OnNotification += HandleNotification;
         rpc.OnServerRequest += HandleServerRequest;
@@ -135,9 +150,41 @@ public class DshBackend : MonoBehaviour, IHarnessBackend
 
     private bool EnsureStarted()
     {
-        if (!lazyStart || (runtime != null && runtime.IsRunning)) return true;
-        Debug.Log("[DshBackend] first chat turn: starting deferred DSH runtime…");
+        if (runtime != null && runtime.IsRunning) return true;
+        if (!lazyStart && !idleStopped) return true;
+        Debug.Log(idleStopped
+            ? "[DshBackend] new turn after idle stop: restarting DSH runtime + resuming session…"
+            : "[DshBackend] first chat turn: starting deferred DSH runtime…");
         return StartNow();
+    }
+
+    /// <summary>
+    /// Deliberate idle shutdown (DshIdleStopMinutes without activity): tear the transport down but
+    /// keep the backend initialized and reusable so the next turn restarts + resumes the session.
+    /// idleStopped tells Update()/IsAvailable that a dead process here is NOT a failure.
+    /// </summary>
+    private void StopIdle()
+    {
+        if (runtime == null) return;
+        if (bridge != null) bridge.Unbind();
+        if (rpc != null)
+        {
+            rpc.OnNotification -= HandleNotification;
+            rpc.OnServerRequest -= HandleServerRequest;
+            try { rpc.Notify("shutdown", null); } catch { }
+        }
+        try { runtime.Shutdown(null); } catch { }
+        if (rpc != null) rpc.Dispose();
+        rpc = null;
+        bridge = null;
+        handshakeSent = false;
+        handshakeReady = false;
+        pendingSend = false;
+        pendingText = null;
+        pendingImage = null;
+        inFlight = false;
+        idleStopped = true;
+        failures = 0;
     }
 
     /// <summary>
@@ -206,19 +253,31 @@ public class DshBackend : MonoBehaviour, IHarnessBackend
                     if (!ReferenceEquals(rpc, pending)) return;
                     if (!ok) bridge.SetSession(null);
                     handshakeReady = true;
+                    lastActiveAt = Time.realtimeSinceStartup;
                     FlushPendingSend();
                 });
             else
             {
                 bridge.SetSession(null);
                 handshakeReady = true;
+                lastActiveAt = Time.realtimeSinceStartup;
                 FlushPendingSend();
             }
         });
     }
 
+    private void OnBridgeEvent(HarnessEvent ev)
+    {
+        lastActiveAt = Time.realtimeSinceStartup;
+        if (ev is TurnDoneEvent || ev is ProactiveTurnDoneEvent || ev is BackendErrorEvent ||
+            ev is BackendUnavailableEvent)
+            inFlight = false;
+        OnEvent?.Invoke(ev);
+    }
+
     private void HandleNotification(JObject note)
     {
+        lastActiveAt = Time.realtimeSinceStartup;
         // RPC connectivity signal: session.status / session.event both imply the runtime is alive.
         string method = (string)note["method"];
         if (method == "session.status" || method == "session.event") failures = 0;
@@ -258,7 +317,7 @@ public class DshBackend : MonoBehaviour, IHarnessBackend
 
         if (!runtime.IsRunning)
         {
-            if (initialized) Fail();
+            if (initialized && !idleStopped) Fail();
             return;
         }
 
@@ -274,6 +333,16 @@ public class DshBackend : MonoBehaviour, IHarnessBackend
         {
             retryAt = -1f;
             if (initialized && !runtime.IsRunning) Fail();
+        }
+
+        // Idle shutdown: no turn in flight, handshake complete, and nothing happened for
+        // idleStopSeconds -> free the ~190 MB Node runtime; the next Send restarts + resumes.
+        if (idleStopSeconds > 0 && initialized && !idleStopped && handshakeReady &&
+            !pendingSend && !inFlight && failures == 0 &&
+            Time.realtimeSinceStartup - lastActiveAt >= idleStopSeconds)
+        {
+            Debug.Log("[DshBackend] idle stop after " + idleStopSeconds + "s without activity; freeing runtime memory");
+            StopIdle();
         }
     }
 
@@ -295,6 +364,7 @@ public class DshBackend : MonoBehaviour, IHarnessBackend
         initialized = false;
         handshakeReady = false;
         pendingSend = false;
+        inFlight = false;
         OnEvent?.Invoke(new HarnessTraceEvent(HarnessTraceKind.Error, "DSH 运行时异常", "runtime_error (failures=" + failures + ")"));
         OnEvent?.Invoke(new BackendUnavailableEvent("runtime_error"));
         Debug.LogWarning("[DshBackend] marked unavailable (failures=" + failures + ")");
@@ -305,6 +375,8 @@ public class DshBackend : MonoBehaviour, IHarnessBackend
         if (!IsAvailable) { OnEvent?.Invoke(new BackendUnavailableEvent("not_available")); return; }
         if (!EnsureStarted()) return;
         if (bridge == null) { OnEvent?.Invoke(new BackendUnavailableEvent("not_available")); return; }
+        inFlight = true;
+        lastActiveAt = Time.realtimeSinceStartup;
         if (!handshakeReady)
         {
             // Runtime is spawned but initialize/resume is still in flight: queue this first turn
@@ -362,6 +434,8 @@ public class DshBackend : MonoBehaviour, IHarnessBackend
         initialized = false;
         handshakeReady = false;
         pendingSend = false;
+        inFlight = false;
+        idleStopped = false;
         lazyStart = false;
     }
 

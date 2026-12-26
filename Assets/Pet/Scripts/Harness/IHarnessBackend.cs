@@ -182,6 +182,14 @@ public class HarnessContext
     public string PythonPath = "";
     /// <summary>Defer the SDK runtime launch until the first chat turn (saves ~190 MB while idle).</summary>
     public bool DshLazyStart = true;
+    /// <summary>Minutes of inactivity after which the DSH runtime shuts down (0 = stay resident).
+    /// The next Send lazily starts it again and resumes the same session.</summary>
+    public int DshIdleStopMinutes = 30;
+    /// <summary>Absolute path of the shared skills root (SKILL.md folders), mounted into DSH.</summary>
+    public string SkillsRoot = "";
+    public bool SkillsEnabled = true;
+    /// <summary>Skill names disabled in PetConfig; excluded from DSH's tool-skill plugin.</summary>
+    public List<string> SkillsDisabled = new List<string>();
     public Action<string> SaveSessionId; // callback to persist a (new) session id
     public Action<string, string> Notify; // (title, message) optional UI toast
 }

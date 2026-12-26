@@ -155,6 +155,9 @@ public class PetConfig
     [Header("Tools (function calling / MCP)")]
     public ToolsConfig tools = new ToolsConfig();
 
+    [Header("Skills (SKILL.md folders)")]
+    public SkillsConfig skills = new SkillsConfig();
+
     [Header("TTS")]
     public TTSConfig tts = new TTSConfig();
 
@@ -344,6 +347,9 @@ public class PetConfig
         if (harness == null) harness = new HarnessConfig();
         bool wechatChanged = NormalizeWeChat();
         bool speakUpChanged = NormalizeSpeakUp();
+        bool skillsChanged = NormalizeSkills();
+        if (harness.idleStopMinutes < 0) harness.idleStopMinutes = 0;
+        if (harness.idleStopMinutes > 1440) harness.idleStopMinutes = 1440;
         int contextClean = (contextLimitK == 128 || contextLimitK == 1000) ? contextLimitK : 300;
         bool contextChanged = contextClean != contextLimitK;
         contextLimitK = contextClean;
@@ -384,7 +390,18 @@ public class PetConfig
         }
         harness.backendOrder = clean;
         bool motionChanged = NormalizeMotionLibrary();
-        return changed || motionChanged || wechatChanged || speakUpChanged || contextChanged;
+        return changed || motionChanged || wechatChanged || speakUpChanged || contextChanged || skillsChanged;
+    }
+
+    private bool NormalizeSkills()
+    {
+        bool changed = false;
+        if (skills == null) { skills = new SkillsConfig(); changed = true; }
+        string r = (skills.rootDir ?? "").Trim();
+        if (r != (skills.rootDir ?? "")) { skills.rootDir = r; changed = true; }
+        if (skills.maxBodyChars < 1000) { skills.maxBodyChars = 1000; changed = true; }
+        if (skills.maxBodyChars > 32000) { skills.maxBodyChars = 32000; changed = true; }
+        return changed;
     }
 
     /// <summary>
@@ -712,6 +729,20 @@ public class HarnessConfig
     public bool lazyStart = true;
     [DefaultValue(""), JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
     public string pythonPath = "";      // explicit Python exe for the MCP bridge; empty => auto-detect
+    /// <summary>Idle shutdown for the DSH runtime: 0 = keep resident, default 30 minutes. The next
+    /// chat turn (or any backend Send) lazily starts it again and resumes the same session.</summary>
+    [DefaultValue(30), JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+    public int idleStopMinutes = 30;
+}
+
+[Serializable]
+public class SkillsConfig
+{
+    public bool enabled = true;
+    [DefaultValue(""), JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+    public string rootDir = "";
+    public bool injectCatalog = true;
+    public int maxBodyChars = 8000;
 }
 
 /// <summary>One saved LLM provider preset. Fields mirror the OpenAI-compatible contract.</summary>

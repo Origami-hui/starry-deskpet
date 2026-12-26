@@ -23,7 +23,9 @@ public static class ToolRegistry
     {
         Emotion,   // set_emotion -> TurnDoneEvent(mood) -> OnMood -> VRM blendshape + trigger
         Motion,    // play_motion -> ActionRequestedEvent("play_motion")
-        Memory     // remember_memory / recall_memory -> PetMemoryStore (no presentation effect)
+        Memory,    // remember_memory / recall_memory -> PetMemoryStore (no presentation effect)
+        Skill,     // save_skill / use_skill -> PetSkillStore (persistentDataPath/skills)
+        Calendar   // create_calendar_event -> PetCalendarTodo (.ics + default calendar app)
     }
 
     public class Definition
@@ -154,6 +156,46 @@ public static class ToolRegistry
               ""required"": [""id"", ""pinned""]
             }",
             Effect.Memory),
+        new Definition(
+            "save_skill",
+            "把一套可复用的做法保存成桌宠的技能（SKILL.md，保存到桌宠的技能目录，之后用户可以用 /技能名 调用，也可以在技能面板里查看和编辑）。只在用户明确同意「把这个记成技能/以后都这么做」或你们一起总结出一套流程时调用。name 必须是小写字母/数字/连字符（kebab-case，如 weekly-report）；description 是一句话说明何时用；instructions 是完整的步骤正文（markdown）；同名技能已存在时需要 overwrite=true。",
+            @"{
+              ""type"": ""object"",
+              ""properties"": {
+                ""name"": { ""type"": ""string"", ""description"": ""技能名（kebab-case，如 weekly-report）"" },
+                ""description"": { ""type"": ""string"", ""description"": ""一句话描述这个技能做什么、什么时候用"" },
+                ""instructions"": { ""type"": ""string"", ""description"": ""技能正文：完整可执行的步骤（markdown）"" },
+                ""when_to_use"": { ""type"": ""string"", ""description"": ""什么情况下该用这个技能（可选）"" },
+                ""overwrite"": { ""type"": ""boolean"", ""description"": ""同名技能已存在时是否覆盖，默认 false"" }
+              },
+              ""required"": [""name"", ""description"", ""instructions""]
+            }",
+            Effect.Skill),
+        new Definition(
+            "use_skill",
+            "读取一个已保存技能的完整正文并照着执行。本地模型在用户用 /技能名 调用但系统没有附带正文时使用；DSH 模式下一般不需要（DSH 自带 skill 工具）。",
+            @"{
+              ""type"": ""object"",
+              ""properties"": { ""name"": { ""type"": ""string"", ""description"": ""技能名"" } },
+              ""required"": [""name""]
+            }",
+            Effect.Skill),
+        new Definition(
+            "create_calendar_event",
+            "在用户的日历里新建一条待办/日程：生成 .ics 文件并打开系统默认日历应用（Windows 日历 / Outlook）让用户保存。title 必填；start 是开始时间（格式 YYYY-MM-DD HH:mm，只写日期表示全天）；end 可省略（默认 1 小时）；description/location 可选；remind_minutes 默认 15（0 不提醒）。",
+            @"{
+              ""type"": ""object"",
+              ""properties"": {
+                ""title"": { ""type"": ""string"", ""description"": ""日程标题"" },
+                ""start"": { ""type"": ""string"", ""description"": ""开始时间 YYYY-MM-DD HH:mm（只写日期=全天）"" },
+                ""end"": { ""type"": ""string"", ""description"": ""结束时间，可省略"" },
+                ""description"": { ""type"": ""string"", ""description"": ""备注"" },
+                ""location"": { ""type"": ""string"", ""description"": ""地点"" },
+                ""remind_minutes"": { ""type"": ""integer"", ""minimum"": 0, ""maximum"": 10080, ""description"": ""提前多少分钟提醒，默认 15"" }
+              },
+              ""required"": [""title"", ""start""]
+            }",
+            Effect.Calendar),
     };
 
     /// <summary>Persisted toggle/install state. Keyed by tool name.</summary>
@@ -366,6 +408,64 @@ public static class ToolRegistry
             bool ok = PetMemoryStore.Pin(PetJson.StrStrict(args["id"]) ?? "", Bool(args["pinned"], false), out error);
             return new JObject { ["ok"] = ok, ["note"] = ok ? "常驻状态已更新" : (error ?? "操作失败") }
                 .ToString(Formatting.None);
+        }
+        if (n == "save_skill")
+        {
+            string skName = PetJson.StrStrict(args["name"]) ?? "";
+            string skDesc = PetJson.StrStrict(args["description"]) ?? "";
+            string skBody = PetJson.StrStrict(args["instructions"]) ?? PetJson.StrStrict(args["body"]) ?? "";
+            string skWhen = PetJson.StrStrict(args["when_to_use"]) ?? PetJson.StrStrict(args["whenToUse"]) ?? "";
+            bool skOverwrite = Bool(args["overwrite"], false);
+            PetSkill skill; string error;
+            bool ok = PetSkillStore.SaveFromTool(skName, skDesc, skBody, skWhen, skOverwrite, out skill, out error);
+            var res = new JObject
+            {
+                ["ok"] = ok,
+                ["saved"] = ok,
+                ["name"] = skill != null ? skill.Name : skName,
+                ["path"] = skill != null ? (skill.BodyPath ?? "") : "",
+                ["note"] = ok
+                    ? "技能已保存，可在「技能」面板查看，也能用 /" + (skill != null ? skill.Name : skName) + " 调用"
+                    : (error ?? "保存技能失败")
+            };
+            return res.ToString(Formatting.None);
+        }
+        if (n == "use_skill")
+        {
+            string skName2 = PetJson.StrStrict(args["name"]) ?? "";
+            var skill = PetSkillStore.Get(skName2);
+            if (skill == null || !skill.IsActive)
+            {
+                return new JObject
+                {
+                    ["ok"] = false,
+                    ["note"] = skill == null ? "找不到技能「" + skName2 + "」" : "技能「" + skName2 + "」已停用或格式有误：" + skill.ParseError
+                }.ToString(Formatting.None);
+            }
+            string body = PetSkillStore.ReadBody(skill, PetSkillStore.MaxBody);
+            return PetSkillPrompt.WrapSkillContent(skill, body);
+        }
+        if (n == "create_calendar_event")
+        {
+            string path, error;
+            int remind = Int(args["remind_minutes"], 15);
+            bool ok = PetCalendarTodo.CreateEvent(
+                PetJson.StrStrict(args["title"]) ?? "",
+                PetJson.StrStrict(args["start"]) ?? PetJson.StrStrict(args["date"]) ?? "",
+                PetJson.StrStrict(args["end"]) ?? "",
+                PetJson.StrStrict(args["description"]) ?? "",
+                PetJson.StrStrict(args["location"]) ?? "",
+                remind, out path, out error);
+            var res = new JObject
+            {
+                ["ok"] = ok,
+                ["saved"] = ok,
+                ["path"] = path ?? "",
+                ["note"] = ok
+                    ? ("已生成待办日历文件并尝试用默认日历应用打开" + (string.IsNullOrEmpty(error) ? "，请在日历窗口里点保存/添加" : "；" + error))
+                    : (error ?? "创建待办失败")
+            };
+            return res.ToString(Formatting.None);
         }
         // Extra installed tool: surface as an action; the panel/handler layer decides what to do.
         emit?.Invoke(new ActionRequestedEvent(n, ToStringDict(args)));

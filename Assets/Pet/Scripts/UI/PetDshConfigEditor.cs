@@ -46,6 +46,15 @@ public class PetDshConfigEditor : MonoBehaviour
         { "pin_memory",
             "用途：将记忆设为常用或取消常用，常用记忆每次对话都会带入。\n" +
             "停用后：模型无法调整常用记忆，已设为常用的条目仍生效；面板中仍可手动管理。" },
+        { "save_skill",
+            "用途：把用户认可的一套做法保存成技能（SKILL.md，放到技能目录），之后可用 /技能名 调用。\n" +
+            "停用后：对话里不会自动创建技能；仍可在「技能」面板新建或导入。" },
+        { "use_skill",
+            "用途：本地模型读取某个已保存技能的完整步骤（DSH 模式用自带 skill 工具）。\n" +
+            "停用后：不影响 /技能名 的自动展开，只是模型不能主动按名字翻阅其他技能。" },
+        { "create_calendar_event",
+            "用途：「记待办」技能用它生成 .ics 日程并打开系统默认日历应用（Windows 日历 / Outlook）。\n" +
+            "停用后：无法在对话里创建日历待办，其他功能不受影响。" },
     };
 
     private RectTransform root;
@@ -56,6 +65,8 @@ public class PetDshConfigEditor : MonoBehaviour
     private Button toolsToggleBtn;
     private Text toolsToggleLabel;
     private RectTransform toolsList;
+    private ScrollRect toolsScroll;
+    private PetDshPluginsPanel pluginsPanel;
     private Text runtimeLabel;
     private Button runtimeBtn;
     private Text runtimeBtnLabel;
@@ -67,6 +78,10 @@ public class PetDshConfigEditor : MonoBehaviour
     public Action<string, string> OnCommit;
     /// <summary>Called when tool settings change: (enabled, pythonPath, toolStates).</summary>
     public Action<bool, string, List<ToolRegistry.ToolState>> OnToolsCommit;
+    /// <summary>Restart the DSH runtime now (used by the plugin manager after toggling plugins).</summary>
+    public Action OnRestartDsh;
+    /// <summary>Config used by the plugin manager (dshHomeDir etc.); set by the settings panel.</summary>
+    public PetConfig OwnerConfig;
 
     public bool IsVisible { get { return root != null && root.gameObject.activeSelf; } }
 
@@ -108,6 +123,11 @@ public class PetDshConfigEditor : MonoBehaviour
         toolsToggleBtn.GetComponentInChildren<Text>().color = PetUIFactory.TextMain;
         toolsToggleLabel = toolsToggleBtn.GetComponentInChildren<Text>();
         PetUIFactory.FixedWidth(toolsToggleBtn.gameObject, 70f);
+        var toolsSpacer = new GameObject("Spacer", typeof(RectTransform));
+        toolsSpacer.transform.SetParent(toolsToggleRow, false);
+        PetUIFactory.FlexibleWidth(toolsSpacer, 1f);
+        var pluginsBtn = PetUIFactory.GhostBtn(toolsToggleRow, "插件管理", OpenPlugins, 11);
+        PetUIFactory.FixedWidth(pluginsBtn.gameObject, 74f);
 
         y += RowH + 4f;
         pythonField = PetUIFactory.FormInputRow(body, "Python 路径", "留空自动检测", y, 92f);
@@ -129,14 +149,27 @@ public class PetDshConfigEditor : MonoBehaviour
             "这些是桌宠自带的功能，不是外部安装的插件。勾选只决定模型能否调用，不会卸载或改动文件；" +
             "悬停每一行可查看用途和停用后的影响。");
 
-        // Tools list container, filled on Open(). Fixed height ~4 rows.
-        y += 18f;
-        toolsList = PetUIFactory.Inset(body, "ToolsList", 0f, y, 0f, 0f);
+        // Tools list: scrollable (10 built-in tools no longer fit a fixed-height list).
+        y += 16f;
+        toolsList = PetUIFactory.Scroll(body, out toolsScroll);
+        PetUIFactory.FillBetween((RectTransform)toolsScroll.transform, y, 0f);
+        PetUIFactory.VerticalScrollbar((Transform)toolsScroll.transform, 4f, 1f, 2f);
 
         PetPopupChrome.CreateFooter(content, FooterH, CommitAndClose);
 
+        // Plugin manager (Phase 1: view + enable/disable) as a second-level popup of this card.
+        pluginsPanel = parent.gameObject.AddComponent<PetDshPluginsPanel>();
+        pluginsPanel.Build(parent);
+
         scrim.gameObject.SetActive(false);
         root.gameObject.SetActive(false);
+    }
+
+    private void OpenPlugins()
+    {
+        if (pluginsPanel == null) return;
+        var cfg = OwnerConfig != null ? OwnerConfig : PetConfig.Load();
+        pluginsPanel.Open(cfg, OnRestartDsh, maybe => Debug.Log("[DshPlugins] " + maybe));
     }
 
     /// <summary>Open the editor. Tool state comes from config; ToolRegistry must be configured first.</summary>
@@ -212,12 +245,10 @@ public class PetDshConfigEditor : MonoBehaviour
             Destroy(toolsList.GetChild(i).gameObject);
 
         var catalog = ToolRegistry.Catalog();
-        float y = 0f;
         foreach (var entry in catalog)
         {
             var row = PetUIFactory.Row(toolsList, 26f, 4f, false);
-            PetUIFactory.AnchorTop(row, y, 26f);
-            y += 28f;
+            PetUIFactory.Height(row.gameObject, 26f);
 
             string display = entry.Name + (entry.Builtin ? "" : " · 扩展");
             var lab = PetUIFactory.Label(row, display, 11, PetUIFactory.TextMain,
@@ -242,6 +273,7 @@ public class PetDshConfigEditor : MonoBehaviour
             var hint = row.gameObject.AddComponent<PetHintHover>();
             hint.Bind(ToolHintFor(entry, currentlyOn));
         }
+        if (toolsScroll != null) toolsScroll.verticalNormalizedPosition = 1f;
     }
 
     /// <summary>组装单行的 hover 说明：干嘛的 + 关了会怎样 + 现在的状态。</summary>
@@ -266,6 +298,7 @@ public class PetDshConfigEditor : MonoBehaviour
     public void HideNow()
     {
         if (root == null) return;
+        if (pluginsPanel != null) pluginsPanel.HideNow();
         keyField.DeactivateInputField();
         if (modelField != null) modelField.DeactivateInputField();
         if (pythonField != null) pythonField.DeactivateInputField();

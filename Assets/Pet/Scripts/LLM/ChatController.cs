@@ -71,10 +71,17 @@ public class ChatController : MonoBehaviour
     // the settings editor changed it, the next new conversation rebuilds so the fresh session
     // starts with the updated long-term memory (DSH caches the persona at runtime start).
     private long builtMemoryRevision;
+    private long builtSkillsRevision;
     private void RefreshPersonaIfMemoryChanged()
     {
-        if (PetMemoryStore.Revision == builtMemoryRevision) return;
-        Debug.Log("[Memory] long-term memory changed; rebuilding persona for the next conversation");
+        bool memoryChanged = PetMemoryStore.Revision != builtMemoryRevision;
+        PetSkillStore.Configure(config);
+        bool skillsChanged = PetSkillStore.Revision != builtSkillsRevision;
+        if (!memoryChanged && !skillsChanged) return;
+        Debug.Log("[Persona] " + (memoryChanged ? "long-term memory" : "") +
+                  (memoryChanged && skillsChanged ? " + " : "") +
+                  (skillsChanged ? "skills" : "") +
+                  " changed; rebuilding persona for the next conversation");
         ApplyConfig(config);
     }
     /// <summary>
@@ -150,6 +157,7 @@ public class ChatController : MonoBehaviour
         registry.Initialize(ctx, HandleHarnessEvent);
 
         // 恢复上次选中的会话（包括微信镜像会话）；找不到时退回最近一条可写会话。
+        PetSkillStore.Configure(config);
         var saved = ChatStore.Find(config.lastConversationId);
         if (saved == null)
         {
@@ -171,6 +179,8 @@ public class ChatController : MonoBehaviour
     {
         // Load the shared tool enable/install state once for every backend (single source of truth).
         ToolRegistry.Configure(config.tools != null ? config.tools.states : null);
+        PetSkillStore.Configure(config);
+        bool skillsOn = config.skills != null && config.skills.enabled;
 
         // Append a short tool-usage coda to the persona so models actually call set_emotion.
         // Kept out of the user's saved systemPrompt so editing 性格设定 never disturbs it.
@@ -218,7 +228,17 @@ public class ChatController : MonoBehaviour
         persona += PetMemoryStore.PromptBlock();
         // Tell the model where generated files belong so it stops writing them into memory/.
         persona += PetOutputPaths.Hint(config);
+        // Skills: DSH reads the skill root natively (starry-skills.patch.yml); local-API mode
+        // needs the catalog + save hint injected into the persona instead.
+        if (skillsOn)
+        {
+            bool dshReady = brainOn &&
+                PetDshRuntime.FindRuntime(PetDshRuntime.ResolveDir(config.harness.dshRuntimeDir)) != null;
+            if (!dshReady && config.skills.injectCatalog) persona += PetSkillPrompt.CatalogBlock();
+            if (ToolRegistry.IsActive("save_skill")) persona += PetSkillPrompt.SaveSkillHint;
+        }
         builtMemoryRevision = PetMemoryStore.Revision;
+        builtSkillsRevision = PetSkillStore.Revision;
         return new HarnessContext
         {
             ApiKey = active.apiKey,
@@ -240,6 +260,10 @@ public class ChatController : MonoBehaviour
             ApprovalRequests = config.harness.approvalRequests,
             ToolsEnabled = config.harness.toolsEnabled,
             DshLazyStart = config.harness.lazyStart,
+            DshIdleStopMinutes = config.harness.idleStopMinutes,
+            SkillsEnabled = skillsOn,
+            SkillsRoot = PetSkillStore.RootDir,
+            SkillsDisabled = PetSkillStore.DisabledNames(),
             PythonPath = config.harness.pythonPath,
             SaveSessionId = id =>
             {
@@ -600,16 +624,7 @@ public class ChatController : MonoBehaviour
         if (Current == null || !Current.IsMirror) return false;
         if (IsStreaming) return false;
 
-        Conversation target = null;
-        var all = ChatStore.List();   // updatedAt 倒序
-        for (int i = 0; i < all.Count; i++)
-        {
-            var c = all[i];
-            if (c == null || c.IsMirror) continue;
-            target = c;
-            break;
-        }
-        if (target == null) target = ChatStore.Create();   // 还没有任何可写会话：开一条新的
+        Conversation target = FindLatestWritable();   // 还没有任何可写会话就新建一条
 
         Current = target;
         config.lastConversationId = Current.id;
@@ -618,6 +633,33 @@ public class ChatController : MonoBehaviour
                   " (" + (Current.title ?? "") + ")");
         OnConversationChanged?.Invoke(Current);
         return true;
+    }
+
+    private static Conversation FindLatestWritable()
+    {
+        var all = ChatStore.List();   // updatedAt 倒序
+        for (int i = 0; i < all.Count; i++)
+        {
+            var c = all[i];
+            if (c == null || c.IsMirror) continue;
+            return c;
+        }
+        return ChatStore.Create();   // 还没有任何可写会话：开一条新的
+    }
+
+    /// <summary>
+    /// 技能面板点「使用」时跳到最近的一条可写会话（微信镜像/只读会话不算）。不打断正在进行的回合；
+    /// 如果当前已经停在最近可写会话上则原地保留。
+    /// </summary>
+    public void OpenLatestWritableConversation()
+    {
+        if (IsStreaming) return;
+        var target = FindLatestWritable();
+        if (Current != null && Current.id == target.id) return;
+        Current = target;
+        config.lastConversationId = Current.id;
+        config.Save();
+        OnConversationChanged?.Invoke(Current);
     }
 
     /// <summary>Send a turn with a local image attached (PNG/JPEG/GIF/WebP, ≤16MB).</summary>
@@ -663,6 +705,27 @@ public class ChatController : MonoBehaviour
             string recalled = PetMemoryStore.RecallBlock(caption, 4, 700);
             if (!string.IsNullOrEmpty(recalled)) modelText = caption + recalled;
         }
+        // Local-API mode: "/name rest" loads that skill's SKILL.md body into this turn (DSH does
+        // the same natively via dsh-tool-skill, so it is skipped when the DSH backend answers).
+        string skillNotice = null;
+        if (ActiveBackendId != "dsh" && config.skills != null && config.skills.enabled)
+        {
+            string slashName, slashRest;
+            if (PetSkillPrompt.TryParseSlashCommand(caption, out slashName, out slashRest))
+            {
+                var sk = PetSkillStore.Get(slashName);
+                if (sk != null && sk.IsActive)
+                {
+                    string body = PetSkillStore.ReadBody(sk, PetSkillStore.MaxBody);
+                    modelText = PetSkillPrompt.WrapSkillContent(sk, body) + "\n\n" + modelText;
+                    skillNotice = "已加载技能 " + sk.Name;
+                }
+                else
+                {
+                    skillNotice = sk == null ? "没有找到技能 " + slashName : "技能 " + slashName + " 已停用";
+                }
+            }
+        }
         var user = new ChatMessage("user", caption);
         user.imagePath = imagePath;   // display-only bubble marker; never persisted or sent in history
         var assistant = new ChatMessage("assistant", "");
@@ -682,6 +745,8 @@ public class ChatController : MonoBehaviour
         // assistant bubble, and every backend reasoning/tool/error event appends into it.
         EmitTrace(new HarnessTraceEvent(HarnessTraceKind.Status, "正在处理",
             "后端 " + ActiveBackendId + " · " + (Mode == InteractionMode.Agent ? "智能体" : "闲聊") + "模式"));
+        if (!string.IsNullOrEmpty(skillNotice))
+            EmitTrace(new HarnessTraceEvent(HarnessTraceKind.Status, "技能", skillNotice));
         OnMessageAdded?.Invoke(assistant);
         // The thought / tool-calling phase starts now; it ends when the first answer text
         // arrives (or the turn finishes without one).

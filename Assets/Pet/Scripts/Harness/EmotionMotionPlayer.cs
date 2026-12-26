@@ -336,9 +336,16 @@ public class EmotionMotionPlayer : MonoBehaviour
             {
                 ab = AssetBundle.LoadFromFile(path);
                 if (ab == null) return null;
-                bundleByStem[bundleStem] = ab;
             }
             var clips = ab.LoadAllAssets<AnimationClip>();
+            // Extract the clip, then release the bundle's compressed data/file handle right away.
+            // Unload(false) keeps the loaded AnimationClip alive (the cache holds the only
+            // reference we need) while the bundle container itself stops occupying memory and
+            // no longer locks the .bundle file.
+            if (!bundleByStem.ContainsKey(bundleStem))
+            {
+                try { ab.Unload(false); } catch { }
+            }
             if (clips == null || clips.Length == 0) return null;
             var clip = clips.OrderByDescending(c => c.length).First();
             clipCache[bundleStem] = clip;

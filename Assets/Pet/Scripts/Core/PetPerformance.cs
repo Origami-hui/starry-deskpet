@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using UnityEngine;
@@ -78,6 +80,8 @@ public class PetPerformance : MonoBehaviour
     private PetVoicePlayer voiceRef;    // cached lazily, only to notice "pet is speaking"
     private float nextAuxLookup;
     private static readonly bool diagMode = PetLaunchArgs.Has("-shotdiag") || PetLaunchArgs.Has("-shotdiag-panel");
+    private static readonly bool memDiag = PetLaunchArgs.Has("-memdiag");
+    private float nextMemDiagAt = 10f;
     private bool diagShot;
     private bool diagPanel;
     private int fpsFrames;
@@ -132,6 +136,9 @@ public class PetPerformance : MonoBehaviour
         Debug.Log("[Perf] display refresh=" + refresh + " active=" + activeFps +
                   " idle=" + idleFps + " powerSave=" + powerSaveFps);
         Apply(activeFps);
+
+        // M5: reclaim memory only while hidden (tray / fullscreen game mode).
+        if (GetComponent<PetMemoryTrim>() == null) gameObject.AddComponent<PetMemoryTrim>();
     }
 
     /// <summary>
@@ -186,6 +193,13 @@ public class PetPerformance : MonoBehaviour
                       (UnityEngine.Profiling.Profiler.GetTotalReservedMemoryLong() / mb) + "MB unused=" +
                       (UnityEngine.Profiling.Profiler.GetTotalUnusedReservedMemoryLong() / mb) +
                       "MB mono=" + (GC.GetTotalMemory(false) / mb) + "MB");
+        }
+
+        // M6: -memdiag prints a breakdown every 60s (textures / meshes / audio / bundles / WS).
+        if (memDiag && Time.unscaledTime >= nextMemDiagAt)
+        {
+            nextMemDiagAt = Time.unscaledTime + 60f;
+            LogMemDiag();
         }
 
         // Command-line diagnostics are parsed once; the normal player never pays for it.
@@ -253,6 +267,45 @@ public class PetPerformance : MonoBehaviour
             fpsFrames = 0;
             fpsWindowStart = now;
         }
+    }
+
+    /// <summary>M6: detailed memory breakdown for verifying the optimization pass.</summary>
+    private static void LogMemDiag()
+    {
+        long mb = 1048576L;
+        long ws = 0;
+        try { ws = System.Diagnostics.Process.GetCurrentProcess().WorkingSet64 / mb; } catch { }
+        Debug.Log("[MemDiag] allocated=" + UnityEngine.Profiling.Profiler.GetTotalAllocatedMemoryLong() / mb +
+                  "MB reserved=" + UnityEngine.Profiling.Profiler.GetTotalReservedMemoryLong() / mb +
+                  "MB unused=" + UnityEngine.Profiling.Profiler.GetTotalUnusedReservedMemoryLong() / mb +
+                  "MB mono=" + GC.GetTotalMemory(false) / mb + "MB ws=" + ws + "MB");
+
+        var textures = new List<Texture>();
+        foreach (var t in Resources.FindObjectsOfTypeAll<Texture>())
+            if (t != null) textures.Add(t);
+        long texBytes = 0;
+        var topTex = new List<KeyValuePair<long, string>>();
+        foreach (var t in textures)
+        {
+            long b = (long)t.width * t.height * 4L;
+            texBytes += b;
+            topTex.Add(new KeyValuePair<long, string>(b, t.name + " " + t.width + "x" + t.height));
+        }
+        topTex.Sort((a, b) => b.Key.CompareTo(a.Key));
+        Debug.Log("[MemDiag] textures=" + textures.Count + " ≈" + texBytes / mb + "MB top: " +
+                  string.Join(", ", topTex.Take(8).Select(kv => kv.Value + "(" + kv.Key / mb + "MB)")));
+
+        var meshes = Resources.FindObjectsOfTypeAll<Mesh>();
+        int meshVerts = 0;
+        foreach (var m in meshes) if (m != null) meshVerts += m.vertexCount;
+        var clips = Resources.FindObjectsOfTypeAll<AudioClip>();
+        var anims = Resources.FindObjectsOfTypeAll<AnimationClip>();
+        int bundles = 0;
+        try { foreach (var b in AssetBundle.GetAllLoadedAssetBundles()) bundles++; } catch { }
+        Debug.Log("[MemDiag] meshes=" + meshes.Length + " verts=" + meshVerts +
+                  " audioClips=" + clips.Length + " animClips=" + anims.Length +
+                  " loadedBundles=" + bundles +
+                  " gameObjects=" + Resources.FindObjectsOfTypeAll<GameObject>().Length);
     }
 
     /// <summary>

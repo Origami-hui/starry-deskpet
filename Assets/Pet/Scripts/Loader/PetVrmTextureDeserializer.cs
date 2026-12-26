@@ -18,7 +18,7 @@ using UnityEngine;
 /// </summary>
 public sealed class PetVrmTextureDeserializer : ITextureDeserializer
 {
-    public static int MaxTextureSize = 2048;
+    public static int MaxTextureSize = 1024;
 
     public async Task<Texture2D> LoadTextureAsync(DeserializingTextureInfo textureInfo, IAwaitCaller awaitCaller)
     {
@@ -52,6 +52,7 @@ public sealed class PetVrmTextureDeserializer : ITextureDeserializer
                 RenderTexture.ReleaseTemporary(rt);
 
                 // Dropping the 8K source immediately is what keeps the import peak low.
+                small.Apply(false, true);   // no CPU-readable copy either (was leaking a full RGBA buffer)
                 UnityEngine.Object.DestroyImmediate(texture);
                 texture = small;
                 Debug.Log("[VRM] downscaled texture " + longest + " -> " + Mathf.Max(w, h) +

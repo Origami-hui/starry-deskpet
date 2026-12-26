@@ -37,6 +37,10 @@ elif MEMORY_PATH:
     MEMORIES_FILE = os.path.join(os.path.dirname(MEMORY_PATH), "memories.jsonl")
 else:
     MEMORIES_FILE = None
+# argv[3] = the user skill root (persistentDataPath/skills by default); save_skill writes
+# <root>/<name>/SKILL.md there, matching PetSkillStore on the Unity side.
+SKILLS_ROOT = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None
+_SKILL_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 LEGACY_MD = os.path.join(os.path.dirname(MEMORIES_FILE), "MEMORY.md") if MEMORIES_FILE else None
 LOCK_FILE = os.path.join(tempfile.gettempdir(), "starry-pet-memory.lock")
 MEMORY_MAX_ENTRIES = 200
@@ -326,6 +330,175 @@ BUILTIN_TOOLS = [
 ]
 
 
+def skill_yaml_quote(v):
+    v = re.sub(r"[\r\n]+", " ", str(v or "")).strip()
+    if not v:
+        return '""'
+    need = (v[0] in "-[{*&!|>%@`#" or ": " in v or " #" in v or v.endswith(":") or "\t" in v)
+    if not need:
+        return v
+    return '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def skill_serialize(name, description, instructions, when_to_use="", source="chat"):
+    today = datetime.date.today().isoformat()
+    lines = [
+        "---",
+        "name: " + skill_yaml_quote(name),
+        "description: " + skill_yaml_quote(description[:500]),
+    ]
+    if str(when_to_use or "").strip():
+        lines.append("whenToUse: " + skill_yaml_quote(when_to_use))
+    lines += [
+        "metadata:",
+        "  version: " + skill_yaml_quote("1.0"),
+        "  author: " + skill_yaml_quote("user"),
+        "  source: " + skill_yaml_quote(source),
+        "  createdAt: " + skill_yaml_quote(today),
+        "  disabled: false",
+        "---",
+        "",
+        str(instructions or "").replace("\r\n", "\n").replace("\r", "\n").strip(),
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def skill_root():
+    if SKILLS_ROOT:
+        return SKILLS_ROOT
+    return os.path.join(os.environ.get("USERPROFILE", os.path.expanduser("~")), "AppData", "LocalLow",
+                        "DefaultCompany", "Starry Desk Pet", "skills")
+
+
+def save_skill_tool(args):
+    name = str(args.get("name") or "").strip().lower().replace("_", "-").replace(" ", "-")
+    desc = str(args.get("description") or "").strip()
+    body = str(args.get("instructions") or args.get("body") or "").strip()
+    when = str(args.get("when_to_use") or args.get("whenToUse") or "").strip()
+    overwrite = args.get("overwrite") in (True, "true", "True", 1)
+    if not name or len(name) > 48 or not _SKILL_NAME_RE.match(name):
+        return {"ok": False, "saved": False, "error": "name 必须是小写字母/数字/连字符（kebab-case），如 weekly-report"}
+    if not desc:
+        return {"ok": False, "saved": False, "error": "description 不能为空"}
+    if not body:
+        return {"ok": False, "saved": False, "error": "instructions 不能为空"}
+    root = skill_root()
+    skill_dir = os.path.join(root, name)
+    md_path = os.path.join(skill_dir, "SKILL.md")
+    if os.path.isdir(skill_dir) and not overwrite:
+        return {"ok": False, "saved": False, "error": "已存在同名技能「%s」，如需覆盖请带 overwrite=true 再试一次" % name}
+    if len(body) > 32000:
+        body = body[:32000] + "\n\n（已超过长度上限，后续内容被截断）"
+    try:
+        os.makedirs(skill_dir, exist_ok=True)
+        atomic_write(md_path, skill_serialize(name, desc, body, when))
+        return {"ok": True, "saved": True, "name": name, "path": md_path,
+                "note": "技能已保存，可在「技能」面板查看，也能用 /%s 调用" % name}
+    except Exception as e:
+        return {"ok": False, "saved": False, "error": "保存技能失败：%s" % e}
+
+
+def use_skill_tool(args):
+    name = str(args.get("name") or "").strip()
+    if not name:
+        return {"ok": False, "error": "name 不能为空"}
+    md_path = os.path.join(skill_root(), name, "SKILL.md")
+    if not os.path.isfile(md_path):
+        return {"ok": False, "error": "找不到技能「%s」" % name}
+    try:
+        with open(md_path, encoding="utf-8-sig") as f:
+            raw = f.read()
+    except Exception as e:
+        return {"ok": False, "error": "读取失败：%s" % e}
+    body = raw
+    if raw.startswith("---"):
+        parts = raw.split("---", 2)
+        if len(parts) == 3:
+            body = parts[2].strip()
+    return ("<skill_content name=\"%s\">\n\n%s\n\n</skill_content>" % (name, body))
+
+
+def create_calendar_event_tool(args):
+    title = str(args.get("title") or "").strip()
+    start_text = str(args.get("start") or args.get("date") or "").strip()
+    end_text = str(args.get("end") or "").strip()
+    desc = str(args.get("description") or "").strip()
+    loc = str(args.get("location") or "").strip()
+    try:
+        remind = int(args.get("remind_minutes", 15) or 0)
+    except Exception:
+        remind = 15
+    if not title:
+        return {"ok": False, "error": "title 不能为空"}
+    m = re.match(r"^\s*(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})日?(?:[ T](\d{1,2})[:：](\d{1,2}))?", start_text)
+    if not m:
+        return {"ok": False, "error": "start 无法识别（请用「2026-12-27 15:00」格式）"}
+    y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    hour = int(m.group(4)) if m.group(4) is not None else None
+    minute = int(m.group(5)) if m.group(5) is not None else 0
+    all_day = hour is None
+    try:
+        if all_day:
+            start_dt = datetime.datetime(y, mo, d, 0, 0)
+            end_dt = start_dt + datetime.timedelta(days=1)
+        else:
+            start_dt = datetime.datetime(y, mo, d, hour, minute)
+            end_dt = None
+            if end_text:
+                em = re.match(r"^\s*(?:(\d{4})[-/年])?(\d{1,2})[-/月](\d{1,2})日?(?:[ T](\d{1,2})[:：](\d{1,2}))?", end_text)
+                if em and em.group(4) is not None:
+                    ey = int(em.group(1)) if em.group(1) else y
+                    end_dt = datetime.datetime(ey, int(em.group(2)), int(em.group(3)), int(em.group(4)), int(em.group(5) or 0))
+            if end_dt is None or end_dt <= start_dt:
+                end_dt = start_dt + datetime.timedelta(hours=1)
+    except Exception:
+        return {"ok": False, "error": "日期不合法：%s" % start_text}
+
+    def esc(s):
+        return str(s or "").replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\r\n", "\\n").replace("\n", "\\n").replace("\r", "\\n")
+
+    uid = uuid.uuid4().hex + "@starry-desk-pet"
+    now_utc = datetime.datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Starry Desk Pet//Todo Calendar//ZH",
+             "CALSCALE:GREGORIAN", "METHOD:PUBLISH", "BEGIN:VEVENT",
+             "UID:" + uid, "DTSTAMP:" + now_utc]
+    if all_day:
+        lines.append("DTSTART;VALUE=DATE:" + start_dt.strftime("%Y%m%d"))
+        lines.append("DTEND;VALUE=DATE:" + end_dt.strftime("%Y%m%d"))
+    else:
+        lines.append("DTSTART:" + start_dt.strftime("%Y%m%dT%H%M%S"))
+        lines.append("DTEND:" + end_dt.strftime("%Y%m%dT%H%M%S"))
+    lines.append("SUMMARY:" + esc(title))
+    if desc:
+        lines.append("DESCRIPTION:" + esc(desc))
+    if loc:
+        lines.append("LOCATION:" + esc(loc))
+    if not all_day and remind > 0:
+        lines += ["BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:" + esc(title),
+                  "TRIGGER:-PT%dM" % min(remind, 10080), "END:VALARM"]
+    lines += ["END:VEVENT", "END:VCALENDAR"]
+    ics = "\r\n".join(lines) + "\r\n"
+
+    # Application.persistentDataPath on Windows = %USERPROFILE%/AppData/LocalLow/<company>/<product>
+    root = os.path.normpath(os.path.join(os.environ.get("USERPROFILE", os.path.expanduser("~")),
+                                         "AppData", "LocalLow", "DefaultCompany", "Starry Desk Pet", "calendar-todo"))
+    try:
+        os.makedirs(root, exist_ok=True)
+        safe = re.sub(r'[\\/:*?"<>|]', "_", title).replace(" ", "_")[:24]
+        path = os.path.join(root, datetime.datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + safe + ".ics")
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(ics)
+    except Exception as e:
+        return {"ok": False, "error": "写待办文件失败：%s" % e}
+    note = "已生成待办日历文件并尝试用默认日历应用打开，请在日历窗口里点保存/添加"
+    try:
+        os.startfile(path)  # noqa: only exists on Windows
+    except Exception as e:
+        note = "已保存待办文件，但没能自动打开日历应用：%s" % e
+    return {"ok": True, "saved": True, "path": path, "note": note}
+
+
 def dbg(msg):
     if not DEBUG:
         return
@@ -570,6 +743,21 @@ def handle(msg):
             entry["updated_at"] = now_iso()
             memory_text_result(idv, json.dumps(
                 {"ok": save_memories(items), "id": entry["id"], "note": "常驻状态已更新"}, ensure_ascii=False))
+            return
+        if short == "save_skill":
+            result = save_skill_tool(args)
+            memory_text_result(idv, json.dumps(result, ensure_ascii=False))
+            return
+        if short == "use_skill":
+            result = use_skill_tool(args)
+            if isinstance(result, dict):
+                memory_text_result(idv, json.dumps(result, ensure_ascii=False))
+            else:
+                memory_text_result(idv, result)
+            return
+        if short == "create_calendar_event":
+            result = create_calendar_event_tool(args)
+            memory_text_result(idv, json.dumps(result, ensure_ascii=False))
             return
         # Ack only. The Unity side applies emotion/motion effects from DSH's tool/call events.
         reply_ok(idv, {

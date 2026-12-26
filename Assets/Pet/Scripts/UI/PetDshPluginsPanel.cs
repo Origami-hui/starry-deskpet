@@ -7,28 +7,23 @@ using UnityEngine;
 using UnityEngine.UI;
 
 /// <summary>
-/// Phase 1 DSH plugin manager: lists the sdk profile's plugins (from a --dump-config run) and
-/// bundles, toggles them by editing cordis.patch.yml / package.json, and restarts the runtime.
+/// Inline plugin manager (Phase 1) embedded in the DSH config panel: lists the sdk profile's
+/// extra (installed) bundles and plugins, toggles them via cordis.patch.yml / package.json.
+/// No separate popup, no npm/pnpm, and never touches the global DSH profile or WeChat config.
 /// </summary>
 public class PetDshPluginsPanel : MonoBehaviour
 {
-    private const float W = 400f;
-    private const float H = 520f;
-    private const float TitleH = 30f;
     private const float FooterH = 32f;
     private const float RowH = 25f;
-    private const float Inset = 14f;
 
-    private RectTransform root;
-    private RectTransform scrim;
+    public RectTransform View;
     private RectTransform list;
     private ScrollRect scroll;
-    private PetPanelTransition transition;
     private Text headerLabel;
     private Text toggleBuiltinText;
     private Text statusLabel;
-    private bool showBuiltin;
 
+    private bool showBuiltin;
     private PetConfig cfg;
     private Action onRestart;
     private Action<string> onNotify;
@@ -36,21 +31,15 @@ public class PetDshPluginsPanel : MonoBehaviour
     private bool dirty;
     private string statusOverride;
 
-    public bool IsVisible { get { return root != null && root.gameObject.activeSelf; } }
-
-    public void Build(RectTransform parent)
+    public void BuildInline(RectTransform parent)
     {
-        scrim = PetPopupChrome.CreateScrim(parent, "DshPluginsScrim", Close);
-        root = PetPopupChrome.CreateDialog(parent, "DshPluginsPanel", W, H, out transition, 0.92f);
-        var content = PetUIFactory.Inset(root, "Content", Inset, 0f, Inset, Inset);
-        PetPopupChrome.CreateTitle(content, TitleH, "插件管理（DSH 运行时）", 14, Close);
+        View = PetUIFactory.Inset(parent, "PluginsInline", 0f, 0f, 0f, 0f);
+        var content = PetUIFactory.Inset(View, "Content", 2f, 0f, 2f, 0f);
 
-        // Header row: filter caption on the left, "show built-in" toggle on the right.
-        // The long profile path lives in the hover hint instead of this one-line caption
-        // (it used to overflow the card).
+        // Short one-line caption + "show built-in" toggle; full path is in the hover hint.
         var headerRow = PetUIFactory.Row(content, 20f, 6f, true);
-        PetUIFactory.AnchorTop(headerRow, TitleH + 2f, 20f);
-        headerLabel = PetUIFactory.Label(headerRow, "仅显示额外安装 / 新建的插件", 10,
+        PetUIFactory.AnchorTop(headerRow, 0f, 20f);
+        headerLabel = PetUIFactory.Label(headerRow, "仅显示额外安装 / 新建", 10,
             PetUIFactory.TextFaint, TextAnchor.MiddleLeft, false);
         PetUIFactory.FlexibleWidth(headerLabel.gameObject);
         headerLabel.raycastTarget = true;
@@ -60,86 +49,57 @@ public class PetDshPluginsPanel : MonoBehaviour
         toggleBuiltinText = toggleBuiltin.GetComponentInChildren<Text>();
 
         list = PetUIFactory.Scroll(content, out scroll);
-        PetUIFactory.FillBetween((RectTransform)scroll.transform, TitleH + 26f, FooterH + 20f);
-        // Keep rows clear of the scrollbar / right edge.
+        PetUIFactory.FillBetween((RectTransform)scroll.transform, 22f, FooterH + 18f);
         var listLayout = list.GetComponent<VerticalLayoutGroup>();
         if (listLayout != null)
         {
             var pad = listLayout.padding;
-            pad.right = 18;
+            pad.right = 18; // keep the ✓ / ○ column clear of the scrollbar and card edge
             listLayout.padding = pad;
         }
 
-        statusLabel = PetUIFactory.Label(content, "", 10, PetUIFactory.TextDim, TextAnchor.MiddleLeft, false);
-        statusLabel.horizontalOverflow = HorizontalWrapMode.Overflow;
-        PetUIFactory.AnchorBottom((RectTransform)statusLabel.transform, FooterH + 4f, 14f);
+        statusLabel = PetUIFactory.Label(content, "", 10, PetUIFactory.TextDim,
+            TextAnchor.MiddleLeft, true);
+        PetUIFactory.AnchorBottom((RectTransform)statusLabel.transform, FooterH + 2f, 14f);
 
-        var footer = PetUIFactory.Row(content, FooterH, 8f, false);
+        var footer = PetUIFactory.Row(content, FooterH, 6f, false);
         PetUIFactory.AnchorBottom(footer, 0f, FooterH);
-        var refresh = PetUIFactory.GhostBtn(footer, "重新读取", OnRefresh, 12);
-        PetUIFactory.FixedWidth(refresh.gameObject, 84f);
-        var openDir = PetUIFactory.GhostBtn(footer, "打开目录", OnOpenDir, 12);
-        PetUIFactory.FixedWidth(openDir.gameObject, 84f);
+        var refresh = PetUIFactory.GhostBtn(footer, "重新读取", OnRefresh, 11);
+        PetUIFactory.FixedWidth(refresh.gameObject, 68f);
+        var openDir = PetUIFactory.GhostBtn(footer, "打开目录", OnOpenDir, 11);
+        PetUIFactory.FixedWidth(openDir.gameObject, 68f);
         var spacer = new GameObject("Spacer", typeof(RectTransform));
         spacer.transform.SetParent(footer, false);
         PetUIFactory.FlexibleWidth(spacer, 1f);
-        var restart = PetUIFactory.PrimaryBtn(footer, "重启运行时生效", OnRestartClick, 12);
-        PetUIFactory.FixedWidth(restart.gameObject, 122f);
+        var restart = PetUIFactory.PrimaryBtn(footer, "重启运行时生效", OnRestartClick, 11);
+        PetUIFactory.FixedWidth(restart.gameObject, 112f);
 
-        scrim.gameObject.SetActive(false);
-        root.gameObject.SetActive(false);
+        View.gameObject.SetActive(false);
     }
 
     public void Open(PetConfig config, Action restart, Action<string> notify)
     {
-        if (root == null) return;
+        if (View == null) return;
         cfg = config;
         onRestart = restart;
         onNotify = notify;
         dirty = false;
         statusOverride = null;
-        string profileDir = PetDshPlugins.ProfileDir(cfg);
-        if (headerLabel != null)
-        {
-            var hint = headerLabel.GetComponent<PetHintHover>();
-            if (hint != null)
-                hint.Bind("只管理桌宠自己的 DSH 配置：" + profileDir +
-                          "\n只改该目录下的 cordis.patch.yml / package.json，不碰全局 DSH（~/.dsh）与微信配置；" +
-                          "内置插件（@deepseek-ai/*，随运行时自带）默认隐藏");
-        }
+        string dir = PetDshPlugins.ProfileDir(cfg);
+        var hint = headerLabel != null ? headerLabel.GetComponent<PetHintHover>() : null;
+        if (hint != null)
+            hint.Bind("只改 " + dir + " 下的 cordis.patch.yml / package.json，不碰全局 DSH 与微信配置；" +
+                      "内置插件（@deepseek-ai/*）默认隐藏");
         UpdateHeader(0);
-        Fit();
-        if (scrim != null) scrim.gameObject.SetActive(true);
-        root.gameObject.SetActive(true);
-        root.SetAsLastSibling();
-        if (transition != null) transition.Open();
-        else root.localScale = Vector3.one;
+        View.gameObject.SetActive(true);
         ClearList("正在读取插件列表…");
         StartDump();
     }
 
-    public void Close()
+    public void Hide()
     {
-        if (root == null || !root.gameObject.activeSelf) return;
-        if (scrim != null) scrim.gameObject.SetActive(false);
-        if (transition != null)
-            transition.Close(() => { if (root != null) root.gameObject.SetActive(false); });
-        else root.gameObject.SetActive(false);
-    }
-
-    public void HideNow()
-    {
-        if (root == null) return;
-        if (transition != null) transition.SnapOpen();
-        root.gameObject.SetActive(false);
-        if (scrim != null) scrim.gameObject.SetActive(false);
-    }
-
-    private void Fit()
-    {
-        if (root == null) return;
-        // Parent is the settings card (narrow); clamp to its size but keep the dialog usable.
-        PetPopupChrome.FitToParent(root, W, H, 8f, 280f, 300f);
+        dumpTask = null;
+        if (View != null) View.gameObject.SetActive(false);
     }
 
     private void StartDump()
@@ -151,7 +111,7 @@ public class PetDshPluginsPanel : MonoBehaviour
 
     private void Update()
     {
-        if (root == null || !root.gameObject.activeSelf) return;
+        if (View == null || !View.gameObject.activeSelf) return;
         if (dumpTask != null && dumpTask.IsCompleted)
         {
             var t = dumpTask;
@@ -170,7 +130,7 @@ public class PetDshPluginsPanel : MonoBehaviour
     private void OnRefresh()
     {
         statusOverride = null;
-        ClearList("正在重新读取插件列表…");
+        ClearList("正在重新读取…");
         StartDump();
         RefreshStatus();
     }
@@ -194,7 +154,7 @@ public class PetDshPluginsPanel : MonoBehaviour
     {
         if (onRestart != null) onRestart();
         if (onNotify != null) onNotify("正在重启 DSH 运行时…");
-        Close();
+        Hide();
     }
 
     private void ClearList(string status)
@@ -210,20 +170,28 @@ public class PetDshPluginsPanel : MonoBehaviour
     {
         if (statusLabel == null) return;
         if (!string.IsNullOrEmpty(statusOverride))
-        {
             statusLabel.text = statusOverride;
-            statusLabel.color = PetUIFactory.TextDim;
-        }
         else if (dirty)
-        {
-            statusLabel.text = "已修改，点「重启运行时生效」后才会生效";
-            statusLabel.color = PetUIFactory.Danger;
-        }
+            statusLabel.text = "已修改，重启运行时生效";
         else
-        {
-            statusLabel.text = "启停通过 cordis.patch.yml 覆盖，重启运行时后生效";
-            statusLabel.color = PetUIFactory.TextFaint;
-        }
+            statusLabel.text = "改动需重启运行时生效";
+        statusLabel.color = dirty ? PetUIFactory.Danger : PetUIFactory.TextFaint;
+    }
+
+    private void OnToggleBuiltin()
+    {
+        showBuiltin = !showBuiltin;
+        if (cfg != null && View != null && View.gameObject.activeSelf) Reload();
+        else UpdateHeader(0);
+    }
+
+    private void UpdateHeader(int builtinCount)
+    {
+        if (headerLabel != null)
+            headerLabel.text = showBuiltin
+                ? "显示全部（含内置 " + builtinCount + "）"
+                : "仅显示额外安装 / 新建";
+        if (toggleBuiltinText != null) toggleBuiltinText.text = showBuiltin ? "隐藏内置" : "显示内置";
     }
 
     private void Reload()
@@ -246,28 +214,26 @@ public class PetDshPluginsPanel : MonoBehaviour
         var plugins = showBuiltin ? all : all.Where(x => !x.Builtin).ToList();
         UpdateHeader(builtinCount);
 
-        // ---- bundles: only extra (installed) ones unless "show built-in" is on ----
         var bundles = PetDshPlugins.Bundles(cfg)
             .Where(b => showBuiltin || !PetDshPlugins.IsCoreBundle(b)).ToList();
         AddSection("配置包（bundles）");
         if (bundles.Count == 0)
-            AddPlaceholder("还没有额外安装的配置包。在 profile 里安装插件（如 dsh-speak-up / link: 本地包）后，对应的 bundle 会出现在这里。");
+            AddPlaceholder("暂无额外安装的配置包（如 dsh-speak-up / 本地 link 包）");
         foreach (string pkg in bundles)
         {
             string p = pkg;
             bool core = PetDshPlugins.IsCoreBundle(p);
-            var row = AddRow(p, core ? "核心配置包（随运行时自带），不可停用" : "点击右侧按钮停用该 bundle（重启后生效）");
+            var row = AddRow(p, core ? "核心配置包，不可停用" : "点击停用该 bundle（重启后生效）");
             var btn = row.GetComponentInChildren<Button>();
+            if (btn != null) Destroy(btn.gameObject);
             if (core)
             {
-                if (btn != null) Destroy(btn.gameObject);
-                var coreLab = PetUIFactory.Label(row, "核心", 9, PetUIFactory.TextFaint, TextAnchor.MiddleRight, false);
+                var coreLab = PetUIFactory.Label(row, "核心", 9, PetUIFactory.TextFaint,
+                    TextAnchor.MiddleRight, false);
                 PetUIFactory.FixedWidth(coreLab.gameObject, 32f);
             }
             else
             {
-                // Bundles in package.json are enabled; toggle removes them (backup .bak kept).
-                if (btn != null) Destroy(btn.gameObject);
                 var off = PetUIFactory.GhostBtn(row, "○", () =>
                 {
                     if (PetDshPlugins.IsCoreBundle(p)) return;
@@ -282,23 +248,24 @@ public class PetDshPluginsPanel : MonoBehaviour
             }
         }
 
-        // ---- plugins ----
         AddSection("插件（点击 ✓ / ○ 切换启停）");
         if (plugins.Count == 0)
-            AddPlaceholder("还没有额外安装或新建的插件（如 dsh-speak-up）。内置的 " + builtinCount +
-                           " 个官方插件已隐藏，可点右上角「显示内置」查看。");
+            AddPlaceholder("暂无额外安装或新建的插件（如 dsh-speak-up）；「显示内置」可查看自带的 " +
+                           builtinCount + " 个官方插件");
         foreach (var e in plugins)
         {
             var entry = e;
             string tip = entry.Id + (string.IsNullOrEmpty(entry.Package) ? "" : "  ·  " + entry.Package) +
                          "\n当前：" + StateText(entry) +
-                         (entry.Core ? "\n核心插件，停用会导致运行时无法工作，已锁定" : "\n点击右侧按钮" + (entry.Disabled ? "启用" : "停用") + "（重启运行时后生效）");
+                         (entry.Core ? "\n核心插件，不可停用" :
+                          "\n点击右侧按钮" + (entry.Disabled ? "启用" : "停用") + "（重启后生效）");
             var row = AddRow(entry.Id, tip);
             var btn = row.GetComponentInChildren<Button>();
             if (entry.Core)
             {
                 if (btn != null) Destroy(btn.gameObject);
-                var coreLab = PetUIFactory.Label(row, "核心", 9, PetUIFactory.TextFaint, TextAnchor.MiddleRight, false);
+                var coreLab = PetUIFactory.Label(row, "核心", 9, PetUIFactory.TextFaint,
+                    TextAnchor.MiddleRight, false);
                 PetUIFactory.FixedWidth(coreLab.gameObject, 32f);
             }
             else if (btn != null)
@@ -311,12 +278,12 @@ public class PetDshPluginsPanel : MonoBehaviour
                 }
                 btn.onClick.AddListener(() =>
                 {
-                    string e;
-                    bool ok = PetDshPlugins.SetDisabled(cfg, entry.Id, !entry.Disabled, out e);
+                    string err2;
+                    bool ok = PetDshPlugins.SetDisabled(cfg, entry.Id, !entry.Disabled, out err2);
                     if (!ok)
                     {
-                        statusOverride = e;
-                        if (onNotify != null) onNotify(e ?? "操作失败");
+                        statusOverride = err2;
+                        if (onNotify != null) onNotify(err2 ?? "操作失败");
                         RefreshStatus();
                         return;
                     }
@@ -329,32 +296,9 @@ public class PetDshPluginsPanel : MonoBehaviour
         if (scroll != null) scroll.verticalNormalizedPosition = 1f;
     }
 
-    private void OnToggleBuiltin()
-    {
-        showBuiltin = !showBuiltin;
-        if (cfg != null && root != null && root.gameObject.activeSelf) Reload();
-        else UpdateHeader(0);
-    }
-
-    private void UpdateHeader(int builtinCount)
-    {
-        if (headerLabel != null)
-            headerLabel.text = showBuiltin
-                ? "显示全部插件（含内置 " + builtinCount + " 个）"
-                : "仅显示额外安装 / 新建的插件";
-        if (toggleBuiltinText != null) toggleBuiltinText.text = showBuiltin ? "隐藏内置" : "显示内置";
-    }
-
-    private void AddPlaceholder(string text)
-    {
-        var lab = PetUIFactory.Label(list, text, 10, PetUIFactory.TextFaint, TextAnchor.UpperLeft, true);
-        PetUIFactory.Height(lab.gameObject, 34f);
-        lab.raycastTarget = false;
-    }
-
     private static string StateText(DshPluginEntry e)
     {
-        if (e.HasOverride) return e.OverrideDisabled ? "已停用（自定义覆盖）" : "已启用（自定义覆盖）";
+        if (e.HasOverride) return e.OverrideDisabled ? "已停用（自定义）" : "已启用（自定义）";
         if (e.BaseDisabled) return "默认停用";
         if (e.BaseConditional) return "按运行环境自动决定";
         return "启用";
@@ -369,7 +313,14 @@ public class PetDshPluginsPanel : MonoBehaviour
     private void AddSection(string title)
     {
         var lab = PetUIFactory.Label(list, title, 10, PetUIFactory.TextFaint, TextAnchor.LowerLeft, false);
-        PetUIFactory.Height(lab.gameObject, 22f);
+        PetUIFactory.Height(lab.gameObject, 20f);
+        lab.raycastTarget = false;
+    }
+
+    private void AddPlaceholder(string text)
+    {
+        var lab = PetUIFactory.Label(list, text, 10, PetUIFactory.TextFaint, TextAnchor.UpperLeft, true);
+        PetUIFactory.Height(lab.gameObject, 34f);
         lab.raycastTarget = false;
     }
 

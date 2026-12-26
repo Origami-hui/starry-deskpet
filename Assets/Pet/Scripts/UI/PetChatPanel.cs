@@ -124,6 +124,12 @@ public class PetChatPanel
     private bool skillPopupOpen;
     private float skillPopupIgnoreInputUntil;
     private int suppressSubmitFrame = -1;
+    // Selected skill is shown as a violet pill/chip at the head of the input (like DSH /
+    // WorkBuddy's skill mention); the raw "/name " prefix is re-attached only on submit.
+    private RectTransform skillChip;
+    private Text skillChipText;
+    private string activeSkillName = "";
+    private bool settingSkillChip;
 
     public bool IsVisible { get { return root != null && root.gameObject.activeSelf; } }
 
@@ -173,6 +179,7 @@ public class PetChatPanel
         PetUIFactory.FlexibleWidth(input.gameObject);
         input.onEndEdit.AddListener(OnInputEndEdit);
         input.onValueChanged.AddListener(OnInputChanged);
+        BuildSkillChip();
         // 附图按钮：矢量 image 图标（Material Icons 路径，见 PetIcons），选一张图片随下一条消息发送。
         attachBtn = PetUIFactory.IconAction(inputRow, PetGlyph.Image, "上传图片", PickImage, 30f);
         PetUIFactory.FixedWidth(attachBtn.gameObject, 30f);
@@ -305,6 +312,7 @@ public class PetChatPanel
             deleteBtn.SetArmed(false);
         TickSpinner();
         CheckScrollForOlderPage();
+        TickSkillChip();
         TickSkillPopup();
     }
 
@@ -593,12 +601,13 @@ public class PetChatPanel
             else CloseSkillPopup();
             return;
         }
-        string text = input.text;
+        string text = ComposeInputText();
         // Allow an image-only turn: a picture with no caption is a valid question.
         if (string.IsNullOrWhiteSpace(text) && string.IsNullOrEmpty(pendingImagePath)) return;
         // 只读会话（主动搭话记录 / 微信镜像）不拦也不报错：ChatController 会静默切到最近的
         // 可写会话并把这一句发进去（语音热键走同一条路），用户只看到对话列表自动换了一张。
         input.text = "";
+        ClearActiveSkill();
         streamingText = null;
         string image = pendingImagePath;
         ClearPendingImage();
@@ -616,7 +625,100 @@ public class PetChatPanel
             Submit();
     }
 
-    // ---- "/" skill picker ------------------------------------------------
+    // ---- "/" skill picker & input chip ----------------------------------
+
+    private void BuildSkillChip()
+    {
+        var go = new GameObject("SkillChip", typeof(RectTransform), typeof(Image), typeof(Button));
+        go.transform.SetParent(input.transform, false);
+        var rt = (RectTransform)go.transform;
+        rt.anchorMin = new Vector2(0f, 0.5f);
+        rt.anchorMax = new Vector2(0f, 0.5f);
+        rt.pivot = new Vector2(0f, 0.5f);
+        rt.anchoredPosition = new Vector2(11f, 0f);
+        rt.sizeDelta = new Vector2(80f, 22f);
+        var img = go.GetComponent<Image>();
+        img.sprite = PetUIFactory.Round(6);
+        img.type = Image.Type.Sliced;
+        img.color = PetUIFactory.AccentSoft;
+        img.raycastTarget = true;
+        var btn = go.GetComponent<Button>();
+        btn.targetGraphic = img;
+        btn.transition = Selectable.Transition.None;
+        btn.onClick.AddListener(ClearActiveSkill);
+        skillChipText = PetUIFactory.Label(go.transform, "", 11, PetUIFactory.Accent,
+            TextAnchor.MiddleCenter, false, true);
+        PetUIFactory.Stretch((RectTransform)skillChipText.transform, 6f, 0f, 6f, 0f);
+        go.AddComponent<PetHintHover>().Bind("技能引用，点击移除（或在开头按退格）");
+        skillChip = rt;
+        skillChip.gameObject.SetActive(false);
+    }
+
+    private void SetActiveSkill(string name, string rest)
+    {
+        activeSkillName = name ?? "";
+        if (skillChip == null || skillChipText == null || input == null) return;
+        skillChipText.text = "/" + activeSkillName;
+        Canvas.ForceUpdateCanvases();
+        float w = Mathf.Clamp(skillChipText.preferredWidth + 16f, 48f, 200f);
+        skillChip.sizeDelta = new Vector2(w, 22f);
+        skillChip.gameObject.SetActive(true);
+        // InputField's text/placeholder have Stretch(left=11, right=11): widening offsetMin.x
+        // shifts the caret and placeholder past the chip so text never overlaps it.
+        float textLeft = 11f + w + 6f;
+        ((RectTransform)input.textComponent.transform).offsetMin = new Vector2(textLeft, 3f);
+        if (input.placeholder != null)
+            ((RectTransform)input.placeholder.transform).offsetMin = new Vector2(textLeft, 3f);
+        settingSkillChip = true;
+        input.text = rest ?? "";
+        int pos = input.text.Length;
+        input.caretPosition = pos;
+        input.selectionAnchorPosition = pos;
+        input.selectionFocusPosition = pos;
+        settingSkillChip = false;
+    }
+
+    private void ClearActiveSkill()
+    {
+        activeSkillName = "";
+        if (skillChip != null) skillChip.gameObject.SetActive(false);
+        if (input != null)
+        {
+            ((RectTransform)input.textComponent.transform).offsetMin = new Vector2(11f, 3f);
+            if (input.placeholder != null)
+                ((RectTransform)input.placeholder.transform).offsetMin = new Vector2(11f, 3f);
+        }
+    }
+
+    private string ComposeInputText()
+    {
+        string raw = input != null ? (input.text ?? "") : "";
+        return string.IsNullOrEmpty(activeSkillName) ? raw : ("/" + activeSkillName + " " + raw);
+    }
+
+    private static bool TryLeadingSkill(string text, out string name, out string rest)
+    {
+        name = "";
+        rest = "";
+        if (string.IsNullOrEmpty(text) || text[0] != '/') return false;
+        int i = 1;
+        while (i < text.Length && (char.IsLetterOrDigit(text[i]) || text[i] == '-' || text[i] == '_')) i++;
+        if (i <= 1 || i >= text.Length || text[i] != ' ') return false;
+        name = text.Substring(1, i - 1);
+        if (name.Length > 32) return false;
+        var sk = PetSkillStore.Get(name);
+        if (sk == null || !sk.IsActive) return false;
+        rest = text.Substring(i + 1);
+        return true;
+    }
+
+    private void TickSkillChip()
+    {
+        if (input == null || !input.isFocused || string.IsNullOrEmpty(activeSkillName)) return;
+        if (Input.GetKeyDown(KeyCode.Backspace) && input.caretPosition == 0 &&
+            input.selectionAnchorPosition == input.selectionFocusPosition)
+            ClearActiveSkill();
+    }
 
     private void BuildSkillPopup(RectTransform content)
     {
@@ -669,8 +771,16 @@ public class PetChatPanel
 
     private void OnInputChanged(string text)
     {
-        if (!skillPopupOpen && string.IsNullOrEmpty(text)) return;
-        if (!string.IsNullOrEmpty(text) && text.IndexOf('/') < 0) { CloseSkillPopup(); return; }
+        if (settingSkillChip || suppressSubmitFrame == Time.frameCount) return;
+        string cur = text ?? "";
+        string leadName, leadRest;
+        if (TryLeadingSkill(cur, out leadName, out leadRest))
+        {
+            SetActiveSkill(leadName, leadRest);
+            cur = leadRest;
+        }
+        if (!skillPopupOpen && string.IsNullOrEmpty(cur)) return;
+        if (!string.IsNullOrEmpty(cur) && cur.IndexOf('/') < 0) { CloseSkillPopup(); return; }
         RefreshSkillPopup();
     }
 
@@ -709,13 +819,23 @@ public class PetChatPanel
         if (skillMatches.Count > MaxSkillRows) skillMatches.RemoveRange(MaxSkillRows, skillMatches.Count - MaxSkillRows);
         skillIndex = Mathf.Clamp(skillIndex, 0, Mathf.Max(0, skillMatches.Count - 1));
 
+        if (!skillPopupOpen)
+        {
+            skillPopupOpen = true;
+            skillPopup.gameObject.SetActive(true);
+            skillPopup.SetAsLastSibling();
+        }
+        Canvas.ForceUpdateCanvases();
+        // Card padding 5+5 and row label inset 6+6.
+        float maxW = Mathf.Max(60f, skillPopup.rect.width - 22f);
         bool empty = skillMatches.Count == 0;
         skillPopupEmpty.gameObject.SetActive(empty);
         if (empty)
         {
-            skillPopupEmpty.text = string.IsNullOrEmpty(prefix)
+            string emptyText = string.IsNullOrEmpty(prefix)
                 ? "还没有技能，去「技能」面板创建或导入"
                 : "没有匹配「/" + prefix + "」的技能";
+            skillPopupEmpty.text = FitSkillRowText(skillPopupEmpty, emptyText, maxW);
         }
         for (int i = 0; i < MaxSkillRows; i++)
         {
@@ -723,16 +843,27 @@ public class PetChatPanel
             if (skillRowBtn[i] != null) skillRowBtn[i].gameObject.SetActive(on);
             if (!on) continue;
             var sk = skillMatches[i];
-            string desc = string.IsNullOrEmpty(sk.Description) ? "" : "  " + ClipSkillDesc(sk.Description, 26);
-            skillRowText[i].text = "/" + sk.Name + desc;
+            string desc = string.IsNullOrEmpty(sk.Description) ? "" : "  " + ClipSkillDesc(sk.Description, 80);
+            skillRowText[i].text = FitSkillRowText(skillRowText[i], "/" + sk.Name + desc, maxW);
             skillRowBg[i].color = i == skillIndex ? PetUIFactory.AccentSoft : new Color(0, 0, 0, 0);
         }
-        if (!skillPopupOpen)
+    }
+
+    /// <summary>Trim a popup row to the actual pixel width and append "…" instead of overflowing.</summary>
+    private static string FitSkillRowText(Text label, string text, float maxWidth)
+    {
+        if (label == null || string.IsNullOrEmpty(text) || maxWidth <= 10f) return text;
+        var settings = label.GetGenerationSettings(new Vector2(maxWidth, label.fontSize * 2f));
+        var gen = new TextGenerator();
+        if (gen.GetPreferredWidth(text, settings) <= maxWidth) return text;
+        int lo = 0, hi = text.Length;
+        while (lo < hi)
         {
-            skillPopupOpen = true;
-            skillPopup.gameObject.SetActive(true);
-            skillPopup.SetAsLastSibling();
+            int mid = (lo + hi + 1) / 2;
+            if (gen.GetPreferredWidth(text.Substring(0, mid) + "…", settings) <= maxWidth) lo = mid;
+            else hi = mid - 1;
         }
+        return lo > 0 ? text.Substring(0, lo) + "…" : "…";
     }
 
     private static bool IsSkillToken(string s)
@@ -796,14 +927,9 @@ public class PetChatPanel
         while (tokenStart > 0 && !char.IsWhiteSpace(text[tokenStart - 1])) tokenStart--;
         string before = text.Substring(0, tokenStart);
         string after = caret < text.Length ? text.Substring(caret) : "";
-        string inserted = "/" + name + " ";
         CloseSkillPopup();
         if (input == null) return;
-        input.text = before + inserted + after;
-        int pos = (before + inserted).Length;
-        input.caretPosition = pos;
-        input.selectionAnchorPosition = pos;
-        input.selectionFocusPosition = pos;
+        SetActiveSkill(name, before + after);
         if (input.isFocused) input.ActivateInputField();
         input.MoveTextEnd(false);
         suppressSubmitFrame = Time.frameCount;
@@ -811,16 +937,12 @@ public class PetChatPanel
         skillPopupIgnoreInputUntil = Time.unscaledTime + 0.01f;
     }
 
-    /// <summary>技能面板「使用」：在输入框填好 "/name " 并聚焦，用户接着写请求后回车。</summary>
+    /// <summary>技能面板「使用」：在输入框显示技能引用标签并聚焦，用户接着写请求后回车。</summary>
     public void BeginSkill(string name)
     {
         if (input == null || string.IsNullOrEmpty(name)) return;
         CloseSkillPopup();
-        input.text = "/" + name + " ";
-        int pos = input.text.Length;
-        input.caretPosition = pos;
-        input.selectionAnchorPosition = pos;
-        input.selectionFocusPosition = pos;
+        SetActiveSkill(name, "");
         input.ActivateInputField();
         input.MoveTextEnd(false);
         suppressSubmitFrame = Time.frameCount;

@@ -15,7 +15,7 @@ public class PetDshConfigEditor : MonoBehaviour
     private const float FooterH = 32f;
     private const float RowH = 34f;
     private const float EditorW = 360f;
-    private const float EditorH = 512f;
+    private const float EditorH = 532f;
     private const float Inset = 14f;
     private static readonly Color PetEnabledGreen = new Color(0.20f, 0.72f, 0.36f, 1f);
 
@@ -66,6 +66,14 @@ public class PetDshConfigEditor : MonoBehaviour
     private Text toolsToggleLabel;
     private RectTransform toolsList;
     private ScrollRect toolsScroll;
+    private RectTransform configView;
+    private RectTransform pluginsHost;
+    private RectTransform mainFooter;
+    private Button tabConfigBtn;
+    private Button tabPluginsBtn;
+    private Text tabConfigLabel;
+    private Text tabPluginsLabel;
+    private bool pluginsTab;
     private PetDshPluginsPanel pluginsPanel;
     private Text runtimeLabel;
     private Button runtimeBtn;
@@ -92,15 +100,31 @@ public class PetDshConfigEditor : MonoBehaviour
         var content = PetUIFactory.Inset(root, "Content", Inset, 0f, Inset, Inset);
         PetPopupChrome.CreateTitle(content, TitleH, "AI模式配置（DSH / DeepSeek）", 14, CommitAndClose);
 
-        var body = PetUIFactory.Inset(content, "Body", 0f, TitleH + 8f, 0f, FooterH + 6f);
-        keyField = PetUIFactory.FormInputRow(body, "DSH API Key", "sk-...（DeepSeek 专用，独立保存）", 2f, 92f, true);
+        var tabRow = PetUIFactory.Row(content, 24f, 6f, false);
+        PetUIFactory.AnchorTop(tabRow, TitleH + 2f, 24f);
+        tabConfigBtn = PetUIFactory.GhostBtn(tabRow, "配置与工具", () => SwitchTab(false), 11);
+        PetUIFactory.FixedWidth(tabConfigBtn.gameObject, 94f);
+        tabConfigLabel = tabConfigBtn.GetComponentInChildren<Text>();
+        tabPluginsBtn = PetUIFactory.GhostBtn(tabRow, "插件管理", () => SwitchTab(true), 11);
+        PetUIFactory.FixedWidth(tabPluginsBtn.gameObject, 94f);
+        tabPluginsLabel = tabPluginsBtn.GetComponentInChildren<Text>();
+        var tabSpacer = new GameObject("TabSpacer", typeof(RectTransform));
+        tabSpacer.transform.SetParent(tabRow, false);
+        PetUIFactory.FlexibleWidth(tabSpacer, 1f);
+
+        var body = PetUIFactory.Inset(content, "Body", 0f, TitleH + 30f, 0f, FooterH + 6f);
+        configView = PetUIFactory.Inset(body, "ConfigView", 0f, 0f, 0f, 0f);
+        pluginsHost = PetUIFactory.Inset(body, "PluginsHost", 0f, 0f, 0f, 0f);
+        pluginsHost.gameObject.SetActive(false);
+
+        keyField = PetUIFactory.FormInputRow(configView, "DSH API Key", "sk-...（DeepSeek 专用，独立保存）", 2f, 92f, true);
         PetSecretInput.Attach(keyField);
-        modelField = PetUIFactory.FormInputRow(body, "DSH 模型", "deepseek-flash（支持看图）", RowH + 8f, 92f);
+        modelField = PetUIFactory.FormInputRow(configView, "DSH 模型", "deepseek-flash（支持看图）", RowH + 8f, 92f);
 
         // ---- runtime on-demand install row ------------------------------------------------
         // The 149 MB runtime is not shipped any more: first time DSH is enabled it is downloaded
         // from the pinned official PyPI wheel into persistentDataPath/dsh-runtime.
-        var runtimeRow = PetUIFactory.Row(body, RowH, 4f, false);
+        var runtimeRow = PetUIFactory.Row(configView, RowH, 4f, false);
         PetUIFactory.AnchorTop(runtimeRow, RowH * 2f + 16f, RowH);
         var runtimeLab = PetUIFactory.Label(runtimeRow, "运行时", 12, PetUIFactory.TextMain,
             TextAnchor.MiddleLeft, false);
@@ -114,7 +138,7 @@ public class PetDshConfigEditor : MonoBehaviour
 
         // ---- tool management (function calling / MCP) -----------------------------------
         float y = RowH * 3f + 22f;
-        var toolsToggleRow = PetUIFactory.Row(body, RowH, 4f, false);
+        var toolsToggleRow = PetUIFactory.Row(configView, RowH, 4f, false);
         PetUIFactory.AnchorTop(toolsToggleRow, y, RowH);
         var toolsToggleLab = PetUIFactory.Label(toolsToggleRow, "表情/动作工具", 12,
             PetUIFactory.TextMain, TextAnchor.MiddleLeft, false);
@@ -126,17 +150,15 @@ public class PetDshConfigEditor : MonoBehaviour
         var toolsSpacer = new GameObject("Spacer", typeof(RectTransform));
         toolsSpacer.transform.SetParent(toolsToggleRow, false);
         PetUIFactory.FlexibleWidth(toolsSpacer, 1f);
-        var pluginsBtn = PetUIFactory.GhostBtn(toolsToggleRow, "插件管理", OpenPlugins, 11);
-        PetUIFactory.FixedWidth(pluginsBtn.gameObject, 74f);
 
         y += RowH + 4f;
-        pythonField = PetUIFactory.FormInputRow(body, "Python 路径", "留空自动检测", y, 92f);
+        pythonField = PetUIFactory.FormInputRow(configView, "Python 路径", "留空自动检测", y, 92f);
         pythonField.gameObject.AddComponent<PetHintHover>().Bind(
             "用于运行桌宠自带工具的服务程序。留空时自动查找电脑中的 Python；" +
             "未安装 Python 不影响对话，但这几个工具不可用。自动查找失败时，可填写 python.exe 的完整路径。");
 
         y += RowH + 12f;
-        var listLabel = PetUIFactory.Label(body, "桌宠内置工具（点击切换启用）：", 10,
+        var listLabel = PetUIFactory.Label(configView, "桌宠内置工具（点击切换启用）：", 10,
             PetUIFactory.TextFaint, TextAnchor.UpperLeft, true);
         var llRt = (RectTransform)listLabel.transform;
         llRt.anchorMin = new Vector2(0f, 1f);
@@ -151,30 +173,47 @@ public class PetDshConfigEditor : MonoBehaviour
 
         // Tools list: scrollable (10 built-in tools no longer fit a fixed-height list).
         y += 16f;
-        toolsList = PetUIFactory.Scroll(body, out toolsScroll);
+        toolsList = PetUIFactory.Scroll(configView, out toolsScroll);
         PetUIFactory.FillBetween((RectTransform)toolsScroll.transform, y, 0f);
 
-        PetPopupChrome.CreateFooter(content, FooterH, CommitAndClose);
+        mainFooter = PetPopupChrome.CreateFooter(content, FooterH, CommitAndClose);
 
-        // Plugin manager (Phase 1: view + enable/disable) as a second-level popup of this card.
-        pluginsPanel = parent.gameObject.AddComponent<PetDshPluginsPanel>();
-        pluginsPanel.Build(parent);
+        // Plugin manager lives inline in this same panel (a tab, not a third-level popup).
+        pluginsPanel = gameObject.AddComponent<PetDshPluginsPanel>();
+        pluginsPanel.BuildInline(pluginsHost);
 
         scrim.gameObject.SetActive(false);
         root.gameObject.SetActive(false);
     }
 
-    private void OpenPlugins()
+    private void SwitchTab(bool plugins)
     {
-        if (pluginsPanel == null) return;
-        var cfg = OwnerConfig != null ? OwnerConfig : PetConfig.Load();
-        pluginsPanel.Open(cfg, OnRestartDsh, maybe => Debug.Log("[DshPlugins] " + maybe));
+        pluginsTab = plugins;
+        if (configView != null) configView.gameObject.SetActive(!plugins);
+        if (pluginsHost != null) pluginsHost.gameObject.SetActive(plugins);
+        if (mainFooter != null) mainFooter.gameObject.SetActive(!plugins);
+        if (tabConfigLabel != null) tabConfigLabel.color = !plugins ? PetUIFactory.Accent : PetUIFactory.TextDim;
+        if (tabPluginsLabel != null) tabPluginsLabel.color = plugins ? PetUIFactory.Accent : PetUIFactory.TextDim;
+        if (pluginsPanel != null)
+        {
+            if (plugins)
+            {
+                var cfg = OwnerConfig != null ? OwnerConfig : PetConfig.Load();
+                pluginsPanel.Open(cfg, () =>
+                {
+                    if (OnRestartDsh != null) OnRestartDsh();
+                    CommitAndClose();
+                }, maybe => Debug.Log("[DshPlugins] " + maybe));
+            }
+            else pluginsPanel.Hide();
+        }
     }
 
     /// <summary>Open the editor. Tool state comes from config; ToolRegistry must be configured first.</summary>
     public void Open(string apiKey, string model, bool toolsOn, string pythonPath)
     {
         if (root == null) return;
+        SwitchTab(false);
         keyField.text = apiKey ?? "";
         modelField.text = model ?? "";
         toolsEnabled = toolsOn;
@@ -297,8 +336,8 @@ public class PetDshConfigEditor : MonoBehaviour
     public void HideNow()
     {
         if (root == null) return;
-        if (pluginsPanel != null) pluginsPanel.HideNow();
-        keyField.DeactivateInputField();
+        if (pluginsPanel != null) pluginsPanel.Hide();
+        if (keyField != null) keyField.DeactivateInputField();
         if (modelField != null) modelField.DeactivateInputField();
         if (pythonField != null) pythonField.DeactivateInputField();
         if (transition != null) transition.SnapOpen();

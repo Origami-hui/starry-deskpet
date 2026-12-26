@@ -168,6 +168,12 @@ public sealed class PetTaskbarLay : MonoBehaviour
     // (observed as "initial sit is slightly high" / "one particular sit clip drops too low").
     float postSettleCheckAt = float.PositiveInfinity;
     int postSettleChecks;
+    // Screen-Y lock for the Hips bone: calibrated by every SeatNow from the body's measured
+    // contact, then followed every frame through the bone (cheap, no bake). The lying clip
+    // loops for 20 s with the shins/feet/head moving; the silhouette seat must not be left
+    // frozen at a single instant of that loop or the body ends up floating a few seconds in.
+    bool hipLockValid;
+    float hipLockY;
     float lastSeatPoseY;
     float lastContactY;
     float lastLowestY;
@@ -182,6 +188,14 @@ public sealed class PetTaskbarLay : MonoBehaviour
     Mesh bakeBuffer;
     SkinnedMeshRenderer[] skinned;
     Animator skinnedOwner;
+    // Per skinned mesh: vertices dominated by the leg chain. The lying clip's underside must be
+    // the pelvis / skirt / torso resting on the edge - the kicking shins and feet swing well
+    // below it and must not pick the body up off the bar.
+    bool[][] legMasks;
+    Transform[] legMaskMeshes;
+    bool legMaskBuilt;
+    HashSet<Transform> legBones;
+    Animator legBonesOwner;
     readonly List<Vector2> silhouette = new List<Vector2>(1 << 15);
     float[] rowMinX;
     float[] rowMaxX;
@@ -379,6 +393,7 @@ public sealed class PetTaskbarLay : MonoBehaviour
             layAlignedForHeight = size.y;
             laySeated = false;
             seatBlendActive = false;
+            hipLockValid = false;
         }
 
         float sitIndex = HasFloat(WindowSitIndexHash) ? animator.GetFloat(WindowSitIndexHash) : layAnimIndex;
@@ -398,14 +413,14 @@ public sealed class PetTaskbarLay : MonoBehaviour
         // body up. Wait longer before the first lying-clip check and ease late corrections
         // instead of snapping them, while upright seated clips keep the original fast path.
         bool prone = !IsSeatedLayIndex(activeLayIndex);
-        int maxPostChecks = prone ? 3 : 2;
+        int maxPostChecks = prone ? 4 : 2;
         if (laySeated && postSettleChecks < maxPostChecks && Time.unscaledTime >= postSettleCheckAt)
         {
             if (SeatNow(layout, prone))
             {
                 postSettleChecks++;
                 postSettleCheckAt = postSettleChecks < maxPostChecks
-                    ? Time.unscaledTime + (prone ? 0.4f : 0.3f)
+                    ? Time.unscaledTime + (prone ? 0.5f : 0.3f)
                     : float.PositiveInfinity;
                 laySeated = true;
                 layAlignAt = float.PositiveInfinity;
@@ -440,9 +455,16 @@ public sealed class PetTaskbarLay : MonoBehaviour
         {
             lastWindowSitIndex = sitIndex;
             laySeated = false;
+            hipLockValid = false;
             reseatHold = 2;
         }
-        if (laySeated && !indexChanged) return;
+        if (laySeated && !indexChanged)
+        {
+            // Hold the pelvis at the height the measured contact gave it - the lying clip's
+            // moving feet/head no longer shift the body off the bar seconds after laying down.
+            FollowLockedHips(layout);
+            return;
+        }
 
         if (!SeatNow(layout))
         {
@@ -494,6 +516,7 @@ public sealed class PetTaskbarLay : MonoBehaviour
         seatBlendWarmup = 1;
         nextBlendMeasureAt = Time.unscaledTime + 0.35f;
         laySeated = false;
+        hipLockValid = false;
     }
 
     /// <summary>
@@ -602,12 +625,59 @@ public sealed class PetTaskbarLay : MonoBehaviour
         if (ease) layout.PoseOffsetPx = shift;
         else layout.SnapPoseOffset(shift);
 
+        // Lock the Hips bone's on-screen height to where this measured seat puts it: the
+        // silhouette contact is the truth (torso-only for the lying pose, so a kicking foot
+        // cannot pick the body up), and following the bone keeps that truth forever instead of
+        // at one frozen frame. rawHip = deskHip - currently applied offset; once the new
+        // offset is reached the hip lands at rawHip + shift.
+        float hipScreenY;
+        if (TryGetHipScreenY(out hipScreenY))
+        {
+            hipLockY = (hipScreenY - applied) + shift;
+            hipLockValid = true;
+        }
+        else
+        {
+            hipLockValid = false;
+        }
+
         lastSeatPoseY = seat;
         lastContactY = contact;
         lastLowestY = lowest - applied;
         lastBakedMeshes = meshes;
         layAlignedForHeight = layout.PetSize.y;
         return Mathf.Abs(target - (seat + shift)) <= 1.5f;
+    }
+
+    /// <summary>Desktop Y of the Hips joint right now, including the offset currently applied.</summary>
+    bool TryGetHipScreenY(out float y)
+    {
+        y = 0f;
+        var layout = PetWindowLayout.Instance;
+        var hip = animator != null ? animator.GetBoneTransform(HumanBodyBones.Hips) : null;
+        Vector2 d;
+        if (layout == null || hip == null || !layout.WorldToDesktop(hip.position, out d)) return false;
+        y = d.y;
+        return true;
+    }
+
+    /// <summary>
+    /// Continuous Hips-height hold while laid. The clipped 20 s lying loop moves its shins,
+    /// feet and head; keeping the pelvis at the calibrated screen height means the torso stays
+    /// resting on the edge for the whole loop (no "rises a few seconds after laying down").
+    /// Recomputed from the currently applied offset each frame, so it is a pure position
+    /// correction with the layout's own easing, not an accumulating delta.
+    /// </summary>
+    void FollowLockedHips(PetWindowLayout layout)
+    {
+        if (!hipLockValid || layout == null) return;
+        if (animator == null || animator.IsInTransition(0)) return;
+        float hipScreenY;
+        if (!TryGetHipScreenY(out hipScreenY)) return;
+        float applied = layout.PoseOffsetAppliedPx;
+        float err = hipLockY - hipScreenY;     // positive: hip is higher on screen -> push down
+        if (Mathf.Abs(err) < 0.6f) return;
+        layout.PoseOffsetPx = applied + err;
     }
 
     /// <summary>
@@ -644,6 +714,13 @@ public sealed class PetTaskbarLay : MonoBehaviour
         float target = SeatTargetY(layout);
         float shift = Mathf.Clamp(target - seat, -petSize.y, petSize.y*2f);
         layout.PoseOffsetPx = shift;
+
+        float fallbackHipY;
+        if (TryGetHipScreenY(out fallbackHipY))
+        {
+            hipLockY = (fallbackHipY - applied) + shift;
+            hipLockValid = true;
+        }
 
         alignTries++;
         lastSeatPoseY = seat;
@@ -692,7 +769,7 @@ public sealed class PetTaskbarLay : MonoBehaviour
                 return true;
             }
         }
-        return TryMeasureContact(out contactY, out lowestY, out meshesBaked);
+        return TryMeasureContact(out contactY, out lowestY, out meshesBaked, true);
     }
 
     /// <summary>
@@ -723,7 +800,8 @@ public sealed class PetTaskbarLay : MonoBehaviour
     /// skirt underside, and skips the thin curl of hair or ribbon that reaches lower - which is
     /// exactly the distinction between "resting on the edge" and "hanging next to it".
     /// </summary>
-    bool TryMeasureContact(out float contactY, out float lowestY, out int meshesBaked)
+    bool TryMeasureContact(out float contactY, out float lowestY, out int meshesBaked,
+                           bool torsoOnly = false)
     {
         contactY = 0f;
         lowestY = 0f;
@@ -744,8 +822,12 @@ public sealed class PetTaskbarLay : MonoBehaviour
             meshesBaked++;
             Vector3[] verts = bakeBuffer.vertices;
             Transform tr = smr.transform;
+            // The lying pose rests on its torso/hip; swinging shins and feet must not define
+            // the contact or the body lifts off the bar whenever they kick below it.
+            bool[] legs = torsoOnly ? LegMaskFor(smrs, m, smr, verts.Length) : null;
             for (int i = 0; i < verts.Length; i++)
             {
+                if (legs != null && legs[i]) continue;
                 Vector2 d;
                 if (!layout.WorldToDesktop(tr.TransformPoint(verts[i]), out d)) continue;
                 silhouette.Add(d);
@@ -873,7 +955,81 @@ public sealed class PetTaskbarLay : MonoBehaviour
         skinned = animator != null
             ? animator.GetComponentsInChildren<SkinnedMeshRenderer>()
             : new SkinnedMeshRenderer[0];
+        // Different avatar/rig -> its meshes have their own bone weights.
+        legMaskBuilt = false;
+        legMasks = null;
+        legMaskMeshes = null;
         return skinned;
+    }
+
+    /// <summary>
+    /// Vertices whose dominant skin weight belongs to the leg chain (thigh, shin, foot, toes
+    /// and anything parented below a thigh). Null when the avatar has no usable weights or no
+    /// leg bones - callers then simply treat every vertex as body.
+    /// </summary>
+    bool[] LegMaskFor(SkinnedMeshRenderer[] smrs, int index, SkinnedMeshRenderer smr, int vertexCount)
+    {
+        if (smrs == null || index < 0 || index >= smrs.Length) return null;
+        if (!legMaskBuilt || legMasks == null || legMaskMeshes == null ||
+            legMasks.Length != smrs.Length)
+        {
+            legMaskBuilt = true;
+            legMasks = new bool[smrs.Length][];
+            legMaskMeshes = new Transform[smrs.Length];
+            for (int i = 0; i < smrs.Length; i++)
+                legMaskMeshes[i] = smrs[i] != null ? smrs[i].transform : null;
+        }
+        else if (legMaskMeshes[index] != (smr != null ? smr.transform : null))
+        {
+            legMasks[index] = null;
+            legMaskMeshes[index] = smr != null ? smr.transform : null;
+        }
+        if (legMasks[index] != null && legMasks[index].Length == vertexCount)
+            return legMasks[index];
+        if (smr == null || smr.sharedMesh == null || smr.bones == null) return null;
+        var legs = LegBones();
+        if (legs == null || legs.Count == 0) return null;
+        var bw = smr.sharedMesh.boneWeights;
+        if (bw == null || bw.Length < vertexCount || smr.bones.Length == 0) return null;
+        var mask = new bool[vertexCount];
+        Transform[] bones = smr.bones;
+        for (int i = 0; i < vertexCount; i++)
+        {
+            BoneWeight w = bw[i];
+            float w0 = w.weight0, w1 = w.weight1, w2 = w.weight2, w3 = w.weight3;
+            int bi;
+            float best;
+            if (w0 >= w1 && w0 >= w2 && w0 >= w3) { bi = w.boneIndex0; best = w0; }
+            else if (w1 >= w2 && w1 >= w3) { bi = w.boneIndex1; best = w1; }
+            else if (w2 >= w3) { bi = w.boneIndex2; best = w2; }
+            else { bi = w.boneIndex3; best = w3; }
+            if (best <= 0.0001f || bi < 0 || bi >= bones.Length) continue;
+            Transform bone = bones[bi];
+            if (bone != null && legs.Contains(bone)) mask[i] = true;
+        }
+        legMasks[index] = mask;
+        return mask;
+    }
+
+    HashSet<Transform> LegBones()
+    {
+        if (legBones != null && legBonesOwner == animator && legBones.Count > 0) return legBones;
+        legBonesOwner = animator;
+        legBones = new HashSet<Transform>();
+        if (animator == null || !animator.isHuman) return legBones;
+        Transform[] roots =
+        {
+            animator.GetBoneTransform(HumanBodyBones.LeftUpperLeg),
+            animator.GetBoneTransform(HumanBodyBones.RightUpperLeg)
+        };
+        for (int i = 0; i < roots.Length; i++)
+        {
+            if (roots[i] == null) continue;
+            var all = roots[i].GetComponentsInChildren<Transform>(true);
+            for (int j = 0; j < all.Length; j++)
+                if (all[j] != null) legBones.Add(all[j]);
+        }
+        return legBones;
     }
 
     /// <summary>Desktop Y of a humanoid bone with the current camera pose offset backed out, so
@@ -1015,6 +1171,7 @@ public sealed class PetTaskbarLay : MonoBehaviour
             laidSince = Time.unscaledTime;
             laySeated = false;
             seatBlendActive = false;
+            hipLockValid = false;
             alignTries = 0;
             lastWindowSitIndex = -1f;
             reseatHold = 0;
@@ -1050,6 +1207,7 @@ public sealed class PetTaskbarLay : MonoBehaviour
             SyncSitLoopPlaylist();
             laySeated = false;
             seatBlendActive = false;
+            hipLockValid = false;
             alignTries = 0;
             lastWindowSitIndex = -1f;
             reseatHold = 0;

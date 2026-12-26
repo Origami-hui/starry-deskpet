@@ -39,6 +39,7 @@ public class PetSettingsPanel : MonoBehaviour
     private Text hotkeyLabel;
     private PetToggle voiceToggle;
     private PetToggle sfxToggle;
+    private PetToggle handTrackingToggle;
     private PetToggle fullscreenHideToggle;
     private PetToggle autoStartToggle;
     private PetToggle deepThinkingToggle;
@@ -474,6 +475,20 @@ public class PetSettingsPanel : MonoBehaviour
             config.sfxEnabled = on;
             PetAudio.Enabled = on;      // immediate, no need to press 保存
         });
+
+        // Cursor-proximity hand reach (PetReachIK). Head/eye tracking stays on either way.
+        var handRow = Line(cardPet, "手部追踪");
+        var handSpacer = new GameObject("Spacer", typeof(RectTransform));
+        handSpacer.transform.SetParent(handRow, false);
+        PetUIFactory.FlexibleWidth(handSpacer, 1f);
+        var handWrap = PetUIFactory.KeepHeight(handRow, 24f, 42f);
+        handTrackingToggle = PetUIFactory.Toggle(handWrap,
+            cfg.interaction == null || cfg.interaction.handTracking, on =>
+            {
+                if (config.interaction == null) config.interaction = new InteractionConfig();
+                config.interaction.handTracking = on;
+            });
+        HintOn(handWrap, "开启后鼠标靠近胸口时桌宠会伸手跟随；关闭后不伸手（头部与眼神跟随不受影响）。保存设置后生效。");
 
         // Fullscreen apps (games, fullscreen video): the desktop-sized topmost transparent
         // window costs ~45% of a laptop GPU and blocks the game's fast presentation path, so
@@ -1111,6 +1126,8 @@ public class PetSettingsPanel : MonoBehaviour
         if (voiceToggle != null) voiceToggle.Set(config.enableVoice, false);
         if (deepThinkingToggle != null) deepThinkingToggle.Set(config.deepThinking, false);
         if (sfxToggle != null) sfxToggle.Set(config.sfxEnabled, false);
+        if (handTrackingToggle != null)
+            handTrackingToggle.Set(config.interaction == null || config.interaction.handTracking, false);
         if (fullscreenHideToggle != null) fullscreenHideToggle.Set(config.HideOnFullscreenApp, false);
         if (autoStartToggle != null) autoStartToggle.Set(config.autoStart, false);
         if (modelLabel != null) modelLabel.text = CurrentModelName();
@@ -2186,6 +2203,7 @@ public class PetSettingsPanel : MonoBehaviour
         // 顶层字段；这里只处理主面板上的全局行为开关。
         if (deepThinkingToggle != null) config.deepThinking = deepThinkingToggle.isOn;
         if (config.interaction == null) config.interaction = new InteractionConfig();
+        if (handTrackingToggle != null) config.interaction.handTracking = handTrackingToggle.isOn;
         // brain 字段是大脑选择的唯一来源；同步旧 harness 标记并归一后端顺序。
         if (config.harness == null) config.harness = new HarnessConfig();
         config.harness.enabled = config.BrainEnabled;

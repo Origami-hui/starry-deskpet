@@ -40,6 +40,7 @@ public class PetHUD : MonoBehaviour
     private PetReachIK reach;
     private GameObject reachRig;
     private float reachCheckAt;
+    private bool handTracking = true;
 
     // Panels follow the character while it is dragged. The pet moves through a logical
     // rectangle (the camera compensates), so the uGUI cards have to be shifted by hand.
@@ -78,6 +79,7 @@ public class PetHUD : MonoBehaviour
     void Start()
     {
         config = PetConfig.Load();
+        handTracking = config.interaction == null || config.interaction.handTracking;
         PetAutoStart.RepairIfNeeded();
         PetAudio.Apply(config);
         PetAudio.Preload();
@@ -970,6 +972,7 @@ public class PetHUD : MonoBehaviour
         if (reach != null && reach.gameObject == rig.gameObject)
         {
             reachRig = rig.gameObject;
+            reach.enableReach = handTracking;
             return;
         }
 
@@ -978,6 +981,7 @@ public class PetHUD : MonoBehaviour
         reachRig = rig.gameObject;
         reach.avatarAnimator = rig;
         reach.mainCam = cam;
+        reach.enableReach = handTracking;
         reach.CacheRig();
         Debug.Log("[PetHUD] reach IK attached to '" + rig.name + "' human=" + rig.isHuman +
                   " components=" + rig.GetComponents<MonoBehaviour>().Length);
@@ -1599,6 +1603,9 @@ public class PetHUD : MonoBehaviour
         }
         var hide = FindObjectOfType<AvatarHideHandler>();
         if (hide != null) hide.ApplyAlign(cfg.edgeAlignOffsetPx);
+        // 手部追踪总开关（设置 → 其他）：立即作用到已挂好的伸手 IK，无需重启。
+        handTracking = cfg == null || cfg.interaction == null || cfg.interaction.handTracking;
+        if (reach != null) reach.enableReach = handTracking;
     }
 
     private void OnWeChatIncoming(Conversation conv, ChatMessage msg)

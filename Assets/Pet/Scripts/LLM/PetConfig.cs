@@ -775,6 +775,13 @@ public class InteractionConfig
     [DefaultValue(0f)] public float emotionMotionMaxSeconds = 0f; // 0 = use clip length
 
     /// <summary>
+    /// Cursor-proximity hand reach (PetReachIK): when the pointer comes close to the chest the
+    /// pet lifts the nearer arm and follows the cursor. Default on; the 设置 → 其他 toggle can
+    /// switch the hands off without touching head/eye tracking.
+    /// </summary>
+    public bool handTracking = true;
+
+    /// <summary>
     /// Speak the proactive reply out loud when dsh-speak-up makes Starry start a conversation
     /// on her own. Off by default: a spontaneous message that suddenly talks can be startling,
     /// and the user may only want the text in the chat panel.

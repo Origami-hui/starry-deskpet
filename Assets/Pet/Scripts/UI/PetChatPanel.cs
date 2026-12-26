@@ -20,6 +20,9 @@ public class PetChatPanel
     // Bubbles no longer span the whole card: a narrower chip reads as a chat, and leaves a
     // clear left/right gutter so the two speakers are distinguishable at a glance.
     private const float BubbleWidth = 236f;
+    // Expanded process card (思考 / 工具调用) body cap: beyond this the entries scroll inside the
+    // card with the wheel instead of pushing the conversation off screen.
+    private const float TraceBodyMaxHeight = 280f;
 
     private const float ListTop = TitleH + 10f + ToolbarH + 8f;   // 86
     private const float ListBottom = InputH + InputBottomPad + 14f;  // 58
@@ -83,7 +86,9 @@ public class PetChatPanel
         public readonly List<HarnessTraceEvent> Entries = new List<HarnessTraceEvent>();
         public bool Expanded;                 // collapsed by default, click to expand
         public RectTransform Root;
-        public RectTransform Body;
+        public RectTransform ScrollHost;     // capped scroll box (shown only while expanded)
+        public RectTransform Body;           // content inside the scroll viewport
+        public PetTraceScroll Scroll;
         public Text HeaderText;
         public int Reasoning, ToolCall, ToolResult, Status, Error;
         // Last tool that was called, so the collapsed header can say what is running right now.
@@ -605,7 +610,10 @@ public class PetChatPanel
             }
         }
         foreach (var b in traceBlocks)
-        { b.Root = null; b.Body = null; b.HeaderText = null; b.ReasoningDetailLabel = null; }
+        {
+            b.Root = null; b.ScrollHost = null; b.Body = null; b.Scroll = null;
+            b.HeaderText = null; b.ReasoningDetailLabel = null;
+        }
         foreach (Transform child in logContent) DestroyGo(child.gameObject);
         streamingText = null;
         streamingRaw = "";
@@ -849,6 +857,7 @@ public class PetChatPanel
             currentBlock.ReasoningEntry.Detail = merged;
             if (currentBlock.ReasoningDetailLabel != null)
                 currentBlock.ReasoningDetailLabel.text = MarkdownText.EscapeOnly(merged);
+            if (currentBlock.Scroll != null) currentBlock.Scroll.RefreshFit(true);
             ScrollToBottom();
             return;
         }
@@ -862,6 +871,7 @@ public class PetChatPanel
             currentBlock.ReasoningEntry = ev;
             currentBlock.ReasoningDetailLabel = detailLabel;
         }
+        if (currentBlock.Scroll != null) currentBlock.Scroll.RefreshFit(true);
         // The card stays collapsed while the turn runs: the header already carries the live
         // state and the counts, and auto-expanding on an error used to leave an unrelated
         // failure showing pages of model reasoning for the rest of the conversation.
@@ -892,9 +902,34 @@ public class PetChatPanel
         }
         block.HeaderText = ht;
 
+        // Capped scroll box: the expanded trace card never grows past TraceBodyMaxHeight; the
+        // remaining entries live inside this view and scroll with the wheel (see PetTraceScroll).
+        var box = new GameObject("TraceScroll", typeof(RectTransform), typeof(PetTraceScroll),
+            typeof(LayoutElement));
+        box.transform.SetParent(card, false);
+        var scroll = box.GetComponent<PetTraceScroll>();
+        var host = box.GetComponent<LayoutElement>();
+        host.preferredHeight = 1f;
+        host.minHeight = 0f;
+        host.flexibleHeight = 0f;
+
+        var viewport = new GameObject("Viewport", typeof(RectTransform), typeof(Image), typeof(Mask));
+        viewport.transform.SetParent(box.transform, false);
+        var vpImg = viewport.GetComponent<Image>();
+        vpImg.color = new Color(1f, 1f, 1f, 0.004f);
+        viewport.GetComponent<Mask>().showMaskGraphic = false;
+        var vpRt = (RectTransform)viewport.transform;
+        PetUIFactory.Stretch(vpRt, 0f, 0f, 0f, 0f);
+
         var body = new GameObject("TraceBody", typeof(RectTransform), typeof(VerticalLayoutGroup),
             typeof(ContentSizeFitter));
-        body.transform.SetParent(card, false);
+        body.transform.SetParent(viewport.transform, false);
+        var bodyRt = (RectTransform)body.transform;
+        bodyRt.anchorMin = new Vector2(0f, 1f);
+        bodyRt.anchorMax = new Vector2(1f, 1f);
+        bodyRt.pivot = new Vector2(0.5f, 1f);
+        bodyRt.offsetMin = Vector2.zero;
+        bodyRt.offsetMax = Vector2.zero;
         var bl = body.GetComponent<VerticalLayoutGroup>();
         bl.padding = new RectOffset(4, 4, 2, 2);
         bl.spacing = 6f;
@@ -903,8 +938,23 @@ public class PetChatPanel
         bl.childForceExpandHeight = false;
         bl.childForceExpandWidth = true;
         body.GetComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-        block.Body = (RectTransform)body.transform;
-        body.gameObject.SetActive(block.Expanded);
+
+        scroll.outer = logScroll;
+        scroll.body = bodyRt;
+        scroll.host = host;
+        scroll.maxHeight = TraceBodyMaxHeight;
+        scroll.viewport = vpRt;
+        scroll.content = bodyRt;
+        scroll.horizontal = false;
+        scroll.vertical = true;
+        scroll.movementType = ScrollRect.MovementType.Clamped;
+        scroll.scrollSensitivity = 60f;
+        scroll.inertia = false;
+
+        block.Scroll = scroll;
+        block.ScrollHost = (RectTransform)box.transform;
+        block.Body = bodyRt;
+        box.SetActive(block.Expanded);
 
         block.Root = card;
         block.ReasoningEntry = null;
@@ -924,6 +974,7 @@ public class PetChatPanel
             }
         }
         UpdateTraceHeader(block);
+        if (block.Expanded && block.Scroll != null) block.Scroll.RefreshFit(false);
     }
 
     /// <summary>Returns the detail label so streaming reasoning can keep appending to it.</summary>
@@ -960,7 +1011,12 @@ public class PetChatPanel
     private void ToggleTrace(TraceBlock block)
     {
         block.Expanded = !block.Expanded;
-        if (block.Body != null) block.Body.gameObject.SetActive(block.Expanded);
+        if (block.ScrollHost != null) block.ScrollHost.gameObject.SetActive(block.Expanded);
+        if (block.Expanded && block.Scroll != null)
+        {
+            block.Scroll.RefreshFit(false);
+            block.Scroll.verticalNormalizedPosition = 1f;   // read from the top of the process
+        }
         UpdateTraceHeader(block);
         ScrollToBottom();
     }

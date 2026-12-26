@@ -294,6 +294,14 @@ public sealed class PetTaskbarLay : MonoBehaviour
             return;
         }
 
+        // A host resize (opening/closing a panel expands or shrinks the window, moving hostPos
+        // and the camera mapping over several hidden frames). WorldToDesktop is half-applied
+        // until Unity adopts the new client size, so measuring the seat or following the Hips
+        // lock here would write a bogus offset - visible as the model shifting for a moment and
+        // then returning to its taskbar spot once the window is back. Leave the pose offset
+        // completely untouched while the host is in transition.
+        if (PetWindowLayout.Instance.IsHostTransitioning) return;
+
         if (Time.unscaledTime >= nextScanAt)
         {
             nextScanAt = Time.unscaledTime + 1f / Mathf.Max(1f, scanFps);
@@ -464,9 +472,13 @@ public sealed class PetTaskbarLay : MonoBehaviour
         }
         if (laySeated && !indexChanged)
         {
-            // Hold the pelvis at the height the measured contact gave it - the lying clip's
-            // moving feet/head no longer shift the body off the bar seconds after laying down.
-            FollowLockedHips(layout);
+            // Hold the pelvis at the measured contact height for the LYING clip only: its 20 s
+            // loop animates the shins/feet/head and the torso silhouette still breathes, so the
+            // body would otherwise float/rise seconds after laying down. Upright seated clips
+            // must keep the old frozen-offset behaviour: their own Hips animation is part of
+            // the sit motion, and pinning the Hips here visibly slides the whole character
+            // up/down after sitting down (reported regression).
+            if (!IsSeatedLayIndex(activeLayIndex)) FollowLockedHips(layout);
             return;
         }
 

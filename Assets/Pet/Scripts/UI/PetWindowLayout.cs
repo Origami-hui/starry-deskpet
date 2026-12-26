@@ -152,6 +152,27 @@ public class PetWindowLayout : MonoBehaviour
     public bool IsExpanded { get { return expanded; } }
     public bool IsTransitioning { get { return pendingSettle != null; } }
 
+    /// <summary>
+    /// True while the host window is being reshaped/re-shown for a panel open/close, or before
+    /// Unity has adopted the new client size in Screen/camera projection. During those frames
+    /// hostPos, clientSize and Screen dimensions disagree, so WorldToDesktop returns a
+    /// half-applied mapping. Anything that anchors the character in desktop pixels (the taskbar
+    /// seat) must leave its calibrated offset untouched until this is false again - otherwise
+    /// opening a panel shifts the pet for a moment and then eases it back to the bar.
+    /// </summary>
+    public bool IsHostTransitioning
+    {
+        get
+        {
+            if (!configured) return false;
+            if (expandPending || expandRoutine != null || shrinkPending || shrinkRoutine != null ||
+                resizeHidden || pendingSettle != null || startupConfined)
+                return true;
+            int wantW = Mathf.RoundToInt(hostSize.x), wantH = Mathf.RoundToInt(hostSize.y);
+            return Mathf.Abs(Screen.width - wantW) > 1 || Mathf.Abs(Screen.height - wantH) > 1;
+        }
+    }
+
     public Vector2 PetOrigin
     {
         get { return petOrigin; }

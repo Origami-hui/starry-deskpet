@@ -343,24 +343,18 @@ public class AvatarHideHandler : MonoBehaviour
         dragAtCatch = dragHandle != null && dragHandle.IsDragging;
         side = which;
         bool wasRagdoll = dragHandle != null && dragHandle.IsRagdollDragging;
-        // Apply the fine-tune before sampling the hips so the anchor is captured at the final
-        // resting position (with the offset already baked in).
-        ApplyOffsetToLayout(layout);
+        if (!wasRagdoll) ApplyOffsetToLayout(layout);
         if (dragHandle != null && dragHandle.IsDragging) dragHandle.PinAt(layout.PetOrigin);
 
-        // PinAt ends an active ragdoll drag and snaps the bones back to Idle. deltaX above came
-        // from the stretched ragdoll silhouette (arms/legs flung out), so its push can be far
-        // larger than the narrow Idle silhouette and send the whole character off-screen.
-        // Re-seat once against the Idle silhouette using the same target overhang as Update().
+        // PinAt ends the ragdoll drag and snaps the bones back to the narrow Idle pose, while
+        // deltaX was measured on the stretched ragdoll silhouette. Re-seat the Origin against
+        // the Idle silhouette with the SAME overhang the Update() feedback loop targets, so
+        // the push is applied once (not stacked on top of deltaX + alignOffsetPx).
         if (wasRagdoll)
         {
             Rect idle;
             if (layout.TryGetPetDesktopRect(out idle))
             {
-                // Aim the NARROW Idle silhouette at the same overhang as Update()'s feedback
-                // loop. deltaX above was measured on the stretched ragdoll silhouette, and the
-                // base origin must have the upcoming ApplyOffsetToLayout push subtracted,
-                // otherwise the push gets applied twice and the whole character disappears.
                 float overhang = ClampedOverhang(layout);
                 float gap = which == Side.Left ? idle.xMin - leftEdge : rightEdge - idle.xMax;
                 float fix = -overhang - gap;
@@ -521,10 +515,6 @@ public class AvatarHideHandler : MonoBehaviour
     /// <summary>
     /// Writes the base origin plus the user's fine-tune to the layout. Positive always means
     /// "towards the border", so one slider works for both edges.
-    /// </summary>
-    /// <summary>
-    /// Overhang actually used by the edge feedback loop: capped to 85% of the silhouette width
-    /// so the tuned offset never pushes the whole character off-screen.
     /// </summary>
     private float ClampedOverhang(PetWindowLayout layout)
     {

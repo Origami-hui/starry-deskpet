@@ -243,6 +243,16 @@ public class PetRagdollController : MonoBehaviour
     private Vector3 _grabLocalPoint;
     private float _grabPlaneDepth;
     private Vector3 _rootOffset;
+    // v15: screen-plane reach state (built on the v8 anatomical limit framework)
+    private Vector3 _rootOffset0;
+    private Vector3 _rootOffsetReachNow;
+    private Vector2 _armRestDir2;
+    private Vector2 _armShoulderOff2;
+    private float _armLen2;
+    private float _pullAmp;
+    private float _holdAmp;
+    private Vector2 _pullDir;
+    private float _torsoPitch;
     private Quaternion _rootTargetRot;
     private Quaternion _desiredHipsRot;
     private Vector3 _startHipsPos;
@@ -295,24 +305,10 @@ public class PetRagdollController : MonoBehaviour
     // Lateral drag lean: the rigid body rolls a few degrees toward the horizontal drag direction
     // while moving, then settles upright again when the pointer stops.
     private float _leanRoll;
-    private float _torsoPitch;          // small forward lean when dragging the torso (deg)
     private Vector3 _leanAxis = Vector3.forward;
     private Vector3 _lookDirWorld;      // world-space head aim direction for the current drag
 
-    // Pull-driven reach (v10): screen-plane drag direction + strength, independent of the
-    // alternating walk cycle so every drag shows the same reach toward where the mouse goes.
-    private Vector2 _pullDir;           // screen-plane unit direction (x right, y up)
-    private float _pullAmp;             // 0..1 smoothed strength
-    private float _holdAmp;             // strength kept while the pointer holds still mid-drag
-    private Vector2 _dbgPull;
-    private Vector3 _rootOffset0;       // carry offset at grab time
-    private Vector3 _rootOffsetReachNow; // root offset steered so the grabbed limb points at the cursor
-    // Screen-plane arm geometry captured at grab time (arm hangs from shoulder toward cursor).
-    private Vector2 _armRestDir2 = Vector2.down;
-    private Vector2 _armShoulderOff2;   // shoulder - hips in the screen plane
-    private float _armLen2;             // upper arm + forearm length in the screen plane
-
-    // Head/eyes stay facing the screen (viewer); no cursor tracking.
+    // Head/eye cursor look-at while dragging.
     private Transform _headBone;
     private Transform _neckBone;
     private Transform _leftEyeBone;
@@ -323,8 +319,6 @@ public class PetRagdollController : MonoBehaviour
     private Vector3 _pitchAxis = Vector3.right;
     private float _lookYaw;
     private float _lookPitch;
-
-    private float _dbgIntensity;
 
     // Anatomical world axes captured at drag start; joint limits and the sagittal gait use them.
     private Vector3 _lateralAxis = Vector3.right;
@@ -349,28 +343,22 @@ public class PetRagdollController : MonoBehaviour
     private const float WalkElbowAmp = 0.75f;
     private const float WalkPlaneAmp = 0.85f;     // in-screen-plane reach toward the travel side
     private const float DragLiftFullScale = 1.2f; // upward pointer travel (× ruler) for full knee bend
-    private const float MaxKneeBendDeg = 75f;     // comfort cap on the added knee flexion
-    private const float MaxHipBendDeg = 65f;      // comfort cap on the added hip flexion
-    private const float MaxLeanRollDeg = 8f;      // lateral body tilt toward the drag direction
-    private const float MaxLeanRollLegDeg = 12f;  // deeper lower-body tilt when dragging a foot/leg
-    private const float TorsoPitchDeg = 6f;       // slight forward lean on a torso drag
+    private const float MaxKneeBendDeg = 90f;     // comfort cap on the added knee flexion
+    private const float MaxHipBendDeg = 80f;      // comfort cap on the added hip flexion
+    private const float MaxLeanRollDeg = 9f;       // lateral body tilt toward the drag direction
+    private const float TorsoPitchDeg = 6f;        // slight forward lean on a torso drag
+    private const float GrabArmReachDeg = 55f;     // human shoulder range toward the pointer
+    private const float GrabLegHorizDeg = 18f;     // horizontal foot drag: small hip swing, knee bends
+    private const float GrabLegUpDeg = 45f;        // upward foot drag: thigh raises within hip limit
+    private const float RootTrailArm = 0.50f;      // hips trail opposite the drag (fraction of arm length)
+    private const float RootTrailLeg = 0.40f;      // hips trail opposite the drag (fraction of leg length)
+    private const float PullFullSpeed = 0.30f;     // ruler/s for full pull amplitude
+    private const float PullHoldAmp = 0.85f;       // hold the reach pose while the pointer pauses
     private const float LeanFullSpeed = 1.25f;    // horizontal speed (ruler lengths/s) for full lean
-    // Pull reach (v14): normal drags reach full strength quickly; PullHoldAmp keeps the pose
-    // while the pointer pauses so the limb stays pointing where the user dragged it.
-    private const float PullFullSpeed = 0.28f;    // ruler/s for full pull amplitude
-    private const float PullHoldAmp = 0.92f;      // amplitude kept while holding still mid-drag
-    private const float ArmSwingNearDeg = 34f;    // free arm on the travel side sweeps toward it
-    private const float ArmSwingFarDeg = 20f;     // opposite free arm helps toward it
-    private const float ArmRaiseUpDeg = 42f;      // upward pull raises both arms outward-up
-    private const float ArmRaiseDownDeg = 12f;    // downward pull flares the arms a little
-    private const float LegSwingNearDeg = 16f;    // free leg on the travel side sweeps toward it
-    private const float LegSplitDeg = 8f;         // opposite free leg counter-swings slightly
-    private const float LegFlareUpDeg = 10f;      // upward pull splays both legs slightly
-    private const float DraggedLegHorizLiftDeg = 16f; // horizontal drag: small hip swing, bend the knee
-    private const float DraggedLegLiftMaxDeg = 78f; // human range cap on the in-plane leg raise
-    private const float DraggedKneeFoldDeg = 52f; // in-plane knee fold while the leg is raised
-    private const float DraggedHipSagittalDeg = 8f; // small natural toward-camera hip flex
-    private const float ArmReachMaxDeg = 75f;     // human shoulder range toward the cursor (never overhead)
+    private const float LookYawLimitDeg = 55f;    // total head yaw toward the cursor (neck + head)
+    private const float LookPitchLimitDeg = 30f;  // total head pitch toward the cursor
+    private const float EyeYawLimitDeg = 14f;
+    private const float EyePitchLimitDeg = 12f;
 
     /// <summary>Lazily attach the controller to the object that owns the Animator.</summary>
     public static PetRagdollController Ensure(Animator rig)
@@ -528,21 +516,19 @@ public class PetRagdollController : MonoBehaviour
         _hipFlexNow = 0f;
         _kneeFlexNow = 0f;
         _leanRoll = 0f;
-        _torsoPitch = 0f;
         _leanAxis = Vector3.forward;
-        _pullDir = Vector2.zero;
-        _pullAmp = 0f;
-        _holdAmp = 0f;
-        _dbgPull = Vector2.zero;
         _rootOffset0 = Vector3.zero;
         _rootOffsetReachNow = Vector3.zero;
         _armRestDir2 = Vector2.down;
         _armShoulderOff2 = Vector2.zero;
         _armLen2 = 0f;
+        _pullAmp = 0f;
+        _holdAmp = 0f;
+        _pullDir = Vector2.zero;
+        _torsoPitch = 0f;
         _lookYaw = 0f;
         _lookPitch = 0f;
         _lookDirWorld = Vector3.zero;
-        _dbgIntensity = 0f;
         _headBone = null;
         _neckBone = null;
         _leftEyeBone = null;
@@ -839,13 +825,9 @@ public class PetRagdollController : MonoBehaviour
         if (float.IsNaN(travelWorld.x) || float.IsNaN(travelWorld.y)) travelWorld = Vector3.zero;
         _dragTravelWorld += travelWorld;
 
-        // Pointer travel speed in stage-world units: drives the drag-walk gait and the pull
-        // reach. Clamp the per-frame velocity so a stalled frame followed by a quick delta
-        // cannot inject a huge bogus speed spike into the pose targets.
-        Vector3 frameVel = travelWorld / dt;
-        if (frameVel.magnitude > 8f) frameVel = frameVel.normalized * 8f;
+        // Pointer travel speed in stage-world units: drives the alternating drag-walk gait.
         float vk = 1f - Mathf.Exp(-dt / 0.06f);
-        _stageVel = Vector3.Lerp(_stageVel, frameVel, vk);
+        _stageVel = Vector3.Lerp(_stageVel, travelWorld / dt, vk);
 
         // Runaway safety: if the solver ever blows up, end cleanly instead of leaving the pet
         // frozen mid-air.
@@ -864,15 +846,16 @@ public class PetRagdollController : MonoBehaviour
     }
 
     /// <summary>
-    /// Head and eyes simply face the screen while dragging (no cursor tracking). The neck
-    /// target stays at the snapshot pose and the eye bones stay at their rest rotations.
+    /// Eye residual gaze: the neck joint physically turns the head toward the cursor in the
+    /// solver step; the eye bones (no Rigidbody, visual only) take the remaining angle within
+    /// their small limits. Runs in LateUpdate so it always reflects the final physics pose.
+    /// RestoreGaze puts the eyes back before the release blend samples Idle.
     /// </summary>
     void LateUpdate()
     {
-        if (!_active || _recovering || _cam == null) return;
-        if (_leftEyeBone == null || _rightEyeBone == null) return;
-        _leftEyeBone.localRotation = _leftEyeRestRot;
-        _rightEyeBone.localRotation = _rightEyeRestRot;
+        // Head and eyes stay level facing the screen while dragging: no cursor/eye chase.
+        if (_leftEyeBone != null) _leftEyeBone.localRotation = _leftEyeRestRot;
+        if (_rightEyeBone != null) _rightEyeBone.localRotation = _rightEyeRestRot;
     }
 
     private void RestoreGaze()
@@ -927,11 +910,7 @@ public class PetRagdollController : MonoBehaviour
         float rk = PetRagdollSettings.RootSpring * _forceScale;
         if (rk > 0.01f)
         {
-            // Root target follows the cursor + carry offset; UpdateWalkAndPose steers this offset
-            // so the grabbed arm or leg points toward the cursor along the drag direction.
-            Vector3 rootOff = _rootOffsetReachNow;
-            if (float.IsNaN(rootOff.x) || float.IsNaN(rootOff.y) || float.IsNaN(rootOff.z)) rootOff = _rootOffset0;
-            Vector3 rootTarget = target + rootOff - Vector3.up * _hipsDrop;
+            Vector3 rootTarget = target + _rootOffsetReachNow - Vector3.up * _hipsDrop;
             float rd = 2f * 0.9f * Mathf.Sqrt(rk * Mathf.Max(0.1f, _totalMass));
             Vector3 fRoot = (rootTarget - _hipsRb.position) * rk - _hipsRb.velocity * rd;
             fRoot = Vector3.ClampMagnitude(fRoot, RootMaxForceBase * _forceScale);
@@ -1015,27 +994,11 @@ public class PetRagdollController : MonoBehaviour
                 bendBoost = _legBend;
             else if (_bendLeg == 1 && (b.type == HumanBodyBones.RightUpperLeg || b.type == HumanBodyBones.RightLowerLeg))
                 bendBoost = _legBend;
-            float stiffen = Mathf.Max(_walkBlend * 0.62f, Mathf.Max(bendBoost * 0.70f, _pullAmp * 0.60f));
-            // A grabbed limb chain must follow its screen-plane aim-at-cursor target firmly;
-            // b.grabMul deliberately softens that chain for dangling, so compensate here.
-            bool reachChain =
-                ((_part == PetBodyPart.LeftArm || _part == PetBodyPart.LeftHand) &&
-                 (b.type == HumanBodyBones.LeftUpperArm || b.type == HumanBodyBones.LeftLowerArm)) ||
-                ((_part == PetBodyPart.RightArm || _part == PetBodyPart.RightHand) &&
-                 (b.type == HumanBodyBones.RightUpperArm || b.type == HumanBodyBones.RightLowerArm)) ||
-                ((_part == PetBodyPart.LeftLeg || _part == PetBodyPart.LeftFoot) &&
-                 (b.type == HumanBodyBones.LeftUpperLeg || b.type == HumanBodyBones.LeftLowerLeg)) ||
-                ((_part == PetBodyPart.RightLeg || _part == PetBodyPart.RightFoot) &&
-                 (b.type == HumanBodyBones.RightUpperLeg || b.type == HumanBodyBones.RightLowerLeg));
-            if (reachChain) stiffen = Mathf.Max(stiffen, _pullAmp * 0.90f);
-            // Keep the neck rigidly level against head inertia/gravity while dragging.
-            if (b.type == HumanBodyBones.Neck) stiffen = 1f;
+            float stiffen = Mathf.Max(_walkBlend * 0.62f, bendBoost * 0.70f);
             float factor = b.baseDrive * b.grabMul * Mathf.Lerp(b.relaxFactor, 1f, stiffen);
             // The lifted leg must reach its knee-up target quickly even with the user's low
             // jointSpring: boost its hip/knee drives on top of the damping-matched PD.
-            if (bendBoost > 0.001f) factor *= 1f + 1.2f * bendBoost;
-            if (reachChain) factor *= 1f + 0.9f * _pullAmp;
-            if (b.type == HumanBodyBones.Neck) factor *= 3f;
+            if (bendBoost > 0.001f) factor *= 1f + 2.0f * bendBoost;
             // Gait-driven limbs get the same kind of boost while stepping so normal-speed drags
             // visibly swing hands and feet (relaxed limb drives otherwise track only ~1/3 of
             // the commanded swing at the walk frequency).
@@ -1062,15 +1025,14 @@ public class PetRagdollController : MonoBehaviour
     /// </summary>
     private void UpdateWalkAndPose(float dt)
     {
+        float speedH = Mathf.Sqrt(_stageVel.x * _stageVel.x + _stageVel.y * _stageVel.y);
         float strength = Mathf.Clamp(PetRagdollSettings.StepStrength, 0f, 2.5f);
+        // Gait speed is normalised by body size (ruler lengths/s) instead of raw world m/s:
+        // the pet model is only ~2.6 rulers tall, so absolute world thresholds needed very fast
+        // pointer moves before anything lifted. Normal drag speeds now reach full stride.
         float unit = Mathf.Max(0.05f, _ruler);
-
-        // Pointer travel in the screen plane: stage-world +X = screen right, +Y = up.
-        Vector2 travel2D = new Vector2(_stageVel.x, _stageVel.y);
-        float sp = travel2D.magnitude;
-        float speedNorm = sp / unit;
+        float speedNorm = speedH / unit;
         _dbgSpeedNorm = speedNorm;
-
         // Measure the real thigh swing (signed around the lateral axis; negative = flexion).
         Transform dbgLU = _rig.GetBoneTransform(HumanBodyBones.LeftUpperLeg);
         Transform dbgLL = _rig.GetBoneTransform(HumanBodyBones.LeftLowerLeg);
@@ -1081,40 +1043,13 @@ public class PetRagdollController : MonoBehaviour
             if (dbgAng < _dbgThighMin) _dbgThighMin = dbgAng;
             if (dbgAng > _dbgThighMax) _dbgThighMax = dbgAng;
         }
-
-        bool grabLeftArm = _part == PetBodyPart.LeftArm || _part == PetBodyPart.LeftHand;
-        bool grabRightArm = _part == PetBodyPart.RightArm || _part == PetBodyPart.RightHand;
-        bool grabLeftLeg = _part == PetBodyPart.LeftLeg || _part == PetBodyPart.LeftFoot;
-        bool grabRightLeg = _part == PetBodyPart.RightLeg || _part == PetBodyPart.RightFoot;
-        bool grabArm = grabLeftArm || grabRightArm;
-        bool grabLeg = grabLeftLeg || grabRightLeg;
-        bool grabTorso = !grabArm && !grabLeg;
-
-        // ---- Pull state: where the mouse is dragging, in the screen plane ------------------
-        float targetAmp = Mathf.Clamp01((speedNorm - 0.05f) / PullFullSpeed);
-        if (_poseUpright && sp > 1e-4f && targetAmp > 0.05f)
-        {
-            Vector2 d = travel2D / sp;
-            _pullDir = _pullDir.sqrMagnitude < 1e-6f
-                ? d
-                : Vector2.Lerp(_pullDir, d, 1f - Mathf.Exp(-dt * 12f)).normalized;
-            _holdAmp = Mathf.Max(targetAmp, PullHoldAmp);
-        }
-        float wantAmp = _poseUpright ? _holdAmp : 0f;
-        _pullAmp = Mathf.MoveTowards(_pullAmp, wantAmp, dt * 10f);
-        // v11: the dragged leg's lift/fold/root-offset are all gated by _legBend. It must be
-        // driven here; leaving it at 0 disables the entire dragged-leg reach (v10 regression).
-        float legBendTarget = grabLeg && _poseUpright ? Mathf.Max(_pullAmp, 0.92f) : 0f;
-        _legBend = Mathf.MoveTowards(_legBend, legBendTarget, dt * 10f);
-        Vector2 pull = _pullDir * _pullAmp;
-        float px = pull.x, py = pull.y;
-        float upP = Mathf.Max(0f, py), downP = Mathf.Max(0f, -py);
-        _dbgPull = pull;
-
-        // Alternating sagittal gait (depth motion, adds life beneath the screen-plane reach).
         bool stepping = _poseUpright && speedNorm > 0.12f && strength > 0.01f;
         if (stepping)
         {
+            // Keep stride frequency inside the limb drive's bandwidth: a 3.8 Hz limit made
+            // normal drags oscillate the target faster than the relaxed drives could follow,
+            // so the feet stayed low (selftest footLift was only ~0.012 m). 1.1..2.6 Hz with
+            // the walk stiffening below lets the swing actually reach its amplitude.
             float freq = Mathf.Clamp(speedNorm * 0.85f, 1.1f, 2.6f);
             _walkPhase += dt * freq * Mathf.PI * 2f;
             if (_walkPhase > Mathf.PI * 200f) _walkPhase -= Mathf.PI * 200f;
@@ -1125,168 +1060,195 @@ public class PetRagdollController : MonoBehaviour
             _walkBlend = Mathf.MoveTowards(_walkBlend, 0f, dt * 4f);
         }
 
+        // Lateral drag lean: roll toward the horizontal drag direction while moving, then
+        // settle upright when the pointer stops. This is a side tilt (roll), never a forward
+        // or backward pitch, so the torso still stays over the body.
+        float leanTarget = _poseUpright
+            ? Mathf.Clamp(_stageVel.x / unit / LeanFullSpeed, -1f, 1f) * MaxLeanRollDeg
+            : 0f;
+        _leanRoll = Mathf.MoveTowards(_leanRoll, leanTarget, dt * 70f);
+
+        // Foot/leg lift: dragging the foot folds that leg. The lift amount follows the pointer
+        // travel in ANY screen-plane direction (not just straight up) plus current drag speed,
+        // so dragging the foot sideways/diagonally also bends the knee toward where the mouse goes.
+        if (_bendLeg >= 0 && _bendLeg < 2)
+        {
+            float trMag = new Vector2(_dragTravelWorld.x, _dragTravelWorld.y).magnitude;
+            float lift = Mathf.Clamp01(trMag / Mathf.Max(0.05f, _ruler * DragLiftFullScale));
+            float speedLift = Mathf.Clamp01((speedNorm - 0.08f) / 0.8f) * 0.75f;
+            lift = Mathf.Max(lift, speedLift);
+            _legBend = Mathf.MoveTowards(_legBend, lift, dt * 7f);
+        }
+        else
+        {
+            _legBend = Mathf.MoveTowards(_legBend, 0f, dt * 7f);
+        }
+
         // Reset all joint targets to the snapshot pose first.
         for (int i = 0; i < _bodies.Count; i++)
             if (_bodies[i].joint != null) _bodies[i].joint.targetRotation = Quaternion.identity;
+        _rootOffsetReachNow = _rootOffset0;
 
-        // Torso drags keep the limbs hanging naturally: no drag-walk gait and no in-plane
-        // arm/leg swing. Only a limb grab activates the gait / reach pose.
-        float limbMotion = grabTorso ? 0f : 1f;
-        float blend = _walkBlend * strength * limbMotion;
+        bool grabLeftArm = _part == PetBodyPart.LeftArm || _part == PetBodyPart.LeftHand;
+        bool grabRightArm = _part == PetBodyPart.RightArm || _part == PetBodyPart.RightHand;
+        bool grabLeftLeg = _part == PetBodyPart.LeftLeg || _part == PetBodyPart.LeftFoot;
+        bool grabRightLeg = _part == PetBodyPart.RightLeg || _part == PetBodyPart.RightFoot;
+        bool grabTorso = !grabLeftArm && !grabRightArm && !grabLeftLeg && !grabRightLeg;
+
+        // Pull direction/strength is independent of the user's StepStrength so the grabbed limb
+        // reaches the pointer at normal drag speeds; PullHoldAmp keeps the pose when pausing.
+        float sp = Mathf.Sqrt(_stageVel.x * _stageVel.x + _stageVel.y * _stageVel.y);
+        float targetAmp = Mathf.Clamp01((speedNorm - 0.04f) / PullFullSpeed);
+        if (_poseUpright && sp > 1e-4f && targetAmp > 0.05f)
+        {
+            Vector2 d = new Vector2(_stageVel.x, _stageVel.y) / sp;
+            _pullDir = _pullDir.sqrMagnitude < 1e-6f
+                ? d : Vector2.Lerp(_pullDir, d, 1f - Mathf.Exp(-dt * 12f)).normalized;
+            _holdAmp = Mathf.Max(targetAmp, PullHoldAmp);
+        }
+        _pullAmp = Mathf.MoveTowards(_pullAmp, _poseUpright ? _holdAmp : 0f, dt * 10f);
+
+        float blend = _walkBlend * strength;
         float dir = _stageVel.x >= 0f ? 1f : -1f;
+        // Full stride already at modest drag speeds (speedNorm ~0.45 ruler/s).
         float speedScale = Mathf.Clamp01((speedNorm - 0.06f) / 0.40f);
-        float intensity = blend * speedScale;
-        _dbgIntensity = intensity;
-        float ampU = WalkUpperLegAmp * intensity;
-        float ampK = WalkKneeAmp * intensity;
-        float ampA = WalkArmAmp * intensity;
-        float ampE = WalkElbowAmp * intensity;
-        float swingL = dir * Mathf.Sin(_walkPhase);
-        float swingR = -swingL;
-        float gaitLegL = swingL * ampU;
-        float gaitLegR = swingR * ampU;
-        float gaitKneeL = Mathf.Max(0f, -swingL) * ampK;
-        float gaitKneeR = Mathf.Max(0f, -swingR) * ampK;
-        float gaitArmL = swingR * ampA;
-        float gaitArmR = swingL * ampA;
-        float gaitElbL = Mathf.Max(0f, -swingR) * ampE;
-        float gaitElbR = Mathf.Max(0f, -swingL) * ampE;
+        // Torso drags keep the limbs hanging naturally: no gait, no in-plane swing.
+        float intensity = blend * speedScale * (grabTorso ? 0f : 1f);
+        // Screen-plane drag direction (x = screen right, y = up). The front-facing model's
+        // sagittal plane is perpendicular to the screen, so stepping about the lateral axis
+        // alone was nearly invisible and read as "limbs stay down". Limbs now also swing in
+        // the screen plane about the view axis toward the travel side, and tuck up when the
+        // pointer moves up, so hands/feet reach toward where the mouse is going.
+        float reachX = Mathf.Clamp(_stageVel.x / unit / 1.15f, -1f, 1f);
+        float reachY = Mathf.Clamp(_stageVel.y / unit / 1.15f, -1f, 1f);
+        float tuck = Mathf.Max(0f, reachY);
+        float drop = Mathf.Max(0f, -reachY);
 
-        // ---- Pelvis tilt toward the drag direction ----------------------------------------
-        // _leanAxis is the view axis (0,0,-1): a positive angle rolls the top toward screen right.
-        float leanGain = grabLeg ? MaxLeanRollLegDeg : MaxLeanRollDeg;
-        float leanTarget = _poseUpright ? px * leanGain : 0f;
-        _leanRoll = Mathf.MoveTowards(_leanRoll, leanTarget, dt * 60f);
-
-        // ---- Free limbs: gentle sagittal gait + in-screen-plane swing toward the pull ------
-        // The model faces the camera, so rotations about the anatomical lateral axis happen in
-        // depth (foreshortened); the visible reach toward the mouse is about _leanAxis.
-        // SetJointWorldDelta applies the INVERSE of its worldDelta argument, and the pelvis
-        // already rolled by +_leanRoll, so pass (_leanRoll - desiredWorldAngle) about _leanAxis.
-        // AngleAxis takes DEGREES.
-        float freeScale = (grabTorso ? 0f : 0.55f);
-        float alphaArmL = (-px * (px >= 0f ? ArmSwingNearDeg : ArmSwingFarDeg)
-                           - upP * ArmRaiseUpDeg
-                           + downP * ArmRaiseDownDeg) * freeScale;
-        float alphaArmR = (-px * (px < 0f ? ArmSwingNearDeg : ArmSwingFarDeg)
-                           + upP * ArmRaiseUpDeg
-                           - downP * ArmRaiseDownDeg) * freeScale;
-        float alphaLegL = (-px * (px >= 0f ? LegSwingNearDeg : -LegSplitDeg)
-                           - upP * LegFlareUpDeg) * freeScale;
-        float alphaLegR = (-px * (px < 0f ? LegSwingNearDeg : -LegSplitDeg)
-                           + upP * LegFlareUpDeg) * freeScale;
-
-        if (!grabLeftLeg)
+        if (intensity > 0.001f)
         {
-            SetJointWorldDelta(HumanBodyBones.LeftUpperLeg,
-                Quaternion.AngleAxis(_leanRoll - alphaLegL, _leanAxis) *
-                Quaternion.AngleAxis(gaitLegL, _lateralAxis));
-            SetJointWorldDelta(HumanBodyBones.LeftLowerLeg,
-                Quaternion.AngleAxis(gaitKneeL, _lateralAxis));
-        }
-        if (!grabRightLeg)
-        {
-            SetJointWorldDelta(HumanBodyBones.RightUpperLeg,
-                Quaternion.AngleAxis(_leanRoll - alphaLegR, _leanAxis) *
-                Quaternion.AngleAxis(gaitLegR, _lateralAxis));
-            SetJointWorldDelta(HumanBodyBones.RightLowerLeg,
-                Quaternion.AngleAxis(gaitKneeR, _lateralAxis));
-        }
-        if (!grabRightArm)
-        {
-            SetJointWorldDelta(HumanBodyBones.RightUpperArm,
-                Quaternion.AngleAxis(_leanRoll - alphaArmR, _leanAxis) *
-                Quaternion.AngleAxis(gaitArmR, _lateralAxis));
-            SetJointWorldDelta(HumanBodyBones.RightLowerArm,
-                Quaternion.AngleAxis(-gaitElbR, _lateralAxis));
-        }
-        if (!grabLeftArm)
-        {
-            SetJointWorldDelta(HumanBodyBones.LeftUpperArm,
-                Quaternion.AngleAxis(_leanRoll - alphaArmL, _leanAxis) *
-                Quaternion.AngleAxis(gaitArmL, _lateralAxis));
-            SetJointWorldDelta(HumanBodyBones.LeftLowerArm,
-                Quaternion.AngleAxis(-gaitElbL, _lateralAxis));
-        }
-
-        // ---- Grabbed arm: shoulder trails opposite the drag so the arm reaches at the mouse --
-        // All of this happens in the SCREEN PLANE (about _leanAxis). Previously the grabbed arm
-        // was aimed in 3D and the body was flipped below the hand, making the arm point out of
-        // the screen instead of toward the pointer. hips = cursor - (shoulder - hips + armDir*L).
-        if (grabArm)
-        {
-            Vector2 rest2 = _armRestDir2.sqrMagnitude > 1e-6f ? _armRestDir2.normalized : Vector2.down;
-            // Clamp the desired arm direction to a human shoulder range relative to the
-            // hanging arm BEFORE blending: an upward drag must not throw the arm straight
-            // overhead, it reaches outward toward the pointer within ArmReachMaxDeg.
-            float restAng = Mathf.Atan2(rest2.x, -rest2.y) * Mathf.Rad2Deg;
-            float wantAng = _pullDir.sqrMagnitude > 1e-6f
-                ? Mathf.Atan2(_pullDir.x, -_pullDir.y) * Mathf.Rad2Deg
-                : restAng;
-            float reachAng = restAng + Mathf.Clamp(Mathf.DeltaAngle(restAng, wantAng),
-                                                   -ArmReachMaxDeg, ArmReachMaxDeg);
-            float reachRad = reachAng * Mathf.Deg2Rad;
-            Vector2 reachDir = new Vector2(Mathf.Sin(reachRad), -Mathf.Cos(reachRad));
-            Vector2 armDir = Vector2.Lerp(rest2, reachDir, _pullAmp);
-            if (armDir.sqrMagnitude < 1e-6f) armDir = rest2;
-            armDir.Normalize();
-            // The shoulder-to-hips offset rolls with the pelvis; compensate so the arm's
-            // world-plane direction stays armDir and the hand lands on the cursor.
-            Vector2 shoulderOff = RotateLean2(_armShoulderOff2, _leanRoll);
-            Vector2 hang2 = -(shoulderOff + armDir * _armLen2);
-            float b = _pullAmp * _pullAmp * (3f - 2f * _pullAmp);
-            _rootOffsetReachNow = Vector3.Lerp(
-                _rootOffset0, new Vector3(hang2.x, hang2.y, _rootOffset0.z), b);
-            // Desired world angle about _leanAxis is -SignedAngle(rest2, armDir). The joint
-            // drive inverts its argument and the torso already rolled by _leanRoll, so pass
-            // (_leanRoll + SignedAngle(rest2, armDir)) to land the arm on armDir.
-            float wantDelta = Mathf.Clamp(-Vector2.SignedAngle(rest2, armDir), -ArmReachMaxDeg, ArmReachMaxDeg);
-            float delta = _leanRoll - wantDelta;
-            if (Mathf.Abs(delta) > 0.01f)
+            float ampU = WalkUpperLegAmp * intensity;
+            if (ampU * Mathf.Rad2Deg > _dbgAmpDeg) _dbgAmpDeg = ampU * Mathf.Rad2Deg;
+            float ampK = WalkKneeAmp * intensity;
+            float ampA = WalkArmAmp * intensity;
+            float ampE = WalkElbowAmp * intensity;
+            float ampP = WalkPlaneAmp * intensity;
+            float phL = _walkPhase;
+            float phR = _walkPhase + Mathf.PI;
+            float swingL = dir * Mathf.Sin(phL);
+            float swingR = dir * Mathf.Sin(phR);
+            float sway = 0.4f * Mathf.Sin(_walkPhase);
+            // SetJointWorldDelta applies the INVERSE of its argument: +angle about _leanAxis
+            // swings a hanging limb toward screen-right, matching horizontal travel.
+            float plane = reachX * ampP;
+            float liftA = -tuck * 0.50f * intensity + drop * 0.15f * intensity;
+            // Positive around the anatomical lateral axis swings a leg backward, negative
+            // forward; knee flexion is positive (heel toward the back) while the leg swings
+            // forward so the stepping leg lifts instead of scraping straight through.
+            if (!grabLeftLeg)
             {
-                HumanBodyBones armType = grabLeftArm ? HumanBodyBones.LeftUpperArm : HumanBodyBones.RightUpperArm;
-                SetJointWorldDelta(armType, Quaternion.AngleAxis(delta, _leanAxis));
+                SetJointWorldDelta(HumanBodyBones.LeftUpperLeg,
+                    Quaternion.AngleAxis(swingL * ampU - tuck * 0.55f * intensity, _lateralAxis) *
+                    Quaternion.AngleAxis(plane * (0.65f + sway), _leanAxis));
+                SetJointWorldDelta(HumanBodyBones.LeftLowerLeg,
+                    Quaternion.AngleAxis(Mathf.Max(0f, -swingL) * ampK + tuck * 0.70f * intensity, _lateralAxis));
             }
-            _kneeBendDeg = 0f; _hipsDrop = 0f; _hipFlexNow = 0f; _kneeFlexNow = 0f;
+            if (!grabRightLeg)
+            {
+                SetJointWorldDelta(HumanBodyBones.RightUpperLeg,
+                    Quaternion.AngleAxis(swingR * ampU - tuck * 0.55f * intensity, _lateralAxis) *
+                    Quaternion.AngleAxis(plane * (0.65f - sway), _leanAxis));
+                SetJointWorldDelta(HumanBodyBones.RightLowerLeg,
+                    Quaternion.AngleAxis(Mathf.Max(0f, -swingR) * ampK + tuck * 0.70f * intensity, _lateralAxis));
+            }
+            // Opposite arm swing with an elbow bend on the forward swing; arms also reach in
+            // the screen plane toward the travel side so the hands lift clearly in the front view.
+            if (!grabRightArm)
+            {
+                SetJointWorldDelta(HumanBodyBones.RightUpperArm,
+                    Quaternion.AngleAxis(swingL * ampA + liftA, _lateralAxis) *
+                    Quaternion.AngleAxis(plane * (0.85f - sway), _leanAxis));
+                SetJointWorldDelta(HumanBodyBones.RightLowerArm,
+                    Quaternion.AngleAxis(-Mathf.Max(0f, -swingL) * ampE - tuck * 0.35f * intensity, _lateralAxis));
+            }
+            if (!grabLeftArm)
+            {
+                SetJointWorldDelta(HumanBodyBones.LeftUpperArm,
+                    Quaternion.AngleAxis(swingR * ampA + liftA, _lateralAxis) *
+                    Quaternion.AngleAxis(plane * (0.85f + sway), _leanAxis));
+                SetJointWorldDelta(HumanBodyBones.LeftLowerArm,
+                    Quaternion.AngleAxis(-Mathf.Max(0f, -swingR) * ampE - tuck * 0.35f * intensity, _lateralAxis));
+            }
         }
-        // ---- Grabbed leg: lifted toward the mouse in the SCREEN PLANE with a natural knee ---
-        else if (grabLeg && _bendLeg >= 0 && _bendLeg < 2)
+
+        // Grabbed arm reaches toward the drag travel direction: the hand is pinned to the cursor
+        // by the 1:1 window follow, so the arm is aimed along the pointer's current movement
+        // (screen plane, straight elbow) instead of just dangling from the shoulder.
+        if (grabLeftArm || grabRightArm)
+        {
+            _kneeBendDeg = 0f; _hipsDrop = 0f; _hipFlexNow = 0f; _kneeFlexNow = 0f;
+            if (_pullAmp > 0.001f)
+            {
+                Vector2 rest2 = _armRestDir2.sqrMagnitude > 1e-6f ? _armRestDir2.normalized : Vector2.down;
+                float restAng = Mathf.Atan2(rest2.x, -rest2.y) * Mathf.Rad2Deg;
+                float wantAng = Mathf.Atan2(_pullDir.x, -_pullDir.y) * Mathf.Rad2Deg;
+                float dirAng = restAng + Mathf.Clamp(Mathf.DeltaAngle(restAng, wantAng),
+                                                     -GrabArmReachDeg, GrabArmReachDeg);
+                float ang = Mathf.Lerp(restAng, dirAng, _pullAmp);
+                float relDeg = ang - restAng;
+                HumanBodyBones upArm = grabLeftArm ? HumanBodyBones.LeftUpperArm : HumanBodyBones.RightUpperArm;
+                // Screen-plane only (no _lateralAxis depth twist): +angle reaches right,
+                // +_leanRoll cancels the pelvis roll so the arm lands on the drag direction.
+                SetJointWorldDelta(upArm, Quaternion.AngleAxis(relDeg + _leanRoll, _leanAxis));
+                // Hips trail opposite the dragged arm so the whole arm visibly points at the
+                // pointer even though the 1:1 window follow pins the hand to the cursor.
+                float rad = ang * Mathf.Deg2Rad;
+                Vector2 armDir = new Vector2(Mathf.Sin(rad), -Mathf.Cos(rad));
+                Vector2 shoulderOff = RotateLean2(_armShoulderOff2, _leanRoll);
+                Vector2 trail = -(shoulderOff + armDir * _armLen2) * RootTrailArm * _pullAmp;
+                _rootOffsetReachNow = _rootOffset0 + new Vector3(trail.x, trail.y, 0f);
+            }
+        }
+
+        // Leg-lift bend: the grabbed leg raises its knee FORWARD and folds the shin inside the
+        // joint's remaining anatomical room. The hip flexion follows the knee flexion closely
+        // (0.88x) so the thigh lifts forward and the shin hangs almost straight down under the
+        // knee; the earlier 48 deg hip vs 95 deg knee ratio tilted the shin backwards behind
+        // the body (heel-kick look, like the knee bending backwards). The pelvis target is
+        // lowered by the resulting leg shortening (computed in the solver step) so the body
+        // settles instead of stretching while the foot rises with the pointer.
+        if (_bendLeg >= 0 && _bendLeg < 2 && _legBend > 0.001f)
         {
             bool bendLeft = _bendLeg == 0;
-            float side = bendLeft ? 1f : -1f;    // +1 = left leg (screen right), -1 = right leg
-            // Angle about _leanAxis whose hanging direction (-sin a, -cos a) equals pullDir.
-            // This never cancels the horizontal and upward terms, so any diagonal drag lifts
-            // the leg toward exactly where the mouse is going.
-            // Continuous outward bias on upward drags: left leg (screen right) lifts to the
-            // right-up, right leg to the left-up, so atan2 never flips across +-180.
-            Vector2 legDir = new Vector2(px + side * 0.22f * upP, py);
-            if (legDir.sqrMagnitude < 1e-6f) legDir = new Vector2(side * 0.22f, 1f);
-            legDir.Normalize();
-            float rawA = Mathf.Atan2(-legDir.x, -legDir.y) * Mathf.Rad2Deg;
-            // Horizontal drags bend the knee instead of swinging the whole leg out sideways;
-            // only an upward pull raises the thigh toward the pointer.
-            float maxLift = Mathf.Lerp(DraggedLegHorizLiftDeg, DraggedLegLiftMaxDeg, upP);
-            float alphaDeg = Mathf.Clamp(rawA, -maxLift, maxLift) * _legBend;
-            float liftFactor = Mathf.Clamp01(Mathf.Abs(rawA) / 50f);
-            float foldDeg = DraggedKneeFoldDeg * _legBend * liftFactor;
-            float shinSign = Mathf.Abs(alphaDeg) > 1f ? Mathf.Sign(alphaDeg) : -side;
-            float shinDeg = alphaDeg - shinSign * foldDeg;
-            // Small anatomical forward hip/knee flexion keeps the knee bending the natural way.
-            float dKnee = Mathf.Min(MaxKneeBendDeg, _legKneeRoom[_bendLeg]) * _legBend * 0.45f;
-            float dHip = Mathf.Min(Mathf.Min(MaxHipBendDeg, _legHipRoom[_bendLeg]), dKnee * 0.88f) * liftFactor;
+            // Fold toward the pointer travel direction in the screen plane: sideways travel tilts
+            // the whole leg toward that side (in-plane rotation about the view axis, within the
+            // hip abduction limit), upward travel folds hip/knee up as before. Previously the
+            // bend only moved in the sagittal plane (perpendicular to the screen), so the leg
+            // lifted "up" instead of toward where the mouse moved.
+            Vector2 tr = new Vector2(_dragTravelWorld.x, _dragTravelWorld.y);
+            Vector2 td = tr.sqrMagnitude > 1e-8f ? tr.normalized
+                : new Vector2(_stageVel.x, _stageVel.y).sqrMagnitude > 1e-8f
+                    ? new Vector2(_stageVel.x, _stageVel.y).normalized
+                    : Vector2.up;
+            float upW = Mathf.Clamp(td.y, -1f, 1f);
+            float dKnee = Mathf.Min(MaxKneeBendDeg, _legKneeRoom[_bendLeg]) * _legBend;
+            float fold = Mathf.Clamp01(0.30f + 0.70f * Mathf.Max(0f, upW));
+            float dHip = Mathf.Min(Mathf.Min(MaxHipBendDeg, _legHipRoom[_bendLeg]), dKnee * 0.88f) * fold;
+            // Horizontal drags bend the knee with only a small hip swing; upward drags raise
+            // the thigh within the anatomical abduction limit. Never fold the shin sideways:
+            // knee flexion stays exclusively around the anatomical lateral axis.
+            float horizLimit = Mathf.Lerp(GrabLegHorizDeg, GrabLegUpDeg, Mathf.Clamp01(upW));
+            float sideDeg = Mathf.Clamp(Mathf.Atan2(td.x, -td.y) * Mathf.Rad2Deg,
+                                        -horizLimit, horizLimit) * _legBend;
             HumanBodyBones upperType = bendLeft ? HumanBodyBones.LeftUpperLeg : HumanBodyBones.RightUpperLeg;
             HumanBodyBones lowerType = bendLeft ? HumanBodyBones.LeftLowerLeg : HumanBodyBones.RightLowerLeg;
-            // The joint drive inverts its worldDelta argument and the pelvis already rolled by
-            // +_leanRoll, so pass (_leanRoll - desiredWorldAngle) to make the real thigh/shin
-            // angles equal alphaDeg/shinDeg used by footRel below.
-            Quaternion thighR = Quaternion.AngleAxis(_leanRoll - alphaDeg, _leanAxis) *
-                                Quaternion.AngleAxis(-dHip - DraggedHipSagittalDeg * _legBend, _lateralAxis);
-            Quaternion shinR = Quaternion.AngleAxis(_leanRoll - shinDeg, _leanAxis) *
-                               Quaternion.AngleAxis(dKnee, _lateralAxis);
-            _dbgHipR = thighR; _dbgKneeR = shinR;
-            SetJointWorldDelta(upperType, thighR);
-            SetJointWorldDelta(lowerType, shinR);
-            _kneeBendDeg = dKnee + foldDeg;
+            Quaternion hipR = Quaternion.AngleAxis(-dHip, _lateralAxis) *
+                              Quaternion.AngleAxis(sideDeg + _leanRoll, _leanAxis);
+            Quaternion kneeR = Quaternion.AngleAxis(dKnee, _lateralAxis);
+            _dbgHipR = hipR;
+            _dbgKneeR = kneeR;
+            SetJointWorldDelta(lowerType, kneeR);
+            SetJointWorldDelta(upperType, hipR);
+            _kneeBendDeg = dKnee;
             float h0 = _legHip0[_bendLeg] * Mathf.Deg2Rad;
             float k0 = _legKnee0[_bendLeg] * Mathf.Deg2Rad;
             float h1 = h0 + dHip * Mathf.Deg2Rad;
@@ -1296,38 +1258,70 @@ public class PetRagdollController : MonoBehaviour
             _hipsDrop = Mathf.Max(0f, reach0 - reach1);
             _hipFlexNow = HipFlexAngle(bendLeft);
             _kneeFlexNow = KneeFlexAngle(bendLeft);
-            // Screen-plane foot position relative to the hips; hips = cursor - that.
-            float aR = alphaDeg * Mathf.Deg2Rad;
-            float sR = shinDeg * Mathf.Deg2Rad;
-            float T = _legThighLen[_bendLeg];
-            float S2 = _legShinLen[_bendLeg];
-            Vector2 footRel = new Vector2(T * (-Mathf.Sin(aR)) + S2 * (-Mathf.Sin(sR)),
-                                          T * (-Mathf.Cos(aR)) + S2 * (-Mathf.Cos(sR)));
-            float b = _legBend * _legBend * (3f - 2f * _legBend);
-            _rootOffsetReachNow = Vector3.Lerp(
-                _rootOffset0, new Vector3(-footRel.x, -footRel.y, _rootOffset0.z), b);
+            // Hips trail opposite the lifted foot so the leg points toward the mouse direction.
+            float sideRad = sideDeg * Mathf.Deg2Rad;
+            Vector2 footRel = new Vector2(Mathf.Sin(sideRad) * (_legThighLen[_bendLeg] + _legShinLen[_bendLeg]),
+                                          -reach1 * Mathf.Cos(sideRad));
+            Vector2 trailLeg = -footRel * RootTrailLeg * _legBend;
+            _rootOffsetReachNow = _rootOffset0 + new Vector3(trailLeg.x, trailLeg.y, 0f);
         }
         else
         {
-            _kneeBendDeg = 0f; _hipsDrop = 0f; _hipFlexNow = 0f; _kneeFlexNow = 0f;
-            // Torso grab: small waist lift and trailing offset so the body leans toward the
-            // drag direction while the arms/legs simply hang.
-            Vector3 trail = new Vector3(-px, -py, 0f) * (unit * 0.18f * _pullAmp)
-                          + Vector3.up * (unit * 0.06f * _pullAmp);
-            _rootOffsetReachNow = _rootOffset0 + trail;
+            _kneeBendDeg = 0f;
+            _hipsDrop = 0f;
+            _hipFlexNow = 0f;
+            _kneeFlexNow = 0f;
+            // Torso grab: small trailing offset + slight lift; limbs hang naturally.
+            Vector3 trailTorso = new Vector3(-_pullDir.x, -_pullDir.y, 0f) * (unit * 0.06f * _pullAmp)
+                               + Vector3.up * (unit * 0.05f * _pullAmp);
+            _rootOffsetReachNow = _rootOffset0 + trailTorso;
         }
 
-        // Head and eyes stay level facing the screen: counter-rotate the neck against the
-        // pelvis roll / forward pitch so dragging never tilts or turns the head.
+        // Head and eyes stay level facing the screen: cancel the pelvis roll and torso pitch
+        // at the neck joint (SetJointWorldDelta applies the inverse of its argument).
         _lookYaw = 0f;
         _lookPitch = 0f;
-        _torsoPitch = grabTorso ? TorsoPitchDeg * _pullAmp : 0f;
+        _lookDirWorld = Vector3.zero;
+        _torsoPitch = (grabTorso && _poseUpright) ? TorsoPitchDeg * _pullAmp : 0f;
         Quaternion bodyRot = Quaternion.AngleAxis(_torsoPitch, _lateralAxis) *
                              Quaternion.AngleAxis(_leanRoll, _leanAxis);
         _desiredHipsRot = bodyRot * _rootTargetRot;
-        // SetJointWorldDelta applies the inverse of its argument: passing bodyRot cancels the
-        // parent rotation exactly, keeping the head at the snapshot screen-facing rotation.
         SetJointWorldDelta(HumanBodyBones.Neck, bodyRot);
+    }
+
+    /// <summary>
+    /// World-space direction the head should aim while dragging: while the pointer travels it
+    /// blends toward the travel direction (screen plane, biased toward the viewer so the turn
+    /// reads left/right/up/down in the front view); when still it looks at the cursor point.
+    /// </summary>
+    private Vector3 ComputeLookDirection()
+    {
+        if (_headBone == null) return Vector3.zero;
+        Vector3 toCursor = ComputeWorldTarget(_lastCursor) - _headBone.position;
+        float sp = Mathf.Sqrt(_stageVel.x * _stageVel.x + _stageVel.y * _stageVel.y);
+        float k = Mathf.Clamp01((sp / Mathf.Max(0.05f, _ruler) - 0.06f) / 0.40f);
+        if (k > 0.001f && sp > 1e-4f)
+        {
+            // Screen-plane travel (world X = screen right, world Y = up) with a bias toward
+            // the viewer so pure sideways/vertical moves still map inside the neck limits.
+            Vector3 travel = new Vector3(_stageVel.x / sp, _stageVel.y / sp, -0.55f).normalized;
+            Vector3 baseDir = toCursor.sqrMagnitude > 1e-8f ? toCursor.normalized : travel;
+            return Vector3.Slerp(baseDir, travel, k);
+        }
+        return toCursor;
+    }
+
+    private static Vector2 Screen2(Vector3 v, Vector3 camRight, Vector3 camUp)
+    {
+        return new Vector2(Vector3.Dot(v, camRight), Vector3.Dot(v, camUp));
+    }
+
+    // Rotate a screen-plane vector by the pelvis roll about _leanAxis (0,0,-1):
+    // +theta turns the top toward screen right.
+    private static Vector2 RotateLean2(Vector2 v, float thetaDeg)
+    {
+        float r = thetaDeg * Mathf.Deg2Rad, c = Mathf.Cos(r), s = Mathf.Sin(r);
+        return new Vector2(v.x * c + v.y * s, -v.x * s + v.y * c);
     }
 
     private void SetJointWorldDelta(HumanBodyBones type, Quaternion worldDelta)
@@ -1346,7 +1340,7 @@ public class PetRagdollController : MonoBehaviour
     public string DiagnoseGaze()
     {
         if (_headBone == null) return "gaze=null";
-        Vector3 lookDir = _faceForwardAxis;
+        Vector3 lookDir = _lookDirWorld.sqrMagnitude > 1e-10f ? _lookDirWorld : ComputeLookDirection();
         Vector3 flatLook = Vector3.ProjectOnPlane(lookDir, _bodyUpAxis);
         if (flatLook.sqrMagnitude < 1e-8f) return "gaze=flat0";
         flatLook.Normalize();
@@ -1363,22 +1357,6 @@ public class PetRagdollController : MonoBehaviour
         float gotYaw = Vector3.SignedAngle(_faceForwardAxis, fwdNow, _bodyUpAxis);
         return "wantYaw=" + wantYaw.ToString("0.0") + " gotYaw=" + gotYaw.ToString("0.0") +
                " dot=" + Vector3.Dot(fwdNow, flatLook).ToString("0.00");
-    }
-
-    private static Vector2 Screen2(Vector3 v, Vector3 camRight, Vector3 camUp)
-    {
-        return new Vector2(Vector3.Dot(v, camRight), Vector3.Dot(v, camUp));
-    }
-
-    /// <summary>
-    /// Rotate a screen-plane vector by deg about _leanAxis (positive rolls up toward screen
-    /// right): x' = x*cos + y*sin, y' = -x*sin + y*cos.
-    /// </summary>
-    private static Vector2 RotateLean2(Vector2 v, float deg)
-    {
-        float r = deg * Mathf.Deg2Rad;
-        float c = Mathf.Cos(r), s = Mathf.Sin(r);
-        return new Vector2(v.x * c + v.y * s, -v.x * s + v.y * c);
     }
 
     /// <summary>
@@ -1401,24 +1379,14 @@ public class PetRagdollController : MonoBehaviour
                 lowX = -25f; highX = 25f; limY = 35f; limZ = 20f; return;
             case HumanBodyBones.LeftUpperArm:
             case HumanBodyBones.RightUpperArm:
-            {
-                bool grabbedArm = (_part == PetBodyPart.LeftArm || _part == PetBodyPart.LeftHand)
-                    ? type == HumanBodyBones.LeftUpperArm
-                    : (_part == PetBodyPart.RightArm || _part == PetBodyPart.RightHand) &&
-                      type == HumanBodyBones.RightUpperArm;
-                // The grabbed arm reaches toward the cursor in the screen plane (joint Z =
-                // view axis). Keep the swing cone inside human shoulder range: the previous
-                // 160 deg cone let the arm rotate overhead / behind the back when dragged.
-                if (grabbedArm) { lowX = -100f; highX = 60f; limY = 35f; limZ = 82f; return; }
-                lowX = -100f; highX = 60f; limY = 35f; limZ = 55f; return;
-            }
+                lowX = -120f; highX = 70f; limY = 60f; limZ = 95f; return;
             case HumanBodyBones.LeftLowerArm:
             case HumanBodyBones.RightLowerArm:
             {
                 float flex = Mathf.Clamp(ElbowFlexAngle(type == HumanBodyBones.LeftLowerArm), 0f, 130f);
                 lowX = -(140f - flex);
                 highX = flex + 12f;
-                limY = 25f; limZ = 12f;
+                limY = 70f; limZ = 12f;
                 return;
             }
             case HumanBodyBones.LeftHand:
@@ -1430,13 +1398,7 @@ public class PetRagdollController : MonoBehaviour
                 float flex = Mathf.Clamp(HipFlexAngle(type == HumanBodyBones.LeftUpperLeg), 0f, 110f);
                 lowX = -(120f - flex);
                 highX = flex + 30f;
-                limY = 30f;
-                // Dragged leg: it lifts sideways in the screen plane toward the drag direction,
-                // which is rotation about the view axis = the joint's Z (abduction) axis.
-                // A <= 80 deg cone keeps the leg from doing a full split.
-                bool draggedLeg = (_bendLeg == 0 && type == HumanBodyBones.LeftUpperLeg) ||
-                                  (_bendLeg == 1 && type == HumanBodyBones.RightUpperLeg);
-                limZ = draggedLeg ? 80f : 45f;
+                limY = 35f; limZ = 50f;
                 return;
             }
             case HumanBodyBones.LeftLowerLeg:
@@ -1445,11 +1407,7 @@ public class PetRagdollController : MonoBehaviour
                 float flex = Mathf.Clamp(KneeFlexAngle(type == HumanBodyBones.LeftLowerLeg), 0f, 130f);
                 lowX = -(flex + 8f);      // straighten (plus a little hyperextension)
                 highX = 135f - flex;      // bend up to 135 deg total
-                bool draggedKnee = (_bendLeg == 0 && type == HumanBodyBones.LeftLowerLeg) ||
-                                   (_bendLeg == 1 && type == HumanBodyBones.RightLowerLeg);
-                limY = draggedKnee ? 15f : 8f;
-                // In-plane knee fold of the raised dragged leg (about the view axis = joint Z).
-                limZ = draggedKnee ? 55f : 6f;
+                limY = 8f; limZ = 6f;
                 return;
             }
             case HumanBodyBones.LeftFoot:
@@ -1788,14 +1746,12 @@ public class PetRagdollController : MonoBehaviour
             // The torso chain (pelvis→spine→chest→head) is kept rigid upright: the user wants
             // the head to stay over the body no matter which limb is pulled, never to pitch
             // back / lie down like a suspended puppet. Neck is the one exception: it keeps its
-            // anatomical limits but its target stays neutral so the head faces the screen; the
+            // anatomical limits so the head can turn toward the cursor while dragging; the
             // head joint stays locked to the neck so eyes+head aim as one unit.
             bool rigidTorso = b.type == HumanBodyBones.Spine || b.type == HumanBodyBones.Chest ||
                               b.type == HumanBodyBones.Head;
             if (b.type == HumanBodyBones.Neck)
             {
-                // Tight limits + strong drive keep the head level facing the screen; only the
-                // small counter-rotation against the pelvis roll/pitch is permitted.
                 joint.angularXMotion = ConfigurableJointMotion.Limited;
                 joint.angularYMotion = ConfigurableJointMotion.Limited;
                 joint.angularZMotion = ConfigurableJointMotion.Limited;
@@ -1851,8 +1807,8 @@ public class PetRagdollController : MonoBehaviour
         _rootOffset = _hipsRb.position - target0;
         _rootOffset0 = _rootOffset;
         _rootOffsetReachNow = _rootOffset0;
-        // Screen-plane arm geometry at grab time: used to place the shoulder opposite the drag
-        // so the grabbed arm points at the cursor IN the screen plane (never into depth).
+        // Screen-plane shoulder geometry for the grabbed arm: lets the hips trail opposite the
+        // drag so the arm reaches toward the pointer without a depth/overhead twist.
         bool armGrabPre = part == PetBodyPart.LeftArm || part == PetBodyPart.LeftHand ||
                           part == PetBodyPart.RightArm || part == PetBodyPart.RightHand;
         Vector3 camR = _cam != null ? _cam.transform.right : Vector3.right;
@@ -1862,12 +1818,11 @@ public class PetRagdollController : MonoBehaviour
             bool leftArmPre = part == PetBodyPart.LeftArm || part == PetBodyPart.LeftHand;
             var uaT = _rig.GetBoneTransform(leftArmPre ? HumanBodyBones.LeftUpperArm : HumanBodyBones.RightUpperArm);
             var laT = _rig.GetBoneTransform(leftArmPre ? HumanBodyBones.LeftLowerArm : HumanBodyBones.RightLowerArm);
-            var hdT = _rig.GetBoneTransform(leftArmPre ? HumanBodyBones.LeftHand : HumanBodyBones.RightHand);
-            if (uaT != null && laT != null && hdT != null)
+            if (uaT != null && laT != null)
             {
-                Vector2 dir2 = Screen2(laT.position - uaT.position, camR, camU);
-                if (dir2.sqrMagnitude > 1e-8f) _armRestDir2 = dir2.normalized;
-                Vector3 grabPt = _grabRb != null ? _grabRb.worldCenterOfMass : hdT.position;
+                Vector2 d2 = Screen2(laT.position - uaT.position, camR, camU);
+                if (d2.sqrMagnitude > 1e-8f) _armRestDir2 = d2.normalized;
+                Vector3 grabPt = _grabRb != null ? _grabRb.worldCenterOfMass : laT.position;
                 _armLen2 = Mathf.Max(0.05f, Screen2(grabPt - uaT.position, camR, camU).magnitude);
                 _armShoulderOff2 = Screen2(uaT.position - hipsT.position, camR, camU);
             }
@@ -1934,7 +1889,7 @@ public class PetRagdollController : MonoBehaviour
                     else if (b.type == HumanBodyBones.Chest) m = 0.88f;
                     break;
                 case HumanBodyBones.Neck:
-                    if (b.type == HumanBodyBones.Neck) m = 1.6f;
+                    if (b.type == HumanBodyBones.Neck) m = 4.0f;
                     else if (b.type == HumanBodyBones.Chest) m = 0.85f;
                     break;
                 case HumanBodyBones.Chest:
@@ -2229,16 +2184,15 @@ public class PetRagdollController : MonoBehaviour
         _kneeBendDeg = 0f;
         _hipsDrop = 0f;
         _leanRoll = 0f;
-        _torsoPitch = 0f;
-        _pullDir = Vector2.zero;
-        _pullAmp = 0f;
-        _holdAmp = 0f;
-        _dbgPull = Vector2.zero;
         _rootOffset0 = Vector3.zero;
         _rootOffsetReachNow = Vector3.zero;
         _armRestDir2 = Vector2.down;
         _armShoulderOff2 = Vector2.zero;
         _armLen2 = 0f;
+        _pullAmp = 0f;
+        _holdAmp = 0f;
+        _pullDir = Vector2.zero;
+        _torsoPitch = 0f;
         _headBone = null;
         _neckBone = null;
         _leftEyeBone = null;

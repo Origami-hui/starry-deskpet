@@ -295,6 +295,7 @@ public class PetRagdollController : MonoBehaviour
     // Lateral drag lean: the rigid body rolls a few degrees toward the horizontal drag direction
     // while moving, then settles upright again when the pointer stops.
     private float _leanRoll;
+    private float _torsoPitch;          // small forward lean when dragging the torso (deg)
     private Vector3 _leanAxis = Vector3.forward;
     private Vector3 _lookDirWorld;      // world-space head aim direction for the current drag
 
@@ -352,6 +353,7 @@ public class PetRagdollController : MonoBehaviour
     private const float MaxHipBendDeg = 80f;      // comfort cap on the added hip flexion
     private const float MaxLeanRollDeg = 12f;     // lateral body tilt toward the drag direction
     private const float MaxLeanRollLegDeg = 18f;  // deeper lower-body tilt when dragging a foot/leg
+    private const float TorsoPitchDeg = 8f;       // slight forward lean on a torso drag
     private const float LeanFullSpeed = 1.25f;    // horizontal speed (ruler lengths/s) for full lean
     // Pull reach (v11): normal drags reach full strength quickly; PullHoldAmp keeps the pose
     // while the pointer pauses so the limb stays pointing where the user dragged it.
@@ -526,6 +528,7 @@ public class PetRagdollController : MonoBehaviour
         _hipFlexNow = 0f;
         _kneeFlexNow = 0f;
         _leanRoll = 0f;
+        _torsoPitch = 0f;
         _leanAxis = Vector3.forward;
         _pullDir = Vector2.zero;
         _pullAmp = 0f;
@@ -1025,11 +1028,14 @@ public class PetRagdollController : MonoBehaviour
                 ((_part == PetBodyPart.RightLeg || _part == PetBodyPart.RightFoot) &&
                  (b.type == HumanBodyBones.RightUpperLeg || b.type == HumanBodyBones.RightLowerLeg));
             if (reachChain) stiffen = Mathf.Max(stiffen, _pullAmp * 0.90f);
+            // Keep the neck rigidly level against head inertia/gravity while dragging.
+            if (b.type == HumanBodyBones.Neck) stiffen = 1f;
             float factor = b.baseDrive * b.grabMul * Mathf.Lerp(b.relaxFactor, 1f, stiffen);
             // The lifted leg must reach its knee-up target quickly even with the user's low
             // jointSpring: boost its hip/knee drives on top of the damping-matched PD.
             if (bendBoost > 0.001f) factor *= 1f + 2.0f * bendBoost;
             if (reachChain) factor *= 1f + 2.0f * _pullAmp;
+            if (b.type == HumanBodyBones.Neck) factor *= 3f;
             // Gait-driven limbs get the same kind of boost while stepping so normal-speed drags
             // visibly swing hands and feet (relaxed limb drives otherwise track only ~1/3 of
             // the commanded swing at the walk frequency).
@@ -1123,7 +1129,10 @@ public class PetRagdollController : MonoBehaviour
         for (int i = 0; i < _bodies.Count; i++)
             if (_bodies[i].joint != null) _bodies[i].joint.targetRotation = Quaternion.identity;
 
-        float blend = _walkBlend * strength;
+        // Torso drags keep the limbs hanging naturally: no drag-walk gait and no in-plane
+        // arm/leg swing. Only a limb grab activates the gait / reach pose.
+        float limbMotion = grabTorso ? 0f : 1f;
+        float blend = _walkBlend * strength * limbMotion;
         float dir = _stageVel.x >= 0f ? 1f : -1f;
         float speedScale = Mathf.Clamp01((speedNorm - 0.06f) / 0.40f);
         float intensity = blend * speedScale;
@@ -1155,7 +1164,7 @@ public class PetRagdollController : MonoBehaviour
         // SetJointWorldDelta applies the INVERSE of its worldDelta argument, and the pelvis
         // already rolled by +_leanRoll, so pass (_leanRoll - desiredWorldAngle) about _leanAxis.
         // AngleAxis takes DEGREES.
-        float freeScale = grabTorso ? 1f : 0.55f;
+        float freeScale = (grabTorso ? 0f : 0.55f);
         float alphaArmL = (-px * (px >= 0f ? ArmSwingNearDeg : ArmSwingFarDeg)
                            - upP * ArmRaiseUpDeg
                            + downP * ArmRaiseDownDeg) * freeScale;
@@ -1290,17 +1299,24 @@ public class PetRagdollController : MonoBehaviour
         else
         {
             _kneeBendDeg = 0f; _hipsDrop = 0f; _hipFlexNow = 0f; _kneeFlexNow = 0f;
-            // Torso grab: small trailing offset so the body leans toward the drag direction.
-            Vector3 trail = new Vector3(-px, -py, 0f) * (unit * 0.18f * _pullAmp);
+            // Torso grab: small waist lift and trailing offset so the body leans toward the
+            // drag direction while the arms/legs simply hang.
+            Vector3 trail = new Vector3(-px, -py, 0f) * (unit * 0.18f * _pullAmp)
+                          + Vector3.up * (unit * 0.06f * _pullAmp);
             _rootOffsetReachNow = _rootOffset0 + trail;
         }
 
-        // Head and eyes face the screen: the neck target stays at the snapshot pose.
+        // Head and eyes stay level facing the screen: counter-rotate the neck against the
+        // pelvis roll / forward pitch so dragging never tilts or turns the head.
         _lookYaw = 0f;
         _lookPitch = 0f;
-
-        // Keep the pelvis in the snapshot orientation plus a lateral roll toward the drag.
-        _desiredHipsRot = Quaternion.AngleAxis(_leanRoll, _leanAxis) * _rootTargetRot;
+        _torsoPitch = grabTorso ? TorsoPitchDeg * _pullAmp : 0f;
+        Quaternion bodyRot = Quaternion.AngleAxis(_torsoPitch, _lateralAxis) *
+                             Quaternion.AngleAxis(_leanRoll, _leanAxis);
+        _desiredHipsRot = bodyRot * _rootTargetRot;
+        // SetJointWorldDelta applies the inverse of its argument: passing bodyRot cancels the
+        // parent rotation exactly, keeping the head at the snapshot screen-facing rotation.
+        SetJointWorldDelta(HumanBodyBones.Neck, bodyRot);
     }
 
     private void SetJointWorldDelta(HumanBodyBones type, Quaternion worldDelta)
@@ -1765,13 +1781,15 @@ public class PetRagdollController : MonoBehaviour
                               b.type == HumanBodyBones.Head;
             if (b.type == HumanBodyBones.Neck)
             {
+                // Tight limits + strong drive keep the head level facing the screen; only the
+                // small counter-rotation against the pelvis roll/pitch is permitted.
                 joint.angularXMotion = ConfigurableJointMotion.Limited;
                 joint.angularYMotion = ConfigurableJointMotion.Limited;
                 joint.angularZMotion = ConfigurableJointMotion.Limited;
-                joint.lowAngularXLimit = new SoftJointLimit { limit = -30f };
-                joint.highAngularXLimit = new SoftJointLimit { limit = 30f };
-                joint.angularYLimit = new SoftJointLimit { limit = 40f };
-                joint.angularZLimit = new SoftJointLimit { limit = 10f };
+                joint.lowAngularXLimit = new SoftJointLimit { limit = -14f };
+                joint.highAngularXLimit = new SoftJointLimit { limit = 14f };
+                joint.angularYLimit = new SoftJointLimit { limit = 4f };
+                joint.angularZLimit = new SoftJointLimit { limit = 28f };
             }
             else if (rigidTorso)
             {
@@ -2197,6 +2215,8 @@ public class PetRagdollController : MonoBehaviour
         _bendLeg = -1;
         _kneeBendDeg = 0f;
         _hipsDrop = 0f;
+        _leanRoll = 0f;
+        _torsoPitch = 0f;
         _pullDir = Vector2.zero;
         _pullAmp = 0f;
         _holdAmp = 0f;

@@ -191,8 +191,7 @@ public class AvatarHideHandler : MonoBehaviour
                     // 85% of the silhouette width keeps the tuned 120 px overhang effective
                     // (the silhouette is ~162 px wide; the old 60% cap clipped it to ~97 px)
                     // while a tiny pet still keeps a visible strip on screen.
-                    float maxOverhang = Mathf.Max(20f, reach.width * 0.85f);
-                    float targetOverhang = Mathf.Clamp(alignOffsetPx, -80f, maxOverhang);
+                    float targetOverhang = ClampedOverhang(layout);
                     float err = gap + targetOverhang;
                     lastGap = gap;
                     if (Mathf.Abs(err) > EdgeAlignDeadbandPx)
@@ -343,10 +342,33 @@ public class AvatarHideHandler : MonoBehaviour
         snapArmed = false;
         dragAtCatch = dragHandle != null && dragHandle.IsDragging;
         side = which;
+        bool wasRagdoll = dragHandle != null && dragHandle.IsRagdollDragging;
         // Apply the fine-tune before sampling the hips so the anchor is captured at the final
         // resting position (with the offset already baked in).
         ApplyOffsetToLayout(layout);
         if (dragHandle != null && dragHandle.IsDragging) dragHandle.PinAt(layout.PetOrigin);
+
+        // PinAt ends an active ragdoll drag and snaps the bones back to Idle. deltaX above came
+        // from the stretched ragdoll silhouette (arms/legs flung out), so its push can be far
+        // larger than the narrow Idle silhouette and send the whole character off-screen.
+        // Re-seat once against the Idle silhouette using the same target overhang as Update().
+        if (wasRagdoll)
+        {
+            Rect idle;
+            if (layout.TryGetPetDesktopRect(out idle))
+            {
+                float targetOverhang = ClampedOverhang(layout);
+                float gap = which == Side.Left ? idle.xMin - leftEdge : rightEdge - idle.xMax;
+                float fix = -targetOverhang - gap;
+                Vector2 basePos = layout.PetOrigin;
+                basePos.x -= which == Side.Left ? -targetOverhang : targetOverhang;
+                basePos.x += which == Side.Left ? fix : -fix;
+                edgeOrigin = basePos;
+                edgeBaseValid = true;
+                ApplyOffsetToLayout(layout);
+                if (dragHandle != null && dragHandle.IsDragging) dragHandle.PinAt(layout.PetOrigin);
+            }
+        }
 
         // The anchor is sampled on the first cling frame (Update) rather than here, so the
         // camera has caught up with the reposition above before the hips reading is taken.
@@ -495,9 +517,23 @@ public class AvatarHideHandler : MonoBehaviour
     /// Writes the base origin plus the user's fine-tune to the layout. Positive always means
     /// "towards the border", so one slider works for both edges.
     /// </summary>
+    /// <summary>
+    /// Overhang actually used by the edge feedback loop: capped to 85% of the silhouette width
+    /// so the tuned offset never pushes the whole character off-screen.
+    /// </summary>
+    private float ClampedOverhang(PetWindowLayout layout)
+    {
+        Rect r;
+        float overhang = alignOffsetPx;
+        if (layout != null && layout.TryGetPetDesktopRect(out r))
+            overhang = Mathf.Clamp(alignOffsetPx, -80f, Mathf.Max(20f, r.width * 0.85f));
+        return overhang;
+    }
+
     private void ApplyOffsetToLayout(PetWindowLayout layout)
     {
-        float push = side == Side.Left ? -alignOffsetPx : alignOffsetPx;
+        float overhang = ClampedOverhang(layout);
+        float push = side == Side.Left ? -overhang : overhang;
         Vector2 desired = edgeOrigin;
         desired.x += push;
         // The hips anchor lives in base space and the frame loop subtracts the current push,

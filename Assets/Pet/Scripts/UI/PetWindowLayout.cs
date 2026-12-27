@@ -806,18 +806,24 @@ public class PetWindowLayout : MonoBehaviour
         {
             // Give Unity's WM_SIZE handler a moment to adopt the resize done in OnPetShownAgain.
             if (Time.unscaledTime - shownRepairStepAt < 0.35f) return;
-            // Always force one real visible 4px resize away and back, even when Screen already
-            // matches hostSize: a window hidden through its whole startup can come back with an
-            // occluded/empty swapchain, and only a genuine size change makes Unity rebuild and
-            // Present it. ReassertHostRect is suspended while shownRepairUntil is active.
-            IntPtr hwnd = FindWindowW("UnityWndClass", null);
-            if (hwnd != IntPtr.Zero)
-                SetWindowPos(hwnd, IntPtr.Zero,
-                    Mathf.RoundToInt(hostPos.x), Mathf.RoundToInt(hostPos.y),
-                    Mathf.Max(160, wantW - 4), Mathf.Max(160, wantH - 4),
-                    SWP_NOZORDER | SWP_NOACTIVATE);
-            shownRepairStep = 1;
-            shownRepairStepAt = Time.unscaledTime;
+            if (!synced)
+            {
+                // Fallback: force a visible 4px resize away and back so a stuck swapchain must
+                // rebuild. ReassertHostRect is suspended while shownRepairUntil is active.
+                IntPtr hwnd = FindWindowW("UnityWndClass", null);
+                if (hwnd != IntPtr.Zero)
+                    SetWindowPos(hwnd, IntPtr.Zero,
+                        Mathf.RoundToInt(hostPos.x), Mathf.RoundToInt(hostPos.y),
+                        Mathf.Max(160, wantW - 4), Mathf.Max(160, wantH - 4),
+                        SWP_NOZORDER | SWP_NOACTIVATE);
+                shownRepairStep = 1;
+                shownRepairStepAt = Time.unscaledTime;
+            }
+            else
+            {
+                shownRepairStep = 2;
+                shownRepairStepAt = Time.unscaledTime;
+            }
         }
         else if (shownRepairStep == 1 && Time.unscaledTime >= shownRepairStepAt + 0.15f)
         {

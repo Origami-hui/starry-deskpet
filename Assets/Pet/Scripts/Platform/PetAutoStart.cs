@@ -13,7 +13,7 @@ public static class PetAutoStart
 
     /// <summary>
     /// The player executable of this install (SplashLauncher.exe forwards to it, but the Run
-    /// entry points straight at the player so it can carry the -silent switch reliably).
+    /// entry points straight at the player so it can carry the startup switches reliably).
     /// Empty when no player can be found.
     /// </summary>
     public static string ExecutablePath()
@@ -42,19 +42,20 @@ public static class PetAutoStart
     }
 
     /// <summary>
-    /// Command line for the Run value. Sign-in starts hidden in the notification area: -silent
-    /// makes the player hide the native window before Unity paints its splash and stay in the
-    /// tray until the user picks 显示桌宠. -popupwindow keeps the window borderless from frame 0
-    /// (the earlier sign-in cursor-mapping bug came from a framed startup window). The initial
-    /// -screen-width/-screen-height is the compact host size so Unity creates its swapchain at
-    /// the final size from frame 0; resizing a hidden startup window left Screen stuck at the
-    /// initial value and the character invisible when the tray showed the pet.
+    /// Command line for the Run value. Sign-in starts with the pet visible, using the exact same
+    /// path as a normal launch: -silent used to hide the native window before Unity painted its
+    /// splash and leave it in the tray until 显示桌宠, but a window hidden through its whole
+    /// startup makes Unity/DXGI skip Present and leaves an empty transparent surface when shown
+    /// (and can stall the message pump so the tray menu stops responding). Starting visible from
+    /// frame 0 avoids that entire fragile path. -popupwindow keeps the window borderless from
+    /// frame 0, and -screen-width/-screen-height is the compact host size so the swapchain is
+    /// created at the final size immediately.
     /// </summary>
     public static string CommandLine(string exe)
     {
         if (string.IsNullOrEmpty(exe)) return "";
         Vector2 size = PetSplashHost.HostSize();
-        return "\"" + exe + "\" -silent -popupwindow -screen-fullscreen 0 -screen-width " +
+        return "\"" + exe + "\" -popupwindow -screen-fullscreen 0 -screen-width " +
                Mathf.RoundToInt(size.x) + " -screen-height " + Mathf.RoundToInt(size.y);
     }
 

@@ -1,6 +1,8 @@
 using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
+using UnityEngine.Events;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 using SFB;
 
@@ -13,7 +15,11 @@ public class PetChatPanel
 {
     private const float TitleH = 38f;
     private const float ToolbarH = 30f;
-    private const float InputH = 34f;
+    // Input row height is user-resizable by dragging the divider above it (persisted in PlayerPrefs).
+    private const float InputHMin = 34f;
+    private const float InputHMax = 180f;
+    private const string InputHeightPref = "starry.chatInputHeight";
+    private float inputH = InputHMin;
     // Breathing room below the input row, matching the 10px gap between the separator and the
     // input above it, so the row no longer hugs the card's bottom edge.
     private const float InputBottomPad = 10f;
@@ -25,11 +31,11 @@ public class PetChatPanel
     private const float TraceBodyMaxHeight = 280f;
 
     private const float ListTop = TitleH + 10f + ToolbarH + 8f;   // 86
-    private const float ListBottom = InputH + InputBottomPad + 14f;  // 58
+    private float ListBottom { get { return inputH + InputBottomPad + 14f; } }
     // Pending-image chip: sits directly under the log. While it is visible the log bottom moves
     // up by this height so the two never overlap.
     private const float AttachRowH = 26f;
-    private const float AttachRowBottom = InputH + InputBottomPad + 13f;  // 57
+    private float AttachRowBottom { get { return inputH + InputBottomPad + 13f; } }
 
     private RectTransform root;
     private PetPanelDrag drag;
@@ -124,12 +130,21 @@ public class PetChatPanel
     private bool skillPopupOpen;
     private float skillPopupIgnoreInputUntil;
     private int suppressSubmitFrame = -1;
-    // Selected skill is shown as a violet pill/chip at the head of the input (like DSH /
-    // WorkBuddy's skill mention); the raw "/name " prefix is re-attached only on submit.
-    private RectTransform skillChip;
-    private Text skillChipText;
+    // Selected skill is inline text at the head of the input ("/name "), styled with a fixed
+    // accent colour via an overlay text child of the InputField's text component. No pill, no
+    // left indent: it is part of the editable draft and is sent as-is.
+    private Text skillInlineText;
     private string activeSkillName = "";
     private bool settingSkillChip;
+
+    // ---- resizable input row ---------------------------------------------
+    private RectTransform inputRowRt;
+    private RectTransform footLineRt;
+    private Image footLineImg;
+    private RectTransform dividerRt;
+    private Image dividerImg;
+    private Color footLineBaseColor;
+    private bool resizingInput;
 
     public bool IsVisible { get { return root != null && root.gameObject.activeSelf; } }
 
@@ -163,23 +178,47 @@ public class PetChatPanel
         deleteBtn = PetUIFactory.IconAction(toolbar, PetGlyph.Trash, "删除当前对话",
             DeleteWithConfirm, ToolbarH, null, null, true, "再次点击确认删除");
 
+        inputH = Mathf.Clamp(PlayerPrefs.GetFloat(InputHeightPref, InputHMin), InputHMin, InputHMax);
+
         // ---- message log -------------------------------------------------
         logContent = PetUIFactory.Scroll(content, out logScroll);
         logGo = (RectTransform)logScroll.transform;
         PetUIFactory.FillBetween(logGo, ListTop, ListBottom);
 
-        // ---- separator above the input -----------------------------------
+        // ---- separator + drag handle above the input ---------------------
         var footLine = PetUIFactory.Hairline(content, 1f);
-        PetUIFactory.AnchorBottom((RectTransform)footLine.transform, InputH + InputBottomPad + 10f, 1f);
+        footLineRt = (RectTransform)footLine.transform;
+        footLineImg = footLine;
+        footLineBaseColor = footLineImg.color;
+        PetUIFactory.AnchorBottom(footLineRt, inputH + InputBottomPad + 10f, 1f);
+
+        // An 8px transparent strip over the hairline: drag up/down to resize the input row.
+        var dividerGo = new GameObject("InputResize", typeof(RectTransform), typeof(Image), typeof(EventTrigger));
+        dividerGo.transform.SetParent(content, false);
+        dividerRt = (RectTransform)dividerGo.transform;
+        dividerImg = dividerGo.GetComponent<Image>();
+        dividerImg.color = new Color(1f, 1f, 1f, 0f);
+        dividerImg.raycastTarget = true;
+        PetUIFactory.AnchorBottom(dividerRt, inputH + InputBottomPad + 7f, 8f);
+        BuildInputResizeTrigger(dividerGo.GetComponent<EventTrigger>());
 
         // ---- input row ---------------------------------------------------
-        var inputRow = PetUIFactory.Row(content, InputH, 8f, false);
-        PetUIFactory.AnchorBottom(inputRow, InputBottomPad, InputH);
+        var inputRow = PetUIFactory.Row(content, inputH, 8f, false);
+        inputRowRt = inputRow;
+        PetUIFactory.AnchorBottom(inputRowRt, InputBottomPad, inputH);
         input = PetUIFactory.Input(inputRow, "和 Starry 说点什么…");
+        // MultiLineNewline makes the resizable height useful: Enter submits (handled in Tick,
+        // skipping IME composition), Shift+Enter inserts a newline.
+        input.lineType = InputField.LineType.MultiLineNewline;
+        input.textComponent.alignment = TextAnchor.UpperLeft;
+        input.textComponent.verticalOverflow = VerticalWrapMode.Overflow;
+        input.textComponent.horizontalOverflow = HorizontalWrapMode.Wrap;
+        var phText = input.placeholder as Text;
+        if (phText != null) phText.alignment = TextAnchor.UpperLeft;
         PetUIFactory.FlexibleWidth(input.gameObject);
         input.onEndEdit.AddListener(OnInputEndEdit);
         input.onValueChanged.AddListener(OnInputChanged);
-        BuildSkillChip();
+        BuildSkillInline();
         // 附图按钮：矢量 image 图标（Material Icons 路径，见 PetIcons），选一张图片随下一条消息发送。
         attachBtn = PetUIFactory.IconAction(inputRow, PetGlyph.Image, "上传图片", PickImage, 30f);
         PetUIFactory.FixedWidth(attachBtn.gameObject, 30f);
@@ -305,6 +344,63 @@ public class PetChatPanel
         if (input != null) input.ActivateInputField();
     }
 
+    private static void AddEventTrigger(EventTrigger trigger, EventTriggerType type,
+                                        UnityAction<BaseEventData> fn)
+    {
+        var entry = new EventTrigger.Entry { eventID = type };
+        entry.callback.AddListener(fn);
+        trigger.triggers.Add(entry);
+    }
+
+    private void BuildInputResizeTrigger(EventTrigger trigger)
+    {
+        if (trigger == null) return;
+        AddEventTrigger(trigger, EventTriggerType.PointerEnter, _ =>
+        {
+            if (footLineImg != null) footLineImg.color = PetUIFactory.Accent;
+        });
+        AddEventTrigger(trigger, EventTriggerType.PointerExit, _ =>
+        {
+            if (footLineImg != null && !resizingInput) footLineImg.color = footLineBaseColor;
+        });
+        AddEventTrigger(trigger, EventTriggerType.BeginDrag, _ => resizingInput = true);
+        AddEventTrigger(trigger, EventTriggerType.Drag, e =>
+        {
+            if (!resizingInput) return;
+            var pe = e as PointerEventData;
+            if (pe == null) return;
+            var c = root != null ? root.GetComponentInParent<Canvas>() : null;
+            float scale = c != null && c.scaleFactor > 0.01f ? c.scaleFactor : 1f;
+            SetInputHeight(inputH + pe.delta.y / scale);
+        });
+        AddEventTrigger(trigger, EventTriggerType.EndDrag, _ =>
+        {
+            resizingInput = false;
+            if (footLineImg != null) footLineImg.color = footLineBaseColor;
+        });
+    }
+
+    private void SetInputHeight(float h)
+    {
+        h = Mathf.Clamp(h, InputHMin, InputHMax);
+        if (Mathf.Abs(h - inputH) < 0.25f) return;
+        inputH = h;
+        PlayerPrefs.SetFloat(InputHeightPref, inputH);
+        PlayerPrefs.Save();
+        ApplyInputHeight();
+    }
+
+    private void ApplyInputHeight()
+    {
+        if (logGo != null) PetUIFactory.FillBetween(logGo, ListTop, ListBottom);
+        if (footLineRt != null) PetUIFactory.AnchorBottom(footLineRt, inputH + InputBottomPad + 10f, 1f);
+        if (dividerRt != null) PetUIFactory.AnchorBottom(dividerRt, inputH + InputBottomPad + 7f, 8f);
+        if (inputRowRt != null) PetUIFactory.AnchorBottom(inputRowRt, InputBottomPad, inputH);
+        if (attachRow != null) PetUIFactory.AnchorBottom(attachRow, AttachRowBottom, AttachRowH);
+        if (skillPopup != null) PetUIFactory.AnchorBottom(skillPopup, inputH + InputBottomPad + 6f, SkillPopupH);
+        ScrollToBottom();
+    }
+
     /// <summary>True when the chat card is visible and the input field owns keyboard focus.</summary>
     public bool IsInputFocused
     {
@@ -317,10 +413,9 @@ public class PetChatPanel
 
     /// <summary>
     /// Voice transcript captured while the input was focused: put the full text into the input
-    /// for editing instead of sending it. An existing skill chip stays at the head of the row
-    /// and the transcript goes after it (as the chip's rest), so Submit() still composes
-    /// "/name " + edited text. Returns false when the card is not visible so the voice caller
-    /// can fall back to the normal auto-send path.
+    /// for editing instead of sending it. An inline "/name " skill prefix stays at the head of
+    /// the draft and the transcript goes after it. Returns false when the card is not visible so
+    /// the voice caller can fall back to the normal auto-send path.
     /// </summary>
     public bool AppendVoiceDraft(string text)
     {
@@ -329,8 +424,7 @@ public class PetChatPanel
         CloseSkillPopup();
         string existing = input.text ?? "";
         string merged = string.IsNullOrEmpty(existing) ? text : existing + text;
-        // Suppress onValueChanged so the programmatic text never re-opens the "/" picker or
-        // re-parses the skill chip; the chip (if any) and its left inset are left untouched.
+        // Suppress onValueChanged so the programmatic text never re-opens the "/" picker.
         settingSkillChip = true;
         input.text = merged;
         int caret = input.text.Length;
@@ -338,6 +432,7 @@ public class PetChatPanel
         input.selectionAnchorPosition = caret;
         input.selectionFocusPosition = caret;
         settingSkillChip = false;
+        UpdateSkillInline();
         input.ActivateInputField();
         input.MoveTextEnd(false);
         return true;
@@ -350,8 +445,14 @@ public class PetChatPanel
             deleteBtn.SetArmed(false);
         TickSpinner();
         CheckScrollForOlderPage();
-        TickSkillChip();
         TickSkillPopup();
+        // MultiLineNewline does not fire onEndEdit on Enter, so submit explicitly here.
+        // Shift+Enter inserts a newline, and Enter while composing an IME candidate is ignored.
+        if (!skillPopupOpen && suppressSubmitFrame != Time.frameCount &&
+            input != null && input.isFocused && Input.GetKeyDown(KeyCode.Return) &&
+            !Input.GetKey(KeyCode.LeftShift) && !Input.GetKey(KeyCode.RightShift) &&
+            string.IsNullOrEmpty(Input.compositionString))
+            Submit();
     }
 
     /// <summary>
@@ -663,75 +764,80 @@ public class PetChatPanel
             Submit();
     }
 
-    // ---- "/" skill picker & input chip ----------------------------------
+    // ---- "/" skill picker & inline skill reference -----------------------
 
-    private void BuildSkillChip()
+    /// <summary>
+    /// A fixed-style accent overlay aligned with the InputField's own text. It sits as a child
+    /// of textComponent so it scrolls with the draft, and only tints the leading "/name " run;
+    /// the actual editable text still contains the prefix, so it is sent as plain text.
+    /// </summary>
+    private void BuildSkillInline()
     {
-        var go = new GameObject("SkillChip", typeof(RectTransform), typeof(Image), typeof(Button));
-        go.transform.SetParent(input.transform, false);
+        if (input == null || input.textComponent == null) return;
+        var go = new GameObject("SkillInline", typeof(RectTransform), typeof(Text));
+        go.transform.SetParent(input.textComponent.transform, false);
         var rt = (RectTransform)go.transform;
-        rt.anchorMin = new Vector2(0f, 0.5f);
-        rt.anchorMax = new Vector2(0f, 0.5f);
-        rt.pivot = new Vector2(0f, 0.5f);
-        rt.anchoredPosition = new Vector2(11f, 0f);
-        rt.sizeDelta = new Vector2(80f, 22f);
-        var img = go.GetComponent<Image>();
-        img.sprite = PetUIFactory.Round(6);
-        img.type = Image.Type.Sliced;
-        img.color = PetUIFactory.AccentSoft;
-        img.raycastTarget = true;
-        var btn = go.GetComponent<Button>();
-        btn.targetGraphic = img;
-        btn.transition = Selectable.Transition.None;
-        btn.onClick.AddListener(ClearActiveSkill);
-        skillChipText = PetUIFactory.Label(go.transform, "", 11, PetUIFactory.Accent,
-            TextAnchor.MiddleCenter, false, true);
-        PetUIFactory.Stretch((RectTransform)skillChipText.transform, 6f, 0f, 6f, 0f);
-        go.AddComponent<PetHintHover>().Bind("技能引用，点击移除（或在开头按退格）");
-        skillChip = rt;
-        skillChip.gameObject.SetActive(false);
+        rt.anchorMin = new Vector2(0f, 0f);
+        rt.anchorMax = new Vector2(0f, 1f);
+        rt.pivot = new Vector2(0f, 0f);
+        rt.offsetMin = Vector2.zero;
+        rt.offsetMax = Vector2.zero;
+        var t = go.GetComponent<Text>();
+        t.font = input.textComponent.font;
+        t.fontSize = input.textComponent.fontSize;
+        t.fontStyle = input.textComponent.fontStyle;
+        t.color = PetUIFactory.Accent;
+        t.alignment = TextAnchor.UpperLeft;
+        t.horizontalOverflow = HorizontalWrapMode.Overflow;
+        t.verticalOverflow = VerticalWrapMode.Overflow;
+        t.supportRichText = false;
+        t.raycastTarget = false;
+        skillInlineText = t;
+        go.SetActive(false);
+    }
+
+    private void UpdateSkillInline()
+    {
+        if (input == null || skillInlineText == null) return;
+        string prefix = string.IsNullOrEmpty(activeSkillName) ? "" : ("/" + activeSkillName + " ");
+        string raw = input.text ?? "";
+        if (string.IsNullOrEmpty(prefix) || !raw.StartsWith(prefix, System.StringComparison.Ordinal))
+        {
+            skillInlineText.gameObject.SetActive(false);
+            return;
+        }
+        skillInlineText.text = prefix;
+        skillInlineText.gameObject.SetActive(true);
+        var gen = new TextGenerator();
+        var settings = skillInlineText.GetGenerationSettings(new Vector2(999f, 999f));
+        float w = gen.GetPreferredWidth(prefix, settings);
+        ((RectTransform)skillInlineText.transform).offsetMax = new Vector2(w + 1f, 0f);
     }
 
     private void SetActiveSkill(string name, string rest)
     {
         activeSkillName = name ?? "";
-        if (skillChip == null || skillChipText == null || input == null) return;
-        skillChipText.text = "/" + activeSkillName;
-        Canvas.ForceUpdateCanvases();
-        float w = Mathf.Clamp(skillChipText.preferredWidth + 16f, 48f, 200f);
-        skillChip.sizeDelta = new Vector2(w, 22f);
-        skillChip.gameObject.SetActive(true);
-        // InputField's text/placeholder have Stretch(left=11, right=11): widening offsetMin.x
-        // shifts the caret and placeholder past the chip so text never overlaps it.
-        float textLeft = 11f + w + 6f;
-        ((RectTransform)input.textComponent.transform).offsetMin = new Vector2(textLeft, 3f);
-        if (input.placeholder != null)
-            ((RectTransform)input.placeholder.transform).offsetMin = new Vector2(textLeft, 3f);
+        if (input == null) return;
+        string prefix = string.IsNullOrEmpty(activeSkillName) ? "" : ("/" + activeSkillName + " ");
         settingSkillChip = true;
-        input.text = rest ?? "";
-        int pos = input.text.Length;
+        input.text = prefix + (rest ?? "");
+        int pos = prefix.Length;
         input.caretPosition = pos;
         input.selectionAnchorPosition = pos;
         input.selectionFocusPosition = pos;
         settingSkillChip = false;
+        UpdateSkillInline();
     }
 
     private void ClearActiveSkill()
     {
         activeSkillName = "";
-        if (skillChip != null) skillChip.gameObject.SetActive(false);
-        if (input != null)
-        {
-            ((RectTransform)input.textComponent.transform).offsetMin = new Vector2(11f, 3f);
-            if (input.placeholder != null)
-                ((RectTransform)input.placeholder.transform).offsetMin = new Vector2(11f, 3f);
-        }
+        if (skillInlineText != null) skillInlineText.gameObject.SetActive(false);
     }
 
     private string ComposeInputText()
     {
-        string raw = input != null ? (input.text ?? "") : "";
-        return string.IsNullOrEmpty(activeSkillName) ? raw : ("/" + activeSkillName + " " + raw);
+        return input != null ? (input.text ?? "") : "";
     }
 
     private static bool TryLeadingSkill(string text, out string name, out string rest)
@@ -750,18 +856,10 @@ public class PetChatPanel
         return true;
     }
 
-    private void TickSkillChip()
-    {
-        if (input == null || !input.isFocused || string.IsNullOrEmpty(activeSkillName)) return;
-        if (Input.GetKeyDown(KeyCode.Backspace) && input.caretPosition == 0 &&
-            input.selectionAnchorPosition == input.selectionFocusPosition)
-            ClearActiveSkill();
-    }
-
     private void BuildSkillPopup(RectTransform content)
     {
         skillPopup = PetUIFactory.Card(content, "SkillPopup", 8, PetUIFactory.CardBg, PetUIFactory.BorderColor);
-        PetUIFactory.AnchorBottom(skillPopup, InputH + InputBottomPad + 6f, SkillPopupH);
+        PetUIFactory.AnchorBottom(skillPopup, inputH + InputBottomPad + 6f, SkillPopupH);
         var vlg = skillPopup.gameObject.AddComponent<VerticalLayoutGroup>();
         vlg.spacing = 1f;
         vlg.padding = new RectOffset(5, 5, 5, 5);
@@ -814,8 +912,14 @@ public class PetChatPanel
         string leadName, leadRest;
         if (TryLeadingSkill(cur, out leadName, out leadRest))
         {
-            SetActiveSkill(leadName, leadRest);
+            activeSkillName = leadName;
+            UpdateSkillInline();
             cur = leadRest;
+        }
+        else if (!string.IsNullOrEmpty(activeSkillName))
+        {
+            activeSkillName = "";
+            UpdateSkillInline();
         }
         if (!skillPopupOpen && string.IsNullOrEmpty(cur)) return;
         if (!string.IsNullOrEmpty(cur) && cur.IndexOf('/') < 0) { CloseSkillPopup(); return; }
@@ -969,7 +1073,6 @@ public class PetChatPanel
         if (input == null) return;
         SetActiveSkill(name, before + after);
         if (input.isFocused) input.ActivateInputField();
-        input.MoveTextEnd(false);
         suppressSubmitFrame = Time.frameCount;
         // Ignore the programmatic onValueChanged echo in this frame.
         skillPopupIgnoreInputUntil = Time.unscaledTime + 0.01f;

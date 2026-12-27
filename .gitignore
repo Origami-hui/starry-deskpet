@@ -38,6 +38,8 @@ sysinfo.txt
 /*.zip
 /DevAnimBundles/
 /Shots/
+# Raw capture/draft media for README; published copies live in docs/images
+/Media/
 
 # Raw / staging animation sources (hundreds of MB).
 # Imported clips, controllers and the bundled pet-animations are tracked.

@@ -68,6 +68,10 @@ public class PetSpeakUpEditor : MonoBehaviour
         config = cfg;
         chat = controller;
         EnsureShared(cfg, controller);
+        // Toggles/fields are created with placeholder defaults in Build(); fill them from the
+        // saved config right away so nothing can read stale (all-false) switch states before
+        // the popup is ever opened.
+        if (root != null) SyncFromConfig();
     }
 
     public void Build(RectTransform parent)
@@ -343,6 +347,11 @@ public class PetSpeakUpEditor : MonoBehaviour
     public void CommitFields()
     {
         if (config == null) return;
+        // Every row already writes live into the shared SpeakUpConfig on user interaction.
+        // When the popup is hidden its controls carry placeholder/stale values (switches are
+        // built off), so committing them from 设置 → 保存设置 would overwrite the user's saved
+        // 启用/试运行 preferences with false. Only flush fields while the popup is actually open.
+        if (!IsVisible) return;
         var s = SpeakUp();
         if (intervalField != null) s.intervalMinutes = ParseClamped(intervalField, s.intervalMinutes, 1, 720);
         if (peakField != null) s.peakHitLine = ParseClamped(peakField, s.peakHitLine, 0, 100);

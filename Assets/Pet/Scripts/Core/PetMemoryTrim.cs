@@ -51,7 +51,7 @@ public class PetMemoryTrim : MonoBehaviour
     private IEnumerator TrimRoutine()
     {
         busy = true;
-        float started = Time.unscaledTime;
+        float hiddenFor = Time.unscaledTime - hiddenSince;
         yield return Resources.UnloadUnusedAssets();
         yield return null;
         int before = (int)(System.Diagnostics.Process.GetCurrentProcess().WorkingSet64 >> 20);
@@ -64,8 +64,8 @@ public class PetMemoryTrim : MonoBehaviour
         }
         catch { }
         int after = (int)(System.Diagnostics.Process.GetCurrentProcess().WorkingSet64 >> 20);
-        Debug.Log("[MemoryTrim] hidden for " + Mathf.RoundToInt(Time.unscaledTime - started) +
-                  "s+, working set " + before + "MB -> " + after + "MB");
+        Debug.Log("[MemoryTrim] hidden for " + Mathf.RoundToInt(hiddenFor) +
+                  "s, working set " + before + "MB -> " + after + "MB");
         nextAllowedAt = Time.unscaledTime + visibleCooldownSeconds;
         hiddenSince = Time.unscaledTime;   // re-arm: one trim per hidden stretch
         busy = false;

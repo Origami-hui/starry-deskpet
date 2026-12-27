@@ -107,6 +107,15 @@ public class PetWindowLayout : MonoBehaviour
     // cover, hide, resize, render one frame at the new size, then show.
     private bool expandPending;
     private Coroutine expandRoutine;
+    // Silent sign-in start keeps the window hidden while the compact host reshapes. A hidden
+    // window gets no WM_SIZE / swapchain rebuild, so the tray's later ShowWindow emits no
+    // WM_SIZE either (the native rect already matches) and Unity keeps rendering at the
+    // splash size - the pet is off-surface and only the transparent frame is visible.
+    // Defer that first reshape until the window is shown, then follow Screen until it syncs.
+    private bool pendingShownResize;
+    private float shownRepairUntil;
+    private float shownRepairStepAt;
+    private int shownRepairStep;
 
     // Vertical correction applied to the character on screen only, in desktop pixels, positive =
     // down. A pose is authored around the rig's own origin, not around the pet rectangle: the
@@ -287,10 +296,12 @@ public class PetWindowLayout : MonoBehaviour
     void Awake()
     {
         instance = this;
+        PetVisibility.Shown += OnPetShownAgain;
     }
 
     void OnDestroy()
     {
+        PetVisibility.Shown -= OnPetShownAgain;
         if (instance == this) instance = null;
     }
 
@@ -377,17 +388,40 @@ public class PetWindowLayout : MonoBehaviour
     private void ExpandHostAfterSplash()
     {
         startupConfined = false;
-        SyncHost();
-        // The compact host has a different origin and height than the splash host. The camera
-        // mapping (camera position, orthographic size and canvas scaler) is derived from hostPos
-        // and the client size, so it MUST be rebuilt right here: without this the character was
-        // still drawn with the monitor-sized mapping - shifted out of the small window and
-        // scaled down - until some later drag/zoom/panel happened to call ApplyView.
-        frameNextAt = 0f;
-        RefreshFrame();
-        ApplyView();
+        if (PetVisibility.IsVisible)
+        {
+            SyncHost();
+            // The compact host has a different origin and height than the splash host. The camera
+            // mapping (camera position, orthographic size and canvas scaler) is derived from hostPos
+            // and the client size, so it MUST be rebuilt right here: without this the character was
+            // still drawn with the monitor-sized mapping - shifted out of the small window and
+            // scaled down - until some later drag/zoom/panel happened to call ApplyView.
+            frameNextAt = 0f;
+            RefreshFrame();
+            ApplyView();
+        }
+        else
+        {
+            // Silent sign-in start: PetSplashHost hid the window before the splash painted.
+            // Resizing a hidden window leaves Unity's Screen/swapchain at the splash size with
+            // no WM_SIZE to rebuild it, and ShowWindow later emits no WM_SIZE either because
+            // the native rect no longer changes. Cache the rect and make the REAL visible
+            // resize once the tray shows the pet (OnPetShownAgain).
+            SyncHostLogical();
+            pendingShownResize = true;
+        }
         Debug.Log("[PetWindowLayout] post-splash compact host: pos=" + hostPos + " size=" + hostSize +
-                  " screen=" + Screen.width + "x" + Screen.height);
+                  " screen=" + Screen.width + "x" + Screen.height +
+                  (pendingShownResize ? " (hidden; deferred to tray show)" : ""));
+    }
+
+    /// <summary>Cache the desired host rect without touching the native window or DWM surface.</summary>
+    private void SyncHostLogical()
+    {
+        if (!configured || startupConfined) return;
+        Rect want = DesiredHostRect();
+        hostPos = new Vector2(Mathf.RoundToInt(want.x), Mathf.RoundToInt(want.y));
+        hostSize = new Vector2(Mathf.RoundToInt(want.width), Mathf.RoundToInt(want.height));
     }
 
     /// <summary>
@@ -550,6 +584,7 @@ public class PetWindowLayout : MonoBehaviour
             if (Time.unscaledTime <= rearmUntil) PetWindowAlphaFix.ReapplyNow(true);
             else rearmUntil = 0f;
         }
+        if (shownRepairUntil > 0f) StepShownRepair();
 
         // Deferred compact reshape: the splash is gone by now, so shrinking the window cannot
         // squash the "Made with Unity" fade.
@@ -616,6 +651,7 @@ public class PetWindowLayout : MonoBehaviour
     {
         if (startupConfined || resizeHidden || expandPending || expandRoutine != null ||
             shrinkPending || shrinkRoutine != null || pendingSettle != null) return;
+        if (shownRepairUntil > 0f || !PetVisibility.IsVisible) return;
         if (PetBodyDragHandle.IsDragActive) return;
 
         RECT wr;
@@ -661,6 +697,78 @@ public class PetWindowLayout : MonoBehaviour
             if (Mathf.Abs(poseRoll - poseRollTarget) < 0.1f) poseRoll = poseRollTarget;
         }
         ApplyView();
+    }
+
+    /// <summary>
+    /// Raised by PetVisibility right after ShowWindow(SW_SHOWNOACTIVATE). This is the first
+    /// moment a silent-start window has been visible, so perform the deferred compact resize
+    /// here (a real visible size change -> Unity emits WM_SIZE -> swapchain/Screen rebuild),
+    /// re-arm DWM's per-pixel alpha on the fresh surface, and keep the camera mapping aligned
+    /// until Screen catches up.
+    /// </summary>
+    private void OnPetShownAgain()
+    {
+        if (!configured) return;
+        pendingShownResize = false;
+        shownRepairUntil = Time.unscaledTime + 3f;
+        shownRepairStep = 0;
+        shownRepairStepAt = Time.unscaledTime;
+        SyncHost();
+        frameNextAt = 0f;
+        RefreshFrame();
+        ApplyView();
+        rearmUntil = Time.unscaledTime + 0.6f;
+        Debug.Log("[PetWindowLayout] shown again: repaired host " + hostPos + " " + hostSize +
+                  " screen=" + Screen.width + "x" + Screen.height);
+    }
+
+    private void StepShownRepair()
+    {
+        if (Time.unscaledTime > shownRepairUntil) { shownRepairUntil = 0f; return; }
+        int wantW = Mathf.RoundToInt(hostSize.x), wantH = Mathf.RoundToInt(hostSize.y);
+        bool synced = Mathf.Abs(Screen.width - wantW) <= 1 && Mathf.Abs(Screen.height - wantH) <= 1;
+        if (shownRepairStep == 0)
+        {
+            // Give Unity's WM_SIZE handler a moment to adopt the resize done in OnPetShownAgain.
+            if (Time.unscaledTime - shownRepairStepAt < 0.35f) return;
+            if (!synced)
+            {
+                // Fallback: force a visible 4px resize away and back so a stuck swapchain must
+                // rebuild. ReassertHostRect is suspended while shownRepairUntil is active.
+                IntPtr hwnd = FindWindowW("UnityWndClass", null);
+                if (hwnd != IntPtr.Zero)
+                    SetWindowPos(hwnd, IntPtr.Zero,
+                        Mathf.RoundToInt(hostPos.x), Mathf.RoundToInt(hostPos.y),
+                        Mathf.Max(160, wantW - 4), Mathf.Max(160, wantH - 4),
+                        SWP_NOZORDER | SWP_NOACTIVATE);
+                shownRepairStep = 1;
+                shownRepairStepAt = Time.unscaledTime;
+            }
+            else
+            {
+                shownRepairStep = 2;
+                shownRepairStepAt = Time.unscaledTime;
+            }
+        }
+        else if (shownRepairStep == 1 && Time.unscaledTime >= shownRepairStepAt + 0.15f)
+        {
+            ApplyHostRect(true);
+            shownRepairStep = 2;
+            shownRepairStepAt = Time.unscaledTime;
+        }
+        else if (shownRepairStep == 2)
+        {
+            frameNextAt = 0f;
+            RefreshFrame();
+            ApplyView();
+            if (synced && Time.unscaledTime >= shownRepairStepAt + 0.5f)
+            {
+                // The new surface is live: arm DWM alpha unconditionally once more so the pet
+                // is not left on an unarmed (transparent/black) composition surface.
+                PetWindowAlphaFix.ReapplyNow(true, true);
+                shownRepairUntil = 0f;
+            }
+        }
     }
 
     private void ApplyHostRect(bool resize)

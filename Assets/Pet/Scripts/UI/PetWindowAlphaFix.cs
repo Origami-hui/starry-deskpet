@@ -117,7 +117,7 @@ public class PetWindowAlphaFix : MonoBehaviour
     /// Now the cheap P/Invoke poll only detects real changes (new handle, WS_EX_LAYERED
     /// appearing/disappearing, a flattened LWA_ALPHA) and the DWM pair runs only then.
     /// </summary>
-    public static void ReapplyNow(bool force = false)
+    public static void ReapplyNow(bool force = false, bool ignoreThrottle = false)
     {
         // The colour-key window is not DWM-composited at all: touching its extended style here
         // would destroy the key and put the pet back in an opaque box.
@@ -161,7 +161,7 @@ public class PetWindowAlphaFix : MonoBehaviour
         if (force)
         {
             if (PetBodyDragHandle.IsDragActive) force = false;
-            else if (Time.unscaledTime - lastForceAt < 0.8f) force = false;
+            else if (!ignoreThrottle && Time.unscaledTime - lastForceAt < 0.8f) force = false;
             else lastForceAt = Time.unscaledTime;
         }
         bool changed = force || flattened || hwnd != lastRearmedHwnd;

@@ -245,13 +245,11 @@ public class PetChatPanel
             "上传附件（图片 / PDF / TXT / Excel / Word / PPT 等）", PickAttachment,
             InputBtnSize, PetUIFactory.TextDim, attachBg);
         PinInputCorner((RectTransform)attachBtn.transform, false, 8f, InputBtnBottom, InputBtnSize, InputBtnSize);
-        attachBtn.gameObject.AddComponent<PetCursorHover>().kind = PetCursor.Kind.Hand;
 
         // 发送按钮：内嵌输入框右下角，拖拽改高度时保持固定尺寸。
         var sendBtn = PetUIFactory.IconAction(input.transform, PetGlyph.Send, "发送（Enter）", Submit,
             InputBtnSize, Color.white, PetUIFactory.Accent, false, null, InputSendW);
         PinInputCorner((RectTransform)sendBtn.transform, true, 8f, InputBtnBottom, InputSendW, InputBtnSize);
-        sendBtn.gameObject.AddComponent<PetCursorHover>().kind = PetCursor.Kind.Hand;
 
         // Pending-attachment chip above the composer: image thumbnail (click to zoom) or a
         // file-type tile for documents, then the name and a remove key.
@@ -265,6 +263,7 @@ public class PetChatPanel
         attachThumb.preserveAspect = true;
         attachThumb.raycastTarget = true;
         var thumbBtn = thumbGo.GetComponent<Button>();
+        PetUIFactory.HandCursor(thumbGo);
         thumbBtn.targetGraphic = attachThumb;
         thumbBtn.onClick.AddListener(OnAttachmentThumbClick);
         PetUIFactory.FixedWidth(thumbGo, AttachRowH - 2f);
@@ -826,6 +825,7 @@ public class PetChatPanel
         coverImg.color = new Color(0.06f, 0.05f, 0.10f, 0.62f);
         coverImg.raycastTarget = true;
         var coverBtn = cover.GetComponent<Button>();
+        PetUIFactory.HandCursor(cover);
         coverBtn.targetGraphic = coverImg;
         coverBtn.onClick.AddListener(CloseImagePreview);
 
@@ -951,6 +951,7 @@ public class PetChatPanel
             img.color = Color.clear;
             img.raycastTarget = true;
             var btn = go.GetComponent<Button>();
+            PetUIFactory.HandCursor(go);
             btn.targetGraphic = img;
             btn.transition = Selectable.Transition.None;
             int idx = i;

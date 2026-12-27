@@ -4,9 +4,6 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
-#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
-using System.Runtime.InteropServices;
-#endif
 
 /// <summary>
 /// uGUI Text with clickable, underlined hyperlinks.
@@ -118,23 +115,23 @@ public class PetRichText : Text, IPointerClickHandler, IPointerEnterHandler,
     public void OnPointerEnter(PointerEventData eventData)
     {
         if (eventData == null) return;
-        CursorHelper.ShowHand(LinkAt(eventData.position, eventData.pressEventCamera) >= 0);
+        PetCursor.ShowHand(LinkAt(eventData.position, eventData.pressEventCamera) >= 0);
     }
 
     public void OnPointerMove(PointerEventData eventData)
     {
         if (eventData == null) return;
-        CursorHelper.ShowHand(LinkAt(eventData.position, eventData.pressEventCamera) >= 0);
+        PetCursor.ShowHand(LinkAt(eventData.position, eventData.pressEventCamera) >= 0);
     }
 
     public void OnPointerExit(PointerEventData eventData)
     {
-        CursorHelper.ShowHand(false);
+        PetCursor.ShowHand(false);
     }
 
     private void OnDisable()
     {
-        CursorHelper.ShowHand(false);
+        PetCursor.ShowHand(false);
     }
 
     /// <summary>Index of the link under a screen point, or -1. Only visible glyph boxes count.</summary>
@@ -177,32 +174,4 @@ public class PetRichText : Text, IPointerClickHandler, IPointerEnterHandler,
         }
         return -1;
     }
-
-#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
-    /// <summary>Native hand cursor; Unity's API needs a Texture2D and cannot use the system one.</summary>
-    private static class CursorHelper
-    {
-        private const int IDC_ARROW = 32512;
-        private const int IDC_HAND = 32649;
-
-        [DllImport("user32.dll")]
-        private static extern IntPtr LoadCursor(IntPtr hInstance, int lpCursorName);
-
-        [DllImport("user32.dll")]
-        private static extern IntPtr SetCursor(IntPtr hCursor);
-
-        private static readonly IntPtr Arrow = LoadCursor(IntPtr.Zero, IDC_ARROW);
-        private static readonly IntPtr Hand = LoadCursor(IntPtr.Zero, IDC_HAND);
-
-        public static void ShowHand(bool hand)
-        {
-            SetCursor(hand ? Hand : Arrow);
-        }
-    }
-#else
-    private static class CursorHelper
-    {
-        public static void ShowHand(bool hand) { }
-    }
-#endif
 }

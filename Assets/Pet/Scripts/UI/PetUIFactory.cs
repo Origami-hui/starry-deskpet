@@ -605,6 +605,19 @@ public static class PetUIFactory
         return t;
     }
 
+    /// <summary>
+    /// Shows the OS hand pointer while hovered over any clickable widget. Every panel button
+    /// goes through the factories here, so attaching the cursor hook once at creation covers
+    /// all of them (including dynamically rebuilt rows and dropdown options).
+    /// </summary>
+    public static void HandCursor(GameObject go)
+    {
+        if (go == null) return;
+        var hover = go.GetComponent<PetCursorHover>();
+        if (hover == null) hover = go.AddComponent<PetCursorHover>();
+        hover.kind = PetCursor.Kind.Hand;
+    }
+
     public static Button Btn(Transform parent, string label, UnityAction onClick,
         int fontSize = 13, Color? bg = null, Color? textColor = null, int radius = 9, Color? border = null)
     {
@@ -614,6 +627,7 @@ public static class PetUIFactory
         var img = RoundedGraphic(go, radius, Color.white);   // tinted by the ColorBlock below
 
         var btn = go.AddComponent<Button>();
+        HandCursor(go);
         btn.targetGraphic = img;
         var colors = btn.colors;
         colors.normalColor = baseColor;
@@ -674,6 +688,7 @@ public static class PetUIFactory
         var img = RoundedGraphic(go, radius, Color.white);   // tinted by the ColorBlock
 
         var btn = go.AddComponent<Button>();
+        HandCursor(go);
         btn.targetGraphic = img;
         var colors = btn.colors;
         colors.normalColor = new Color(1f, 1f, 1f, 0f);
@@ -958,6 +973,7 @@ public static class PetUIFactory
         knobRt.sizeDelta = new Vector2(height - 6f, height - 6f);
 
         var btn = go.GetComponent<Button>();
+        HandCursor(go);
         btn.targetGraphic = track;
 
         var toggle = go.AddComponent<PetToggle>();

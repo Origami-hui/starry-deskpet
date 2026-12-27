@@ -769,22 +769,32 @@ public class PetWindowLayout : MonoBehaviour
         shownRepairStep = 0;
         shownRepairStepAt = Time.unscaledTime;
         SyncHost();
-        // Only touch the native window when something is actually wrong: with the host-sized
-        // startup window, Screen and the native rect already match when the tray shows the pet,
-        // so no resize / WndProc work is needed at all on that path.
         bool screenMismatch = Mathf.Abs(Screen.width - hostSize.x) > 1 ||
                               Mathf.Abs(Screen.height - hostSize.y) > 1;
+        IntPtr hwnd = FindWindowW("UnityWndClass", null);
         RECT wr;
-        bool rectMismatch = !GetWindowRect(FindWindowW("UnityWndClass", null), out wr) ||
+        bool rectMismatch = !GetWindowRect(hwnd, out wr) ||
                             Mathf.Abs((wr.Right - wr.Left) - hostSize.x) > 1 ||
                             Mathf.Abs((wr.Bottom - wr.Top) - hostSize.y) > 1;
         if (screenMismatch || (wasDeferred && rectMismatch)) ApplyHostRect(true);
+        // Silent start kept the window SW_HIDE for its entire startup: Unity/DXGI can treat the
+        // swapchain as occluded and skip Present, so even when Screen already matches hostSize
+        // the visible surface stays empty (a transparent window outline with no model). Deliver
+        // a real WM_SIZE now that the window is visible and force DWM alpha to re-arm on the
+        // resulting surface - bypassing ReapplyNow's 0.8s throttle, which used to swallow this.
+        if (hwnd != IntPtr.Zero)
+        {
+            int wantW = Mathf.RoundToInt(hostSize.x), wantH = Mathf.RoundToInt(hostSize.y);
+            PostMessageW(hwnd, WM_SIZE, IntPtr.Zero, new IntPtr((wantH << 16) | wantW));
+        }
+        PetWindowAlphaFix.ReapplyNow(true, true);
         frameNextAt = 0f;
         RefreshFrame();
         ApplyView();
         rearmUntil = Time.unscaledTime + 0.6f;
         Debug.Log("[PetWindowLayout] shown again: repaired host " + hostPos + " " + hostSize +
-                  " screen=" + Screen.width + "x" + Screen.height);
+                  " screen=" + Screen.width + "x" + Screen.height +
+                  " (forced visible WM_SIZE + alpha rearm)");
     }
 
     private void StepShownRepair()
@@ -796,28 +806,26 @@ public class PetWindowLayout : MonoBehaviour
         {
             // Give Unity's WM_SIZE handler a moment to adopt the resize done in OnPetShownAgain.
             if (Time.unscaledTime - shownRepairStepAt < 0.35f) return;
-            if (!synced)
-            {
-                // Fallback: force a visible 4px resize away and back so a stuck swapchain must
-                // rebuild. ReassertHostRect is suspended while shownRepairUntil is active.
-                IntPtr hwnd = FindWindowW("UnityWndClass", null);
-                if (hwnd != IntPtr.Zero)
-                    SetWindowPos(hwnd, IntPtr.Zero,
-                        Mathf.RoundToInt(hostPos.x), Mathf.RoundToInt(hostPos.y),
-                        Mathf.Max(160, wantW - 4), Mathf.Max(160, wantH - 4),
-                        SWP_NOZORDER | SWP_NOACTIVATE);
-                shownRepairStep = 1;
-                shownRepairStepAt = Time.unscaledTime;
-            }
-            else
-            {
-                shownRepairStep = 2;
-                shownRepairStepAt = Time.unscaledTime;
-            }
+            // Always force one real visible 4px resize away and back, even when Screen already
+            // matches hostSize: a window hidden through its whole startup can come back with an
+            // occluded/empty swapchain, and only a genuine size change makes Unity rebuild and
+            // Present it. ReassertHostRect is suspended while shownRepairUntil is active.
+            IntPtr hwnd = FindWindowW("UnityWndClass", null);
+            if (hwnd != IntPtr.Zero)
+                SetWindowPos(hwnd, IntPtr.Zero,
+                    Mathf.RoundToInt(hostPos.x), Mathf.RoundToInt(hostPos.y),
+                    Mathf.Max(160, wantW - 4), Mathf.Max(160, wantH - 4),
+                    SWP_NOZORDER | SWP_NOACTIVATE);
+            shownRepairStep = 1;
+            shownRepairStepAt = Time.unscaledTime;
         }
         else if (shownRepairStep == 1 && Time.unscaledTime >= shownRepairStepAt + 0.15f)
         {
             ApplyHostRect(true);
+            IntPtr hwnd = FindWindowW("UnityWndClass", null);
+            if (hwnd != IntPtr.Zero)
+                PostMessageW(hwnd, WM_SIZE, IntPtr.Zero, new IntPtr((wantH << 16) | wantW));
+            PetWindowAlphaFix.ReapplyNow(true, true);
             shownRepairStep = 2;
             shownRepairStepAt = Time.unscaledTime;
         }

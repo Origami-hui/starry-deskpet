@@ -198,7 +198,10 @@ public class VoiceHotkeyInput : MonoBehaviour
             if (phase == Phase.Recording) Abort();
             phase = Phase.Idle;
             hotkeyWasDown = false;
-            draftIntoInput = false;
+            // `busy` means transcription is still in flight: KEEP the focus snapshot taken when
+            // the hotkey went down, or HandleTranscript would always see false and auto-send.
+            // HandleTranscript / HandleError / the busy timeout clear it once ASR finishes.
+            if (!busy) draftIntoInput = false;
             return;
         }
 
@@ -231,6 +234,7 @@ public class VoiceHotkeyInput : MonoBehaviour
                     phase = Phase.Arming;
                     phaseSince = Environment.TickCount;
                     draftIntoInput = ShouldDraftIntoInput != null && ShouldDraftIntoInput();
+                    UnityEngine.Debug.Log("[VoiceRoute] hotkey pressed -> draft=" + draftIntoInput);
                 }
                 break;
 
@@ -355,7 +359,10 @@ public class VoiceHotkeyInput : MonoBehaviour
 
         // 按下热键时焦点在聊天输入框：把识别全文放进输入框让用户编辑，不自动发送，也不消费
         // "切到 Agent 模式" 之类的本地口令。若面板已关闭导致填入失败，退回原来的自动发送。
-        if (draft && OnDraftTranscript != null && OnDraftTranscript(text)) return;
+        bool drafted = draft && OnDraftTranscript != null && OnDraftTranscript(text);
+        UnityEngine.Debug.Log("[VoiceRoute] transcript draft=" + draft +
+                              " chars=" + text.Length + " -> " + (drafted ? "input" : "send"));
+        if (drafted) return;
 
         OnTranscript?.Invoke(text);
 

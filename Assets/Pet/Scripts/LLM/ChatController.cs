@@ -853,8 +853,9 @@ public class ChatController : MonoBehaviour
     /// 所以人格、历史、工具、记忆全都是她自己的；唯一区别是这一轮**不写进当前聊天**，
     /// 回复由 ProactiveTurnDoneEvent 交给「主动搭话」会话去展示。
     ///
-    /// 前提条件：不打断用户正在进行的对话（IsStreaming 时直接拒绝）、大脑必须是 DSH 智能体、
-    /// 且已经有过一次会话（没有会话就没人可以说话）。
+    /// 前提条件：不打断用户正在进行的对话（IsStreaming 时直接拒绝）、大脑必须是 DSH 智能体。
+    /// 不要求事先有 config.harness.sessionId：DSH 运行时在首次 session/prompt 时会自己
+    /// 创建并持久化会话（PetDshSessionBridge.SetSession(null)），懒启动下直接主动发一轮即可。
     /// </summary>
     public bool SendProactive(string prompt)
     {
@@ -866,7 +867,6 @@ public class ChatController : MonoBehaviour
         // 只有「完整智能体循环」的后端才认主动回合。若 DSH 掉线后降级到了本地大模型 API，
         // 主动搭话会变成一次普通的用户发言，混进用户正在看的对话——所以直接拒绝。
         if ((registry.CurrentCapabilities & HarnessCapability.AgentTools) == 0) return false;
-        if (config.harness == null || string.IsNullOrEmpty(config.harness.sessionId)) return false;
 
         proactiveTurn = true;
         turnStreaming = true;

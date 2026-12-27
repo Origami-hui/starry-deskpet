@@ -47,7 +47,8 @@ public class AvatarHideHandler : MonoBehaviour
 
     private readonly int hideLeftHash = Animator.StringToHash("HideLeft");
     private readonly int hideRightHash = Animator.StringToHash("HideRight");
-    private static readonly int dragStateHash = Animator.StringToHash("Base Layer.Drag");
+    private static readonly int hideLeftStateHash = Animator.StringToHash("Base Layer.Hide Left");
+    private static readonly int hideRightStateHash = Animator.StringToHash("Base Layer.Hide Right");
 
     private Side side = Side.None;          // active cling sequence (window still visible)
     private Side hiddenSide = Side.None;    // side recorded when the window was hidden
@@ -376,15 +377,15 @@ public class AvatarHideHandler : MonoBehaviour
 
         if (animator != null)
         {
-            // PinAt -> ragdoll.Abort finishes recovery by hard-playing Idle, but the Hide Left /
-            // Hide Right transitions in AvatarAnimatorControllerV2 originate from the Drag state
-            // (there is no Idle -> Hide transition). A normal window drag is still in Drag here,
-            // so its Hide cling clip plays; a ragdoll drag stayed in Idle and the hide bools did
-            // nothing (2 s fallback timer), leaving the character in the narrow Idle pose pushed
-            // 85% of its silhouette width past the border - it looked like it vanished while the
-            // non-ragdoll mode was fine. Enter Drag first so BOTH modes run the identical cling
-            // animation and the silhouette feedback loop aligns against the same pose.
-            if (wasRagdoll) animator.Play(dragStateHash, 0, 0f);
+            // PinAt -> EndDragging sets isDragging=false, so even if we force Play(Drag) the
+            // Drag state's isDragging==false transition kicks it back to Idle on the very next
+            // frame - before the Drag -> Hide Left/Right transition can fire. That is why the
+            // ragdoll path kept falling into the 2 s fallback while the narrow Idle pose was
+            // pushed almost entirely off-screen. Jump straight into the Hide state instead:
+            // it is the exact same state/clip the non-ragdoll path transitions into, and its
+            // only exit is HideLeft/HideRight == false, so the bools below keep it playing.
+            if (wasRagdoll)
+                animator.Play(which == Side.Left ? hideLeftStateHash : hideRightStateHash, 0, 0f);
             animator.SetBool(hideLeftHash, which == Side.Left);
             animator.SetBool(hideRightHash, which == Side.Right);
         }

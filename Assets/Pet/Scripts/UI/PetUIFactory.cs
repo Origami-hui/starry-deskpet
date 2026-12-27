@@ -1028,12 +1028,12 @@ public static class PetUIFactory
 
         var handleGo = new GameObject("Handle", typeof(RectTransform));
         handleGo.transform.SetParent(handleArea.transform, false);
-        var handleImg = RoundedGraphic(handleGo, 8, Color.white);
+        var handleImg = RoundedGraphic(handleGo, 5, Color.white);
         AddShadow(handleImg, 0.22f, -2f);
         var handleRt = (RectTransform)handleGo.transform;
         handleRt.anchorMin = new Vector2(0f, 0.5f);
         handleRt.anchorMax = new Vector2(0f, 0.5f);
-        handleRt.sizeDelta = new Vector2(16f, 16f);
+        handleRt.sizeDelta = new Vector2(14f, 10f);
 
         var slider = go.GetComponent<Slider>();
         slider.fillRect = fillRt;

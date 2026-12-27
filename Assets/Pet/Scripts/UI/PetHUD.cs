@@ -395,6 +395,8 @@ public class PetHUD : MonoBehaviour
         var diagHead = rigS.GetBoneTransform(HumanBodyBones.Head);
         var diagLFoot = rigS.GetBoneTransform(HumanBodyBones.LeftFoot);
         var diagRFoot = rigS.GetBoneTransform(HumanBodyBones.RightFoot);
+        var diagLHand = rigS.GetBoneTransform(HumanBodyBones.LeftHand);
+        float minFootLY = 999f, maxFootLY = -999f, minHandLY = 999f, maxHandLY = -999f;
         float swingMinS = 999f, swingMaxS = -999f;
         Quaternion hipsRot0S = diagHips != null ? diagHips.rotation : Quaternion.identity;
         var diagChestS = rigS.GetBoneTransform(HumanBodyBones.Chest);
@@ -406,7 +408,7 @@ public class PetHUD : MonoBehaviour
         float maxTorsoBendS = 0f, maxChestRotS = 0f, maxHeadRotS = 0f;
         float maxTiltS = 0f, maxAngVelS = 0f, maxLinVelS = 0f, maxTiltAtS = 0f;
         float maxHipsFromRootS = 0f, maxDesiredAngleS = 0f, maxGrabAccelS = 0f;
-        float maxLookYawS = 0f, maxLookPitchS = 0f, maxKneeS = 0f;
+        float maxLookYawS = 0f, maxLookPitchS = 0f, maxKneeS = 0f, maxLeanS = 0f;
         string poseStartS = RagdollPoseDiag(rigS, "start");
         float tS = 0f, durS = 1.25f, worstErrS = 0f, maxWalkS = 0f;
         string poseGroundS = "", poseAirS = "";
@@ -434,6 +436,18 @@ public class PetHUD : MonoBehaviour
             }
             if (poseGroundS.Length == 0 && tS >= 0.62f) poseGroundS = RagdollPoseDiag(rigS, "ground");
             if (poseAirS.Length == 0 && tS >= 1.18f) poseAirS = RagdollPoseDiag(rigS, "air");
+            if (diagHips != null && diagLFoot != null)
+            {
+                float fyS = diagLFoot.position.y - diagHips.position.y;
+                if (fyS < minFootLY) minFootLY = fyS;
+                if (fyS > maxFootLY) maxFootLY = fyS;
+            }
+            if (diagHips != null && diagLHand != null)
+            {
+                float hyS = diagLHand.position.y - diagHips.position.y;
+                if (hyS < minHandLY) minHandLY = hyS;
+                if (hyS > maxHandLY) maxHandLY = hyS;
+            }
             if (diagHips != null)
             {
                 float tiltNowS = Quaternion.Angle(hipsRot0S, diagHips.rotation);
@@ -463,6 +477,7 @@ public class PetHUD : MonoBehaviour
             maxLookYawS = Mathf.Max(maxLookYawS, Mathf.Abs(ctrlS.LookYawDeg));
             maxLookPitchS = Mathf.Max(maxLookPitchS, Mathf.Abs(ctrlS.LookPitchDeg));
             maxKneeS = Mathf.Max(maxKneeS, ctrlS.KneeBendDeg);
+            maxLeanS = Mathf.Max(maxLeanS, Mathf.Abs(ctrlS.LeanRollDeg));
             yield return null;
         }
         Debug.Log("[SelfTestRagdoll] pose " + poseStartS + " | " + poseGroundS + " | " + poseAirS +
@@ -496,6 +511,12 @@ public class PetHUD : MonoBehaviour
                   " lookYaw=" + maxLookYawS.ToString("0.0") +
                   " lookPitch=" + maxLookPitchS.ToString("0.0") +
                   " kneeBend=" + maxKneeS.ToString("0.0") +
+                  " lean=" + maxLeanS.ToString("0.0") +
+                  " footLift=" + Mathf.Max(0f, maxFootLY - minFootLY).ToString("0.000") +
+                  " handLift=" + Mathf.Max(0f, maxHandLY - minHandLY).ToString("0.000") +
+                  " walkSpeed=" + ctrlS.WalkSpeedNorm.ToString("0.00") +
+                  " gaitAmp=" + ctrlS.WalkAmpDeg.ToString("0.0") +
+                  " thigh=" + ctrlS.ThighSwingMinDeg.ToString("0.0") + ".." + ctrlS.ThighSwingMaxDeg.ToString("0.0") +
                   " status=" + statusS);
 
         // Scenario 2: drag by the left hand horizontally (the thrash case).
@@ -608,6 +629,7 @@ public class PetHUD : MonoBehaviour
                     float fT = 0f, fDur = 1.1f, fWorst = 0f, fTilt = 0f, fAng = 0f, fLin = 0f;
                     float fTorsoBend = 0f, fChestRot = 0f, fHeadRot = 0f;
                     float fLookYaw = 0f, fLookPitch = 0f, fKneeBend = 0f, fKneeActual = 0f;
+                    float fHipFlex = 0f, fKneeFlexSigned = 0f;
                     var fUpper = rigS.GetBoneTransform(HumanBodyBones.LeftUpperLeg);
                     var fLower = rigS.GetBoneTransform(HumanBodyBones.LeftLowerLeg);
                     Quaternion fLowerRel0 = fUpper != null && fLower != null
@@ -647,6 +669,8 @@ public class PetHUD : MonoBehaviour
                         fLookYaw = Mathf.Max(fLookYaw, Mathf.Abs(ctrlS.LookYawDeg));
                         fLookPitch = Mathf.Max(fLookPitch, Mathf.Abs(ctrlS.LookPitchDeg));
                         fKneeBend = Mathf.Max(fKneeBend, ctrlS.KneeBendDeg);
+                        fHipFlex = Mathf.Max(fHipFlex, ctrlS.LegHipFlexDeg);
+                        fKneeFlexSigned = Mathf.Max(fKneeFlexSigned, ctrlS.LegKneeFlexDeg);
                         if (fUpper != null && fLower != null)
                         {
                             Quaternion rel = Quaternion.Inverse(fUpper.rotation) * fLower.rotation;
@@ -656,6 +680,8 @@ public class PetHUD : MonoBehaviour
                     }
                     string fpose = RagdollPoseDiag(rigS, "footend");
                     Debug.Log("[SelfTestRagdoll] torsoF " + ctrlS.DiagnoseTorso());
+                    Debug.Log("[SelfTestRagdoll] legF " + ctrlS.DiagnoseLeg(0));
+                    Debug.Log("[SelfTestRagdoll] gazeF " + ctrlS.DiagnoseGaze());
                     ctrlS.End();
                     bool fRecoverStart = ctrlS.Recovering;
                     yield return new WaitForSecondsRealtime(Mathf.Max(0.1f, PetRagdollSettings.RecoverTime) + 0.15f);
@@ -668,7 +694,9 @@ public class PetHUD : MonoBehaviour
                               " lookYaw=" + fLookYaw.ToString("0.0") +
                               " lookPitch=" + fLookPitch.ToString("0.0") +
                               " kneeBend=" + fKneeBend.ToString("0.0") +
-                              " kneeActual=" + fKneeActual.ToString("0.0") + " pose=" + fpose +
+                              " kneeActual=" + fKneeActual.ToString("0.0") +
+                              " hipFlex=" + fHipFlex.ToString("0.0") +
+                              " kneeFlex=" + fKneeFlexSigned.ToString("0.0") + " pose=" + fpose +
                               " recoverStart=" + fRecoverStart + " recovering=" + ctrlS.Recovering +
                               " animatorEnabled=" + rigS.enabled + " stateIdle=" +
                               rigS.GetCurrentAnimatorStateInfo(0).IsName("Idle") + " leftovers=" +

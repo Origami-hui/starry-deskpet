@@ -361,7 +361,7 @@ public class PetHUD : MonoBehaviour
         Quaternion hipsRot0S = diagHips != null ? diagHips.rotation : Quaternion.identity;
         float maxTiltS = 0f, maxAngVelS = 0f, maxLinVelS = 0f, maxTiltAtS = 0f;
         string poseStartS = RagdollPoseDiag(rigS, "start");
-        float tS = 0f, durS = 1.25f, worstErrS = 0f, maxAirS = 0f, maxWalkS = 0f;
+        float tS = 0f, durS = 1.25f, worstErrS = 0f, maxWalkS = 0f;
         string poseGroundS = "", poseAirS = "";
         while (tS < durS)
         {
@@ -377,7 +377,6 @@ public class PetHUD : MonoBehaviour
             Vector2 screenNow = cursorS + offS - new Vector2(hostDeltaS.x, -hostDeltaS.y);
             ctrlS.Tick(screenNow);
             worstErrS = Mathf.Max(worstErrS, ctrlS.LastGrabError);
-            maxAirS = Mathf.Max(maxAirS, ctrlS.AirBlend);
             maxWalkS = Mathf.Max(maxWalkS, ctrlS.WalkBlend);
             if (tS < 0.68f && diagHips != null && diagHead != null && diagLFoot != null && diagRFoot != null)
             {
@@ -406,8 +405,8 @@ public class PetHUD : MonoBehaviour
         Vector2 originS1 = layoutS.PetOrigin;
         string statusS = PetRagdollController.LastStatus;
         ctrlS.End();
-        yield return null;
-        yield return null;
+        bool recoverStartS = ctrlS.Recovering;
+        yield return new WaitForSecondsRealtime(Mathf.Max(0.1f, PetRagdollSettings.RecoverTime) + 0.15f);
         int leftoversS = rigS.GetComponentsInChildren<Rigidbody>(true).Length;
         bool idleS = rigS.enabled && rigS.GetCurrentAnimatorStateInfo(0).IsName("Idle");
         var acS = rigS.GetComponent<AvatarAnimatorController>();
@@ -415,7 +414,8 @@ public class PetHUD : MonoBehaviour
                   " originDelta=" + (originS1 - originS0).ToString("0.0") +
                   " worstGrabError=" + worstErrS.ToString("0.000") + "m" +
                   " maxWalk=" + maxWalkS.ToString("0.00") +
-                  " maxAir=" + maxAirS.ToString("0.00") +
+                  " recoverStart=" + recoverStartS +
+                  " recovering=" + ctrlS.Recovering +
                   " leftovers=" + leftoversS +
                   " controllerDragging=" + (acS != null && acS.isDragging) +
                   " maxTilt=" + maxTiltS.ToString("0.0") + "@" + maxTiltAtS.ToString("0.00") + "s" +
@@ -465,11 +465,12 @@ public class PetHUD : MonoBehaviour
                     }
                     string hpose = RagdollPoseDiag(rigS, "handend");
                     ctrlS.End();
-                    yield return null;
-                    yield return null;
+                    bool hRecoverStart = ctrlS.Recovering;
+                    yield return new WaitForSecondsRealtime(Mathf.Max(0.1f, PetRagdollSettings.RecoverTime) + 0.15f);
                     Debug.Log("[SelfTestRagdoll] hand err=" + hWorst.ToString("0.000") + "m tilt=" +
                               hTilt.ToString("0.0") + " maxAngVel=" + hAng.ToString("0.0") +
                               " maxLinVel=" + hLin.ToString("0.0") + " pose=" + hpose +
+                              " recoverStart=" + hRecoverStart + " recovering=" + ctrlS.Recovering +
                               " animatorEnabled=" + rigS.enabled + " stateIdle=" +
                               rigS.GetCurrentAnimatorStateInfo(0).IsName("Idle") + " leftovers=" +
                               rigS.GetComponentsInChildren<Rigidbody>(true).Length);

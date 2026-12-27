@@ -576,7 +576,7 @@ public class PetSettingsPanel : MonoBehaviour
             config.devRagdoll.enabled = on;
             ApplyRagdollLive();
         });
-        HintOn(rdEnableWrap, "开：按住角色身体任意部位拖动时启用主动布娃娃（识别被抓部位、被抓处最先跟随光标、虚拟地板、窗口随身体移动，松手回到 Idle）。关：回到原来的窗口拖拽。");
+        HintOn(rdEnableWrap, "开：按住角色身体任意部位拖动时启用主动布娃娃（识别被抓部位、被抓处最先跟随光标、关节带人体旋转限位、松手平滑过渡回 Idle）。关：回到原来的窗口拖拽。");
 
         var rdOverlayRow = Line(cardRagdoll, "调试浮层");
         var rdOverlaySpacer = new GameObject("Spacer", typeof(RectTransform));
@@ -607,10 +607,10 @@ public class PetSettingsPanel : MonoBehaviour
             () => config.devRagdoll.uprightSpring, v => config.devRagdoll.uprightSpring = v);
         AddRagdollSlider(cardRagdoll, "重力", 0f, 2f, "0.00",
             () => config.devRagdoll.gravityScale, v => config.devRagdoll.gravityScale = v);
-        AddRagdollSlider(cardRagdoll, "地板摩擦", 0f, 1f, "0.00",
-            () => config.devRagdoll.floorFriction, v => config.devRagdoll.floorFriction = v);
         AddRagdollSlider(cardRagdoll, "拖步强度", 0f, 2f, "0.00",
             () => config.devRagdoll.stepStrength, v => config.devRagdoll.stepStrength = v);
+        AddRagdollSlider(cardRagdoll, "回 Idle 过渡", 0.15f, 1.5f, "0.00",
+            () => config.devRagdoll.recoverTime, v => config.devRagdoll.recoverTime = v);
 
         var rdResetRow = Line(cardRagdoll, null);
         var rdResetBtn = PetUIFactory.GhostBtn(rdResetRow, "恢复默认参数", () =>

@@ -479,8 +479,12 @@ public class PetConfig
         if (devRagdoll.rootSpring < 0f) { devRagdoll.rootSpring = PetRagdollSettings.DefaultRootSpring; ragdollAdded = true; }
         if (devRagdoll.uprightSpring < 0f) { devRagdoll.uprightSpring = PetRagdollSettings.DefaultUprightSpring; ragdollAdded = true; }
         if (devRagdoll.gravityScale < 0f) { devRagdoll.gravityScale = PetRagdollSettings.DefaultGravityScale; ragdollAdded = true; }
-        if (devRagdoll.floorFriction < 0f) { devRagdoll.floorFriction = PetRagdollSettings.DefaultFloorFriction; ragdollAdded = true; }
         if (devRagdoll.stepStrength < 0f) { devRagdoll.stepStrength = PetRagdollSettings.DefaultStepStrength; ragdollAdded = true; }
+        if (devRagdoll.recoverTime <= 0f || devRagdoll.recoverTime > 2f)
+        {
+            devRagdoll.recoverTime = PetRagdollSettings.DefaultRecoverTime;
+            ragdollAdded = true;
+        }
         int contextClean = (contextLimitK == 128 || contextLimitK == 1000) ? contextLimitK : 300;
         bool contextChanged = contextClean != contextLimitK;
         contextLimitK = contextClean;

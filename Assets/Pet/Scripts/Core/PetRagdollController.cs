@@ -84,23 +84,24 @@ public class RagdollConfig
     /// <summary>Upright pose PD gain (1/s^2 per radian), torque capped.</summary>
     public float uprightSpring = 300f;
     public float gravityScale = 1f;
-    public float floorFriction = 0.55f;
     /// <summary>Strength of the procedural alternating leg swing while dragging on the ground.</summary>
     public float stepStrength = 1f;
+    /// <summary>Seconds the body takes to blend from its ragdoll pose back into Idle after release.</summary>
+    public float recoverTime = 0.65f;
 }
 
 /// <summary>Process-wide snapshot of the P0 tuning values; the controller reads it every physics step.</summary>
 public static class PetRagdollSettings
 {
-    public const int TuneVersion = 6;
+    public const int TuneVersion = 7;
     public const float DefaultJointSpring = 220f;
     public const float DefaultGrabSpring = 650f;
     public const float DefaultGrabDamping = 32f;
     public const float DefaultRootSpring = 900f;
     public const float DefaultUprightSpring = 300f;
     public const float DefaultGravityScale = 1f;
-    public const float DefaultFloorFriction = 0.55f;
     public const float DefaultStepStrength = 1f;
+    public const float DefaultRecoverTime = 0.65f;
 
     public static bool Enabled = true;
     public static bool ShowDebugOverlay = true;
@@ -110,8 +111,8 @@ public static class PetRagdollSettings
     public static float RootSpring = DefaultRootSpring;
     public static float UprightSpring = DefaultUprightSpring;
     public static float GravityScale = DefaultGravityScale;
-    public static float FloorFriction = DefaultFloorFriction;
     public static float StepStrength = DefaultStepStrength;
+    public static float RecoverTime = DefaultRecoverTime;
 
     public static void Apply(RagdollConfig c)
     {
@@ -124,8 +125,8 @@ public static class PetRagdollSettings
         RootSpring = Mathf.Clamp(c.rootSpring, 0f, 3000f);
         UprightSpring = Mathf.Clamp(c.uprightSpring, 0f, 300f);
         GravityScale = Mathf.Clamp(c.gravityScale, 0f, 3f);
-        FloorFriction = Mathf.Clamp(c.floorFriction, 0f, 1f);
         StepStrength = Mathf.Clamp(c.stepStrength, 0f, 2.5f);
+        RecoverTime = Mathf.Clamp(c.recoverTime, 0.1f, 2f);
     }
 
     public static void ResetToDefaults(RagdollConfig c)
@@ -140,14 +141,14 @@ public static class PetRagdollSettings
         c.rootSpring = DefaultRootSpring;
         c.uprightSpring = DefaultUprightSpring;
         c.gravityScale = DefaultGravityScale;
-        c.floorFriction = DefaultFloorFriction;
         c.stepStrength = DefaultStepStrength;
+        c.recoverTime = DefaultRecoverTime;
         Apply(c);
     }
 }
 
 /// <summary>
-/// P0 drag-time active ragdoll, tune v3.
+/// P0 drag-time active ragdoll, tune v4.
 ///
 /// Normal life is untouched: the Animator owns the character (Idle, taskbar lay, window sit...).
 /// Only when a body drag starts, this component snapshots the current humanoid pose as PD
@@ -167,11 +168,17 @@ public static class PetRagdollSettings
 ///    cursor + initial grab offset, so the torso translates with the cursor without sagging or
 ///    flipping. The hips orientation is pose-locked to the snapshot (plus a small drag lean)
 ///    every physics step, so joint reactions or off-centre pulls can no longer flip the body.
-///  - Airborne is detected from real foot clearance above the virtual floor. When the feet
-///    leave the floor, limb joints are softened by airFactor so arms/legs dangle under gravity
-///    while the torso stays upright. The virtual floor itself never moves.
-///  - Walking on the ground drives the leg/arm joints through targetRotation offsets (PD pose
-///    targets), instead of raw torque kicks, so no limb thrashing.
+///  - Limbs use a relaxed drive factor so arms/legs hang and settle under gravity while the
+///    torso stays upright. There is no virtual floor: nothing collides with a plane, the body
+///    simply hangs from the grab/root springs.
+///  - Every ConfigurableJoint has anatomical angular limits (X = lateral flexion/extension,
+///    Y = up twist, Z = forward side bend) relative to the snapshot pose; elbows/knees/hips
+///    measure the snapshot flexion so sitting poses can still straighten while no joint can
+///    spin 360 degrees.
+///  - Dragging horizontally drives the leg/arm joints through targetRotation offsets (PD pose
+///    targets) in the sagittal plane, instead of raw torque kicks.
+///  - On release the final pose is kept and the whole skeleton blends smoothly back to the
+///    Idle start pose over RecoverTime with the Animator still suspended, so there is no snap.
 ///
 /// World re-basing: the scene model stays where it is (the camera + host window follow
 /// PetOrigin). Every displayed frame the hips displacement in physics space is converted into
@@ -200,7 +207,7 @@ public class PetRagdollController : MonoBehaviour
         public float jointInertia;  // effective inertia of this bone + descendants about the joint
         public float baseDrive = 1f; // anatomy-based relative stiffness
         public float grabMul = 1f;   // per-drag grab multiplier (set once in BuildRagdoll)
-        public float airFactor = 1f; // relative stiffness while airborne
+        public float relaxFactor = 1f; // relative limb softness so free limbs dangle naturally under gravity
         public Quaternion initWorldRot;
     }
 
@@ -225,10 +232,6 @@ public class PetRagdollController : MonoBehaviour
     private Vector3 _startHipsPos;
     private float _prevFixedDelta;
     private bool _fixedDeltaChanged;
-    private PhysicMaterial _floorMat;
-    private Transform _floorTf;
-    private Vector3 _floor0;
-    private float _floorSurfaceY;
     private float _totalMass;
     private float _forceScale = 1f;
     private float _ruler;
@@ -242,13 +245,26 @@ public class PetRagdollController : MonoBehaviour
     private GUIStyle _overlayStyle;
     private bool _exploded;
 
-    // Drag-walk / airborne state (air updated in FixedUpdate from foot clearance).
+    // Drag-walk state (vertical hanging comes from gravity itself; there is no virtual floor).
     private float _worldPerPixel = 0.002f;
     private Vector3 _stageVel;          // smoothed host travel speed in stage-world units/s
-    private float _airBlend;            // 0 = feet on floor, 1 = lifted clear
     private float _walkPhase;
     private float _walkBlend;
     private bool _poseUpright;
+
+    // Anatomical world axes captured at drag start; joint limits and the sagittal gait use them.
+    private Vector3 _lateralAxis = Vector3.right;
+    private Vector3 _bodyUpAxis = Vector3.up;
+
+    // Post-release pose blend back into Idle (Animator stays disabled while the body recovers).
+    private bool _recovering;
+    private float _recoverElapsed;
+    private float _recoverDuration;
+    private readonly List<Transform> _recoverTransforms = new List<Transform>();
+    private readonly List<Quaternion> _recoverFromRot = new List<Quaternion>();
+    private readonly List<Quaternion> _recoverToRot = new List<Quaternion>();
+    private readonly List<Vector3> _recoverFromPos = new List<Vector3>();
+    private readonly List<Vector3> _recoverToPos = new List<Vector3>();
 
     private const float FixedStep = 0.01f;      // 100 Hz physics while dragging
     private const float GrabMaxAccel = 45f;     // clamp on grab spring acceleration (m/s^2)
@@ -271,9 +287,8 @@ public class PetRagdollController : MonoBehaviour
     public PetBodyPart GrabbedPart { get { return _part; } }
     public string GrabbedBoneLabel { get { return _partBoneLabel; } }
     public float LastGrabError { get { return _lastGrabError; } }
-    public float AirBlend { get { return _airBlend; } }
     public float WalkBlend { get { return _walkBlend; } }
-    public float LiftWorld { get { return 0f; } }
+    public bool Recovering { get { return _recovering; } }
 
     // ---- lifecycle -----------------------------------------------------------------------
 
@@ -310,10 +325,11 @@ public class PetRagdollController : MonoBehaviour
         _startPetOrigin = layout != null ? layout.PetOrigin : Vector2.zero;
         _exploded = false;
         _stageVel = Vector3.zero;
-        _airBlend = 0f;
         _walkPhase = 0f;
         _walkBlend = 0f;
         _poseUpright = true;
+        _lateralAxis = Vector3.right;
+        _bodyUpAxis = Vector3.up;
         float camH = cam.pixelHeight > 0 ? cam.pixelHeight : Mathf.Max(1, Screen.height);
         _worldPerPixel = 2f * cam.orthographicSize / Mathf.Max(1f, camH);
 
@@ -374,6 +390,7 @@ public class PetRagdollController : MonoBehaviour
     public void End()
     {
         if (!_active) return;
+        if (_recovering) { FinishRecovery(true); return; }
         float duration = Mathf.Max(0f, Time.unscaledTime - _startTime);
         float travel = _layout != null ? Vector2.Distance(_layout.PetOrigin, _startPetOrigin) : 0f;
         string summary = "上次：" + PetBodyPartUtil.DisplayName(_part) + "（" +
@@ -381,12 +398,18 @@ public class PetRagdollController : MonoBehaviour
                          duration.ToString("0.0") + "s · 窗口位移 " + Mathf.RoundToInt(travel) + "px";
         LastStatus = summary;
 
-        _active = false;
-        if (activeInstance == this) activeInstance = null;
-
         var rig = _rig;
-        CleanupRagdoll(true);
 
+        // Snapshot the final physics pose while the Animator is still suspended, clean up the
+        // temporary physics, then sample the Idle start pose once and blend the bones back to
+        // it over RecoverTime. The Animator stays disabled during the blend so nothing snaps.
+        BuildRecoverTransforms(rig);
+        CapturePose(_recoverFromRot, _recoverFromPos);
+        CleanupRagdoll(true);
+        _cam = null;
+        _layout = null;
+
+        float recover = Mathf.Clamp(PetRagdollSettings.RecoverTime, 0.1f, 2f);
         if (rig != null)
         {
             var sway = rig.GetComponent<AvatarSwayController>();
@@ -397,16 +420,29 @@ public class PetRagdollController : MonoBehaviour
             if (ac == null) ac = FindObjectOfType<AvatarAnimatorController>();
             if (ac != null) ac.ReturnToIdleAfterRagdoll();
             else rig.Play("Base Layer.Idle", 0, 0f);
+            // Force one Animator evaluation so the Idle start pose can be captured, then put
+            // the ragdoll pose back; the blend below animates from that pose to the Idle one.
+            rig.Update(0f);
+            CapturePose(_recoverToRot, _recoverToPos);
+            rig.enabled = false;
+            RestorePose(_recoverFromRot, _recoverFromPos);
+            _recovering = true;
+            _recoverElapsed = 0f;
+            _recoverDuration = recover;
+            float poseDelta = MaxPoseDelta();
+            Debug.Log("[RagdollDrag] end " + summary + " exploded=" + _exploded +
+                      " recover=" + recover.ToString("0.00") + "s poseDelta=" + poseDelta.ToString("0.0") + "deg");
         }
-
-        Debug.Log("[RagdollDrag] end " + summary + " exploded=" + _exploded);
-        _rig = null;
-        _cam = null;
-        _layout = null;
+        else
+        {
+            FinishRecovery(true);
+            Debug.Log("[RagdollDrag] end " + summary + " exploded=" + _exploded + " recover=instant");
+        }
     }
 
     public void Abort()
     {
+        if (_recovering) { FinishRecovery(true); return; }
         if (_active) End();
     }
 
@@ -414,10 +450,123 @@ public class PetRagdollController : MonoBehaviour
     {
         if (_active)
         {
+            bool wasRecovering = _recovering;
+            _recovering = false;
             _active = false;
             if (activeInstance == this) activeInstance = null;
             CleanupRagdoll(false);
+            if (wasRecovering) ClearRecoverPose();
         }
+    }
+
+    // ---- post-drag blend back to Idle -----------------------------------------------------
+
+    void Update()
+    {
+        if (!_recovering) return;
+        float dt = Mathf.Min(0.1f, Mathf.Max(0f, Time.unscaledDeltaTime));
+        _recoverElapsed += dt;
+        float u = _recoverDuration > 0.0001f ? Mathf.Clamp01(_recoverElapsed / _recoverDuration) : 1f;
+        float t = Mathf.SmoothStep(0f, 1f, u);
+        for (int i = 0; i < _recoverTransforms.Count; i++)
+        {
+            var tr = _recoverTransforms[i];
+            if (tr == null) continue;
+            if (i < _recoverFromRot.Count && i < _recoverToRot.Count)
+                tr.localRotation = Quaternion.Slerp(_recoverFromRot[i], _recoverToRot[i], t);
+            if (i < _recoverFromPos.Count && i < _recoverToPos.Count)
+                tr.localPosition = Vector3.Lerp(_recoverFromPos[i], _recoverToPos[i], t);
+        }
+        if (u >= 1f) FinishRecovery(false);
+    }
+
+    private void BuildRecoverTransforms(Animator rig)
+    {
+        _recoverTransforms.Clear();
+        if (rig == null) return;
+        var all = rig.GetComponentsInChildren<Transform>(true);
+        for (int i = 0; i < all.Length; i++)
+            if (all[i] != null && all[i] != rig.transform) _recoverTransforms.Add(all[i]);
+    }
+
+    private void CapturePose(List<Quaternion> rots, List<Vector3> pos)
+    {
+        rots.Clear();
+        pos.Clear();
+        for (int i = 0; i < _recoverTransforms.Count; i++)
+        {
+            var tr = _recoverTransforms[i];
+            if (tr == null) { rots.Add(Quaternion.identity); pos.Add(Vector3.zero); continue; }
+            rots.Add(tr.localRotation);
+            pos.Add(tr.localPosition);
+        }
+    }
+
+    private void RestorePose(List<Quaternion> rots, List<Vector3> pos)
+    {
+        for (int i = 0; i < _recoverTransforms.Count; i++)
+        {
+            var tr = _recoverTransforms[i];
+            if (tr == null) continue;
+            if (i < rots.Count) tr.localRotation = rots[i];
+            if (i < pos.Count) tr.localPosition = pos[i];
+        }
+    }
+
+    private float MaxPoseDelta()
+    {
+        float max = 0f;
+        int n = Mathf.Min(_recoverFromRot.Count, _recoverToRot.Count);
+        for (int i = 0; i < n && i < _recoverTransforms.Count; i++)
+        {
+            if (_recoverTransforms[i] == null) continue;
+            float a = Quaternion.Angle(_recoverFromRot[i], _recoverToRot[i]);
+            if (a > max) max = a;
+        }
+        return max;
+    }
+
+    private void ClearRecoverPose()
+    {
+        _recoverTransforms.Clear();
+        _recoverFromRot.Clear();
+        _recoverToRot.Clear();
+        _recoverFromPos.Clear();
+        _recoverToPos.Clear();
+        _recoverDuration = 0f;
+        _recoverElapsed = 0f;
+    }
+
+    private void FinishRecovery(bool immediate)
+    {
+        if (!_recovering)
+        {
+            _active = false;
+            if (activeInstance == this) activeInstance = null;
+            ClearRecoverPose();
+            _rig = null;
+            _cam = null;
+            _layout = null;
+            return;
+        }
+        _recovering = false;
+        if (immediate) RestorePose(_recoverToRot, _recoverToPos);
+        var rig = _rig;
+        if (rig != null)
+        {
+            rig.enabled = true;
+            var ac = rig.GetComponent<AvatarAnimatorController>();
+            if (ac == null) ac = FindObjectOfType<AvatarAnimatorController>();
+            if (ac != null) ac.ReturnToIdleAfterRagdoll();
+            else rig.Play("Base Layer.Idle", 0, 0f);
+        }
+        _active = false;
+        if (activeInstance == this) activeInstance = null;
+        ClearRecoverPose();
+        _rig = null;
+        _cam = null;
+        _layout = null;
+        Debug.Log("[RagdollDrag] recover done immediate=" + immediate);
     }
 
     // ---- per-frame update called by PetBodyDragHandle -------------------------------------
@@ -428,7 +577,7 @@ public class PetRagdollController : MonoBehaviour
     /// </summary>
     public void Tick(Vector2 cursorPx)
     {
-        if (!_active) return;
+        if (!_active || _recovering) return;
         _lastCursor = cursorPx;
         if (_hipsRb == null || _grabRb == null) return;
 
@@ -488,28 +637,10 @@ public class PetRagdollController : MonoBehaviour
 
     void FixedUpdate()
     {
-        if (!_active || _hipsRb == null || _grabRb == null) return;
+        if (!_active || _recovering || _hipsRb == null || _grabRb == null) return;
 
-        // The virtual ground represents the desktop, not the host window: in stage space
-        // (which is rebased to follow the window) the floor counter-travels by the total
-        // window displacement, so lifting the pet really leaves the floor behind.
-        if (_floorTf != null && _layout != null)
-        {
-            Vector2 od = _layout.PetOrigin - _startPetOrigin;
-            _floorTf.position = new Vector3(_floor0.x - od.x * _worldPerPixel,
-                _floor0.y + od.y * _worldPerPixel, _floor0.z);
-            _floorSurfaceY = _floorTf.position.y + 0.06f;
-        }
-
-        UpdateWalkAndAir(FixedStep);
+        UpdateWalkAndPose(FixedStep);
         ApplyJointSettings();
-
-        if (_floorMat != null)
-        {
-            float f = PetRagdollSettings.FloorFriction;
-            _floorMat.dynamicFriction = f;
-            _floorMat.staticFriction = f;
-        }
 
         Vector3 target = ComputeWorldTarget(_lastCursor);
         Vector3 grabPoint = _grabRb.position + _grabRb.rotation * _grabLocalPoint;
@@ -594,7 +725,9 @@ public class PetRagdollController : MonoBehaviour
         {
             var b = _bodies[i];
             if (b.joint == null) continue;
-            float factor = b.baseDrive * b.grabMul * Mathf.Lerp(1f, b.airFactor, _airBlend);
+            // Limbs stay relaxed so they hang and settle under gravity; while stepping the drive
+            // is stiffened toward the walk pose targets. Torso stays firm.
+            float factor = b.baseDrive * b.grabMul * Mathf.Lerp(b.relaxFactor, 1f, _walkBlend * 0.45f);
             float omega2 = baseOmega2 * Mathf.Max(0.02f, factor);
             float inertia = b.jointInertia > 0f ? b.jointInertia : b.inertia;
             float spring = inertia * omega2;
@@ -609,28 +742,16 @@ public class PetRagdollController : MonoBehaviour
     }
 
     /// <summary>
-    /// Airborne detection from real foot clearance + procedural drag-walk via joint target
-    /// rotations (smooth PD pose targets, no raw torque kicks). Also computes the hips lean
-    /// target used by the upright assist.
+    /// Procedural drag-walk via joint target rotations (smooth PD pose targets, no raw torque
+    /// kicks), driven by the host travel speed in the sagittal plane. Also computes the hips
+    /// lean target used by the upright assist. No virtual floor exists: gravity alone makes
+    /// the relaxed limbs hang and settle.
     /// </summary>
-    private void UpdateWalkAndAir(float dt)
+    private void UpdateWalkAndPose(float dt)
     {
-        // ---- airborne: real clearance of the lowest foot above the virtual floor -----------
-        float minFootY = float.PositiveInfinity;
-        var lf = FindBody(HumanBodyBones.LeftFoot);
-        var rf = FindBody(HumanBodyBones.RightFoot);
-        if (lf != null && lf.bone != null) minFootY = Mathf.Min(minFootY, lf.bone.position.y - lf.radius);
-        if (rf != null && rf.bone != null) minFootY = Mathf.Min(minFootY, rf.bone.position.y - rf.radius);
-        if (float.IsInfinity(minFootY)) minFootY = _hipsRb != null ? _hipsRb.position.y - _ruler : _floorSurfaceY;
-        float clearance = minFootY - _floorSurfaceY;
-        float airTarget = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.015f, Mathf.Max(0.04f, _ruler * 0.30f), clearance));
-        _airBlend = Mathf.MoveTowards(_airBlend, airTarget, dt * 4f);
-
-        // ---- drag-walk ----------------------------------------------------------------------
         float speedH = Mathf.Abs(_stageVel.x);
         float strength = Mathf.Clamp(PetRagdollSettings.StepStrength, 0f, 2.5f);
-        bool grounded = _airBlend < 0.35f;
-        bool stepping = _poseUpright && grounded && speedH > 0.10f && strength > 0.01f;
+        bool stepping = _poseUpright && speedH > 0.10f && strength > 0.01f;
         if (stepping)
         {
             float stride = Mathf.Max(0.08f, _ruler * 0.62f);
@@ -664,27 +785,31 @@ public class PetRagdollController : MonoBehaviour
             float ampA = WalkArmAmp * intensity;
             float phL = _walkPhase;
             float phR = _walkPhase + Mathf.PI;
+            float swingL = dir * Mathf.Sin(phL);
+            float swingR = dir * Mathf.Sin(phR);
+            // Positive around the anatomical lateral axis swings a leg backward, negative
+            // forward; knee flexion is positive (heel toward the back) while the leg swings
+            // forward so the stepping leg lifts instead of scraping straight through.
             if (!grabLeftLeg)
             {
-                SetJointWorldDelta(HumanBodyBones.LeftUpperLeg, Quaternion.AngleAxis(dir * Mathf.Sin(phL) * ampU, Vector3.forward));
-                SetJointWorldDelta(HumanBodyBones.LeftLowerLeg, Quaternion.AngleAxis(-dir * Mathf.Max(0f, Mathf.Sin(phL)) * ampK, Vector3.forward));
+                SetJointWorldDelta(HumanBodyBones.LeftUpperLeg, Quaternion.AngleAxis(swingL * ampU, _lateralAxis));
+                SetJointWorldDelta(HumanBodyBones.LeftLowerLeg, Quaternion.AngleAxis(Mathf.Max(0f, -swingL) * ampK, _lateralAxis));
             }
             if (!grabRightLeg)
             {
-                SetJointWorldDelta(HumanBodyBones.RightUpperLeg, Quaternion.AngleAxis(dir * Mathf.Sin(phR) * ampU, Vector3.forward));
-                SetJointWorldDelta(HumanBodyBones.RightLowerLeg, Quaternion.AngleAxis(-dir * Mathf.Max(0f, Mathf.Sin(phR)) * ampK, Vector3.forward));
+                SetJointWorldDelta(HumanBodyBones.RightUpperLeg, Quaternion.AngleAxis(swingR * ampU, _lateralAxis));
+                SetJointWorldDelta(HumanBodyBones.RightLowerLeg, Quaternion.AngleAxis(Mathf.Max(0f, -swingR) * ampK, _lateralAxis));
             }
             // Opposite arm swing (left leg forward <-> right arm forward).
             if (!grabRightArm)
-                SetJointWorldDelta(HumanBodyBones.RightUpperArm, Quaternion.AngleAxis(dir * Mathf.Sin(phL) * ampA, Vector3.forward));
+                SetJointWorldDelta(HumanBodyBones.RightUpperArm, Quaternion.AngleAxis(swingL * ampA, _lateralAxis));
             if (!grabLeftArm)
-                SetJointWorldDelta(HumanBodyBones.LeftUpperArm, Quaternion.AngleAxis(-dir * Mathf.Sin(phL) * ampA, Vector3.forward));
+                SetJointWorldDelta(HumanBodyBones.LeftUpperArm, Quaternion.AngleAxis(swingR * ampA, _lateralAxis));
         }
 
         // Hips lean into the drag direction while stepping (kept small).
-        Quaternion lean = Quaternion.AngleAxis(-dir * WalkLeanAmp * intensity, Vector3.forward);
+        Quaternion lean = Quaternion.AngleAxis(-dir * WalkLeanAmp * intensity, _lateralAxis);
         _desiredHipsRot = lean * _rootTargetRot;
-
     }
 
     private void SetJointWorldDelta(HumanBodyBones type, Quaternion worldDelta)
@@ -692,8 +817,104 @@ public class PetRagdollController : MonoBehaviour
         var b = FindBody(type);
         if (b == null || b.joint == null) return;
         // targetRotation (relative to the joint's creation pose) expressed in the bone's local
-        // frame so that the drive rotates the bone by worldDelta around the stage world axis.
+        // frame so that the drive rotates the bone by worldDelta around the anatomical axis.
         b.joint.targetRotation = Quaternion.Inverse(b.initWorldRot) * worldDelta * b.initWorldRot;
+    }
+
+    /// <summary>
+    /// Standard humanoid ragdoll joint limits (degrees). Joint X = anatomical lateral
+    /// (flexion/extension), Y = body up (twist), Z = body forward (side bend / abduction).
+    /// Hinge joints (elbow/knee) and hips measure the snapshot flexion so the anatomical range
+    /// stays reachable from poses like sitting (bent knees) instead of locking the limb.
+    /// </summary>
+    private void ComputeJointLimits(HumanBodyBones type, out float lowX, out float highX, out float limY, out float limZ)
+    {
+        switch (type)
+        {
+            case HumanBodyBones.Spine:
+                lowX = -22f; highX = 25f; limY = 30f; limZ = 18f; return;
+            case HumanBodyBones.Chest:
+                lowX = -18f; highX = 22f; limY = 25f; limZ = 16f; return;
+            case HumanBodyBones.Neck:
+                lowX = -30f; highX = 30f; limY = 40f; limZ = 22f; return;
+            case HumanBodyBones.Head:
+                lowX = -25f; highX = 25f; limY = 35f; limZ = 20f; return;
+            case HumanBodyBones.LeftUpperArm:
+            case HumanBodyBones.RightUpperArm:
+                lowX = -120f; highX = 70f; limY = 60f; limZ = 95f; return;
+            case HumanBodyBones.LeftLowerArm:
+            case HumanBodyBones.RightLowerArm:
+            {
+                float flex = Mathf.Clamp(ElbowFlexAngle(type == HumanBodyBones.LeftLowerArm), 0f, 130f);
+                lowX = -(140f - flex);
+                highX = flex + 12f;
+                limY = 70f; limZ = 12f;
+                return;
+            }
+            case HumanBodyBones.LeftHand:
+            case HumanBodyBones.RightHand:
+                lowX = -60f; highX = 65f; limY = 35f; limZ = 25f; return;
+            case HumanBodyBones.LeftUpperLeg:
+            case HumanBodyBones.RightUpperLeg:
+            {
+                float flex = Mathf.Clamp(HipFlexAngle(type == HumanBodyBones.LeftUpperLeg), 0f, 110f);
+                lowX = -(120f - flex);
+                highX = flex + 30f;
+                limY = 35f; limZ = 50f;
+                return;
+            }
+            case HumanBodyBones.LeftLowerLeg:
+            case HumanBodyBones.RightLowerLeg:
+            {
+                float flex = Mathf.Clamp(KneeFlexAngle(type == HumanBodyBones.LeftLowerLeg), 0f, 130f);
+                lowX = -(flex + 8f);      // straighten (plus a little hyperextension)
+                highX = 135f - flex;      // bend up to 135 deg total
+                limY = 8f; limZ = 6f;
+                return;
+            }
+            case HumanBodyBones.LeftFoot:
+            case HumanBodyBones.RightFoot:
+                lowX = -40f; highX = 35f; limY = 25f; limZ = 20f; return;
+            default:
+                lowX = -30f; highX = 30f; limY = 30f; limZ = 25f; return;
+        }
+    }
+
+    private float ElbowFlexAngle(bool left)
+    {
+        Transform upper = _rig.GetBoneTransform(left ? HumanBodyBones.LeftUpperArm : HumanBodyBones.RightUpperArm);
+        Transform lower = _rig.GetBoneTransform(left ? HumanBodyBones.LeftLowerArm : HumanBodyBones.RightLowerArm);
+        Transform hand = _rig.GetBoneTransform(left ? HumanBodyBones.LeftHand : HumanBodyBones.RightHand);
+        if (upper == null || lower == null || hand == null) return 0f;
+        Vector3 d1 = lower.position - upper.position;
+        Vector3 d2 = hand.position - lower.position;
+        if (d1.sqrMagnitude < 1e-8f || d2.sqrMagnitude < 1e-8f) return 0f;
+        // Forearm flexion swings forward = negative around anatomical right.
+        return -Vector3.SignedAngle(d1, d2, _lateralAxis);
+    }
+
+    private float HipFlexAngle(bool left)
+    {
+        Transform upper = _rig.GetBoneTransform(left ? HumanBodyBones.LeftUpperLeg : HumanBodyBones.RightUpperLeg);
+        Transform lower = _rig.GetBoneTransform(left ? HumanBodyBones.LeftLowerLeg : HumanBodyBones.RightLowerLeg);
+        if (upper == null || lower == null) return 0f;
+        Vector3 thigh = lower.position - upper.position;
+        if (thigh.sqrMagnitude < 1e-8f) return 0f;
+        // Thigh forward (flexion) = negative around anatomical right.
+        return -Vector3.SignedAngle(-_bodyUpAxis, thigh, _lateralAxis);
+    }
+
+    private float KneeFlexAngle(bool left)
+    {
+        Transform upper = _rig.GetBoneTransform(left ? HumanBodyBones.LeftUpperLeg : HumanBodyBones.RightUpperLeg);
+        Transform lower = _rig.GetBoneTransform(left ? HumanBodyBones.LeftLowerLeg : HumanBodyBones.RightLowerLeg);
+        Transform foot = _rig.GetBoneTransform(left ? HumanBodyBones.LeftFoot : HumanBodyBones.RightFoot);
+        if (upper == null || lower == null || foot == null) return 0f;
+        Vector3 thigh = lower.position - upper.position;
+        Vector3 shin = foot.position - lower.position;
+        if (thigh.sqrMagnitude < 1e-8f || shin.sqrMagnitude < 1e-8f) return 0f;
+        // Knee flexion swings the shin backward = positive around anatomical right.
+        return Vector3.SignedAngle(thigh, shin, _lateralAxis);
     }
 
     private Vector3 ComputeWorldTarget(Vector2 cursorPx)
@@ -724,6 +945,29 @@ public class PetRagdollController : MonoBehaviour
         float scale = Mathf.Clamp((_ruler / 0.273f) * (_ruler / 0.273f), 0.25f, 4f);
         _forceScale = scale;
         _totalMass = 0f;
+
+        // Anatomical frame at drag start: up = pelvis→head, right = left shoulder→right
+        // shoulder, both projected orthogonal. Joint limits and sagittal gait use these world
+        // axes converted into each bone's local space, so they do not depend on bone roll.
+        Vector3 bodyUp = headT.position - hipsT.position;
+        if (bodyUp.sqrMagnitude < 1e-8f) bodyUp = _rig.transform.up;
+        bodyUp.Normalize();
+        Vector3 lateral = Vector3.zero;
+        var rArmT = _rig.GetBoneTransform(HumanBodyBones.RightUpperArm);
+        var lArmT = _rig.GetBoneTransform(HumanBodyBones.LeftUpperArm);
+        if (rArmT != null && lArmT != null) lateral = rArmT.position - lArmT.position;
+        if (lateral.sqrMagnitude < 1e-6f)
+        {
+            var rLegT = _rig.GetBoneTransform(HumanBodyBones.RightUpperLeg);
+            var lLegT = _rig.GetBoneTransform(HumanBodyBones.LeftUpperLeg);
+            if (rLegT != null && lLegT != null) lateral = rLegT.position - lLegT.position;
+        }
+        lateral -= bodyUp * Vector3.Dot(lateral, bodyUp);
+        if (lateral.sqrMagnitude < 1e-6f) lateral = Vector3.Cross(bodyUp, _rig.transform.forward);
+        if (lateral.sqrMagnitude < 1e-6f) lateral = Vector3.Cross(bodyUp, Vector3.forward);
+        lateral.Normalize();
+        _lateralAxis = lateral;
+        _bodyUpAxis = bodyUp;
 
         // Order matters: parent before child. baseDrive = anatomy stiffness factor; all joint
         // springs are multiplied by body inertia inside ApplyJointSettings.
@@ -782,14 +1026,26 @@ public class PetRagdollController : MonoBehaviour
             joint.autoConfigureConnectedAnchor = false;
             joint.anchor = Vector3.zero;
             joint.connectedAnchor = b.parent.bone.InverseTransformPoint(b.bone.position);
-            joint.axis = Vector3.right;
-            joint.secondaryAxis = Vector3.up;
+            // X = anatomical lateral (flexion/extension), Y = up (twist), Z = forward (side).
+            Vector3 lx = b.bone.InverseTransformDirection(_lateralAxis);
+            Vector3 ly = b.bone.InverseTransformDirection(_bodyUpAxis);
+            if (lx.sqrMagnitude < 1e-8f) lx = Vector3.right; else lx.Normalize();
+            ly -= lx * Vector3.Dot(ly, lx);
+            if (ly.sqrMagnitude < 1e-8f) ly = Vector3.up; else ly.Normalize();
+            joint.axis = lx;
+            joint.secondaryAxis = ly;
             joint.xMotion = ConfigurableJointMotion.Locked;
             joint.yMotion = ConfigurableJointMotion.Locked;
             joint.zMotion = ConfigurableJointMotion.Locked;
-            joint.angularXMotion = ConfigurableJointMotion.Free;
-            joint.angularYMotion = ConfigurableJointMotion.Free;
-            joint.angularZMotion = ConfigurableJointMotion.Free;
+            float lowX, highX, limY, limZ;
+            ComputeJointLimits(b.type, out lowX, out highX, out limY, out limZ);
+            joint.angularXMotion = ConfigurableJointMotion.Limited;
+            joint.angularYMotion = ConfigurableJointMotion.Limited;
+            joint.angularZMotion = ConfigurableJointMotion.Limited;
+            joint.lowAngularXLimit = new SoftJointLimit { limit = lowX };
+            joint.highAngularXLimit = new SoftJointLimit { limit = highX };
+            joint.angularYLimit = new SoftJointLimit { limit = limY };
+            joint.angularZLimit = new SoftJointLimit { limit = limZ };
             joint.rotationDriveMode = RotationDriveMode.Slerp;
             joint.targetRotation = Quaternion.identity;
             joint.enableCollision = false;
@@ -808,35 +1064,6 @@ public class PetRagdollController : MonoBehaviour
             for (int p = 0; p < _preexistingColliders.Count; p++)
                 if (_preexistingColliders[p] != null) Physics.IgnoreCollision(ci, _preexistingColliders[p], true);
         }
-
-        // Virtual floor at the lowest point of the starting pose. It stays fixed in stage space
-        // (the rebase moves the body, not the floor), so lifting the cursor really lifts the
-        // feet off the ground and lowering brings them back to the floor.
-        float floorY = float.PositiveInfinity;
-        for (int i = 0; i < _bodies.Count; i++)
-        {
-            var b = _bodies[i];
-            if (b.bone != null) floorY = Mathf.Min(floorY, b.bone.position.y - b.radius);
-        }
-        if (float.IsInfinity(floorY)) floorY = hipsBody.bone.position.y - _ruler;
-        _floorSurfaceY = floorY;
-
-        _floorMat = new PhysicMaterial("PetRagdollFloorMat");
-        _floorMat.dynamicFriction = PetRagdollSettings.FloorFriction;
-        _floorMat.staticFriction = PetRagdollSettings.FloorFriction;
-        _floorMat.bounciness = 0f;
-        _floorMat.frictionCombine = PhysicMaterialCombine.Average;
-        _floorMat.bounceCombine = PhysicMaterialCombine.Minimum;
-
-        var floorGo = new GameObject("PetRagdollFloor");
-        floorGo.transform.position = new Vector3(hipsBody.bone.position.x, floorY - 0.06f, hipsBody.bone.position.z);
-        _floorTf = floorGo.transform;
-        _floor0 = floorGo.transform.position;
-        var floorBox = floorGo.AddComponent<BoxCollider>();
-        floorBox.size = new Vector3(60f, 0.12f, 20f);
-        floorBox.material = _floorMat;
-        _tempObjects.Add(floorGo);
-        _colliders.Add(floorBox);
 
         _grabPlaneDepth = Vector3.Dot(grabWorldPoint - _cam.transform.position, _cam.transform.forward);
         _grabLocalPoint = _grabRb.transform.InverseTransformPoint(grabWorldPoint);
@@ -1025,25 +1252,25 @@ public class PetRagdollController : MonoBehaviour
         _colliders.Add(col);
         _totalMass += rb.mass;
 
-        float airFactor;
+        float relaxFactor;
         switch (type)
         {
             case HumanBodyBones.Hips:
             case HumanBodyBones.Spine:
-            case HumanBodyBones.Chest: airFactor = 1f; break;
+            case HumanBodyBones.Chest: relaxFactor = 1f; break;
             case HumanBodyBones.Neck:
-            case HumanBodyBones.Head: airFactor = 0.85f; break;
+            case HumanBodyBones.Head: relaxFactor = 0.85f; break;
             case HumanBodyBones.LeftUpperArm:
-            case HumanBodyBones.RightUpperArm: airFactor = 0.45f; break;
+            case HumanBodyBones.RightUpperArm: relaxFactor = 0.45f; break;
             case HumanBodyBones.LeftLowerArm:
-            case HumanBodyBones.RightLowerArm: airFactor = 0.40f; break;
+            case HumanBodyBones.RightLowerArm: relaxFactor = 0.40f; break;
             case HumanBodyBones.LeftHand:
-            case HumanBodyBones.RightHand: airFactor = 0.55f; break;
+            case HumanBodyBones.RightHand: relaxFactor = 0.55f; break;
             case HumanBodyBones.LeftUpperLeg:
-            case HumanBodyBones.RightUpperLeg: airFactor = 0.42f; break;
+            case HumanBodyBones.RightUpperLeg: relaxFactor = 0.42f; break;
             case HumanBodyBones.LeftLowerLeg:
-            case HumanBodyBones.RightLowerLeg: airFactor = 0.38f; break;
-            default: airFactor = 0.45f; break; // feet
+            case HumanBodyBones.RightLowerLeg: relaxFactor = 0.38f; break;
+            default: relaxFactor = 0.45f; break; // feet
         }
 
         var body = new Body
@@ -1059,7 +1286,7 @@ public class PetRagdollController : MonoBehaviour
             inertia = inertia,
             baseDrive = baseDrive,
             grabMul = 1f,
-            airFactor = airFactor,
+            relaxFactor = relaxFactor,
             initWorldRot = bone.rotation
         };
         _bodies.Add(body);
@@ -1123,6 +1350,7 @@ public class PetRagdollController : MonoBehaviour
             var c = cols[i];
             if (c != null && c.gameObject.name.StartsWith("RagCol_")) DestroyImmediate(c.gameObject);
         }
+        // Legacy cleanup: old builds created a PetRagdollFloor object; remove any stragglers.
         var floor = GameObject.Find("PetRagdollFloor");
         if (floor != null) DestroyImmediate(floor);
     }
@@ -1163,11 +1391,6 @@ public class PetRagdollController : MonoBehaviour
             go.SetActive(false);
             if (immediate) DestroyImmediate(go); else Destroy(go);
         }
-        if (_floorMat != null)
-        {
-            if (immediate) DestroyImmediate(_floorMat); else Destroy(_floorMat);
-            _floorMat = null;
-        }
         if (_fixedDeltaChanged)
         {
             Time.fixedDeltaTime = _prevFixedDelta;
@@ -1180,9 +1403,7 @@ public class PetRagdollController : MonoBehaviour
         _tempObjects.Clear();
         _hipsRb = null;
         _grabRb = null;
-        _floorTf = null;
         _totalMass = 0f;
-        _airBlend = 0f;
         _stageVel = Vector3.zero;
         _walkPhase = 0f;
         _walkBlend = 0f;
@@ -1196,7 +1417,7 @@ public class PetRagdollController : MonoBehaviour
 
     void OnGUI()
     {
-        if (!_active || !PetRagdollSettings.ShowDebugOverlay) return;
+        if (!_active || _recovering || !PetRagdollSettings.ShowDebugOverlay) return;
         if (_overlayStyle == null)
         {
             _overlayStyle = new GUIStyle(GUI.skin.box);
@@ -1210,9 +1431,10 @@ public class PetRagdollController : MonoBehaviour
                       PetRagdollSettings.JointSpring.ToString("0") + "   grab " +
                       PetRagdollSettings.GrabSpring.ToString("0") + "   root " +
                       PetRagdollSettings.RootSpring.ToString("0") + "\n" +
-                      "air " + _airBlend.ToString("0.00") + "  tilt " + _tiltDeg.ToString("0") +
+                      "tilt " + _tiltDeg.ToString("0") +
                       "deg  walk " + _walkBlend.ToString("0.00") + "  step " +
-                      PetRagdollSettings.StepStrength.ToString("0.00");
+                      PetRagdollSettings.StepStrength.ToString("0.00") +
+                      "  limits on";
         float gx = Mathf.Clamp(_lastCursor.x + 18f, 4f, Mathf.Max(4f, Screen.width - 360f));
         float gy = Mathf.Clamp(Screen.height - _lastCursor.y - 72f, 4f, Mathf.Max(4f, Screen.height - 78f));
         GUI.Box(new Rect(gx, gy, 356f, 66f), text, _overlayStyle);

@@ -116,6 +116,12 @@ public class PetWindowLayout : MonoBehaviour
     private float shownRepairUntil;
     private float shownRepairStepAt;
     private int shownRepairStep;
+    // Windows rescales a PerMonitorV2 window when it crosses between monitors with different
+    // DPI (e.g. 150% primary -> 125% secondary = x5/6). WM_DPICHANGED is swallowed in the
+    // WndProc hook to stop the suggested-rect flicker, but the native client then disagrees
+    // with Unity's Screen/swapchain until we re-assert the fixed physical host rect, which
+    // emits a WM_SIZE and lets Unity rebuild its surface.
+    private bool dpiResizePending;
 
     // Vertical correction applied to the character on screen only, in desktop pixels, positive =
     // down. A pose is authored around the rig's own origin, not around the pet rectangle: the
@@ -430,7 +436,7 @@ public class PetWindowLayout : MonoBehaviour
     /// </summary>
     private static Rect VirtualDesktop()
     {
-        var rects = PetMonitorInfo.Rects();
+        var rects = PetMonitorInfo.Win32Rects();
         if (rects.Count == 0)
             return new Rect(0f, 0f, Mathf.Max(1f, Display.main.systemWidth), Mathf.Max(1f, Display.main.systemHeight));
         Rect r = rects[0];
@@ -463,7 +469,7 @@ public class PetWindowLayout : MonoBehaviour
 
     private void KeepPetOnScreen()
     {
-        var rects = PetMonitorInfo.Rects();
+        var rects = PetMonitorInfo.Win32Rects();
         if (rects.Count == 0) return;
         const float minVisible = 60f;
         foreach (var r in rects)
@@ -486,7 +492,7 @@ public class PetWindowLayout : MonoBehaviour
     {
         if (monitorCache == null || Time.unscaledTime >= monitorCacheAt)
         {
-            monitorCache = PetMonitorInfo.Rects().ToArray();
+            monitorCache = PetMonitorInfo.Win32Rects().ToArray();
             monitorCacheAt = Time.unscaledTime + 1f;
         }
         return monitorCache;
@@ -541,7 +547,7 @@ public class PetWindowLayout : MonoBehaviour
 
     private static Rect NearestMonitor(Vector2 point)
     {
-        var rects = PetMonitorInfo.Rects();
+        var rects = PetMonitorInfo.Win32Rects();
         if (rects.Count == 0)
             return new Rect(0f, 0f, Mathf.Max(1f, Display.main.systemWidth), Mathf.Max(1f, Display.main.systemHeight));
         Rect best = rects[0];
@@ -583,6 +589,21 @@ public class PetWindowLayout : MonoBehaviour
         {
             if (Time.unscaledTime <= rearmUntil) PetWindowAlphaFix.ReapplyNow(true);
             else rearmUntil = 0f;
+        }
+        if (dpiResizePending && PetVisibility.IsVisible)
+        {
+            dpiResizePending = false;
+            // Windows rescaled the native client across monitors with different DPI while
+            // WM_DPICHANGED was swallowed. Re-assert the exact physical host rect so Unity
+            // receives a WM_SIZE and rebuilds Screen/swapchain at the same size the camera uses.
+            ApplyHostRect(true);
+            PetWindowAlphaFix.ReapplyNow(true, true);
+            frameNextAt = 0f;
+            RefreshFrame();
+            ApplyView();
+            rearmUntil = Time.unscaledTime + 0.3f;
+            Debug.Log("[PetWindowLayout] restored physical host after DPI crossing: " +
+                      hostPos + " " + hostSize + " screen=" + Screen.width + "x" + Screen.height);
         }
         if (shownRepairUntil > 0f) StepShownRepair();
 
@@ -632,11 +653,12 @@ public class PetWindowLayout : MonoBehaviour
     /// </summary>
     public void OnDpiChangedAbsorbed(IntPtr wParam)
     {
+        dpiResizePending = true;
         if (Time.unscaledTime < dpiLogAt) return;
         dpiLogAt = Time.unscaledTime + 1f;
         int dpi = (int)(wParam.ToInt64() & 0xFFFF);
         Debug.Log("[PetWindowLayout] absorbed WM_DPICHANGED dpi=" + dpi +
-                  " (kept host " + hostPos + " " + hostSize + ", no resize)" +
+                  " (restoring fixed host " + hostPos + " " + hostSize + ")" +
                   " screen=" + Screen.width + "x" + Screen.height);
     }
 
@@ -713,7 +735,11 @@ public class PetWindowLayout : MonoBehaviour
         shownRepairUntil = Time.unscaledTime + 3f;
         shownRepairStep = 0;
         shownRepairStepAt = Time.unscaledTime;
+        // SyncHost is a no-op when SyncHostLogical already cached the target rect; a real
+        // SetWindowPos here (while visible) is what makes Unity emit WM_SIZE and adopt it.
+        bool wasDeferred = pendingShownResize;
         SyncHost();
+        if (wasDeferred) ApplyHostRect(true);
         frameNextAt = 0f;
         RefreshFrame();
         ApplyView();

@@ -45,6 +45,39 @@ internal static class PetMonitorInfo
         }
     }
 
+    /// <summary>
+    /// Virtual-desktop monitor rectangles in Win32 physical pixels (origin top-left, Y down),
+    /// the same coordinate system used by hostPos/hostSize and Win32 SetWindowPos.
+    /// PetSplashHost uses EnumDisplayMonitors directly; PetWindowLayout must query the exact
+    /// same API so a mixed-DPI multi-monitor startup never places the splash host on a
+    /// different monitor than the compact host (a cross-DPI move rescales the window by the
+    /// DPI ratio while Unity's Screen/swapchain stays at the old size).
+    /// </summary>
+    public static List<Rect> Win32Rects()
+    {
+        var rects = new List<Rect>();
+        EnumWin32Proc cb = delegate(IntPtr hMonitor, IntPtr hdc, ref Win32Rect r, IntPtr data)
+        {
+            if (r.Right > r.Left && r.Bottom > r.Top)
+                rects.Add(new Rect(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top));
+            return true;
+        };
+        try { EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, cb, IntPtr.Zero); }
+        catch (System.Exception e)
+        {
+            Debug.LogWarning("[PetMonitorInfo] EnumDisplayMonitors failed: " + e.Message);
+        }
+        return rects;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Win32Rect { public int Left, Top, Right, Bottom; }
+
+    private delegate bool EnumWin32Proc(IntPtr hMonitor, IntPtr hdc, ref Win32Rect r, IntPtr data);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, EnumWin32Proc cb, IntPtr data);
+
     /// <summary>Virtual-desktop monitor rectangles in the plugin's own coordinate system.</summary>
     public static List<Rect> Rects()
     {

@@ -99,7 +99,7 @@ public class PetWindowZoom : MonoBehaviour
 
     private static Rect NearestMonitor(Vector2 point)
     {
-        var rects = PetMonitorInfo.Rects();
+        var rects = PetMonitorInfo.Win32Rects();
         if (rects.Count == 0)
             return new Rect(0f, 0f, Mathf.Max(1f, Display.main.systemWidth),
                             Mathf.Max(1f, Display.main.systemHeight));

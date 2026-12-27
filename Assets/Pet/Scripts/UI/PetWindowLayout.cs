@@ -1114,9 +1114,11 @@ public class PetWindowLayout : MonoBehaviour
         // instead makes the saved pet rectangle authoritative: the character fills it, zoom
         // multiplies it, and a different VRM avatar lands at the same size.
         var model = CurrentModel();
-        if (model != measuredModel)
+        if (model != null && model != measuredModel)
         {
             // A freshly loaded avatar: re-measure its height and its bounds offset.
+            // Only when a model actually exists: a transient null must not wipe the locked
+            // height/offset (that fallback shrank the character while the Animator was paused).
             measuredModel = model;
             modelUnits = 0f;
             bboxMeasured = false;
@@ -1555,9 +1557,16 @@ public class PetWindowLayout : MonoBehaviour
         int mask = LayerMask.GetMask("Model");
         if (mask == 0) mask = 1 << 10;
         Animator fallback = null;
+        // During a ragdoll drag the controller temporarily disables the Animator so it stops
+        // overwriting the physics pose. The rig is still the visible pet: if we ignored it here
+        // the layout would treat the model as missing, drop the measured height and fall back to
+        // baseOrtho - which shrank and un-centred the character for the whole drag.
+        bool allowRagdollDisabled = PetRagdollController.Active;
         foreach (var a in FindObjectsOfType<Animator>())
         {
-            if (a == null || !a.isActiveAndEnabled || !a.isHuman) continue;
+            if (a == null || !a.isHuman) continue;
+            if (!a.isActiveAndEnabled &&
+                !(allowRagdollDisabled && a.enabled == false && a.gameObject.activeInHierarchy)) continue;
             if (((1 << a.gameObject.layer) & mask) != 0) return a;
             if (fallback == null) fallback = a;
         }

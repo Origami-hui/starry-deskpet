@@ -109,7 +109,18 @@ public class PetBodyDragHandle : MonoBehaviour, IBeginDragHandler, IDragHandler,
             {
                 ragdoll = PetRagdollController.Ensure(rig);
                 string err = "";
-                if (ragdoll != null && ragdoll.Begin(rig, cam, PetWindowLayout.Instance, part, bone, world, cursorPx, out err))
+                bool began = false;
+                try
+                {
+                    began = ragdoll != null &&
+                            ragdoll.Begin(rig, cam, PetWindowLayout.Instance, part, bone, world, cursorPx, out err);
+                }
+                catch (System.Exception ex)
+                {
+                    err = ex.Message;
+                    Debug.LogException(ex);
+                }
+                if (began)
                 {
                     ragdollStarted = true;
                     ragdollDragging = true;

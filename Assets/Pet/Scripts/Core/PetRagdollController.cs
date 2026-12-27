@@ -228,7 +228,9 @@ public class PetRagdollController : MonoBehaviour
         Transform grabBone, Vector3 grabWorldPoint, Vector2 cursorPx, out string error)
     {
         error = "";
-        if (_active) { error = "already active"; return false; }
+        if (activeInstance != null && activeInstance != this && activeInstance._active)
+            activeInstance.Abort();
+        if (_active) Abort();
         if (rig == null || cam == null) { error = "缺少 Animator 或相机"; return false; }
         if (!rig.isHuman)
         {
@@ -247,6 +249,8 @@ public class PetRagdollController : MonoBehaviour
         _cam = cam;
         _layout = layout;
         _part = part;
+        _partBoneLabel = "";
+        _lastGrabError = 0f;
         _lastCursor = cursorPx;
         _startTime = Time.unscaledTime;
         _startPetOrigin = layout != null ? layout.PetOrigin : Vector2.zero;
@@ -257,6 +261,10 @@ public class PetRagdollController : MonoBehaviour
         var motion = GetComponent<EmotionMotionPlayer>();
         if (motion == null) motion = FindObjectOfType<EmotionMotionPlayer>();
         if (motion != null && motion.IsPlaying) motion.CancelForBasePose();
+
+        // Self-heal: a previous interrupted drag may have left joint/rigidbody/collider
+        // components on the bones. Clear them before measuring pre-existing colliders.
+        if (rig != null) PurgeLeftoverPhysics(rig);
 
         // Collect pre-existing colliders before adding any: the baked model's oversized
         // BoxCollider (on the model root itself) must not fight the ragdoll limbs. Do NOT filter
@@ -270,7 +278,20 @@ public class PetRagdollController : MonoBehaviour
         _active = true;
         rig.enabled = false;
 
-        bool ok = BuildRagdoll(part, grabBone, grabWorldPoint, cursorPx, out error);
+        bool ok;
+        try
+        {
+            ok = BuildRagdoll(part, grabBone, grabWorldPoint, cursorPx, out error);
+        }
+        catch (System.Exception ex)
+        {
+            // Never let a half-built ragdoll leave the rig frozen with the Animator disabled and
+            // the controller stuck "active": roll everything back and let the drag fall back to
+            // the normal window carry.
+            error = "布娃娃构建异常: " + ex.Message;
+            Debug.LogException(ex);
+            ok = false;
+        }
         if (!ok)
         {
             _active = false;
@@ -307,7 +328,7 @@ public class PetRagdollController : MonoBehaviour
         if (activeInstance == this) activeInstance = null;
 
         var rig = _rig;
-        CleanupRagdoll();
+        CleanupRagdoll(true);
 
         if (rig != null)
         {
@@ -338,7 +359,7 @@ public class PetRagdollController : MonoBehaviour
         {
             _active = false;
             if (activeInstance == this) activeInstance = null;
-            CleanupRagdoll();
+            CleanupRagdoll(false);
         }
     }
 
@@ -427,6 +448,12 @@ public class PetRagdollController : MonoBehaviour
                 var rb = _bodies[i].rb;
                 if (rb != null) rb.AddForce(g * rb.mass, ForceMode.Force);
             }
+            // Feed-forward the whole-body weight back onto the hips. The limbs still fall and
+            // settle against the floor, but the root spring no longer has to carry 18 kg of
+            // static load: without this the body sagged ~0.27 m at rootSpring=650, and since
+            // the rebase turns root motion into host-window motion a purely horizontal drag
+            // also slid the window ~130 px DOWN on screen.
+            _hipsRb.AddForce(-g * _totalMass, ForceMode.Force);
         }
 
         // 1) The exact grabbed point is pulled toward the cursor: the grabbed limb moves first.
@@ -841,39 +868,71 @@ public class PetRagdollController : MonoBehaviour
         return null;
     }
 
-    private void CleanupRagdoll()
+    private void PurgeLeftoverPhysics(Animator rig)
     {
+        // Joints first, then the rigidbodies they depend on (removing a configurable joint's
+        // rigidbody while the joint is still attached is rejected by Unity).
+        var joints = rig.GetComponentsInChildren<Joint>(true);
+        for (int i = joints.Length - 1; i >= 0; i--)
+            if (joints[i] != null) DestroyImmediate(joints[i]);
+        var rbs = rig.GetComponentsInChildren<Rigidbody>(true);
+        for (int i = rbs.Length - 1; i >= 0; i--)
+            if (rbs[i] != null) DestroyImmediate(rbs[i]);
+
+        var cols = FindObjectsOfType<Collider>();
+        for (int i = 0; i < cols.Length; i++)
+        {
+            var c = cols[i];
+            if (c != null && c.gameObject.name.StartsWith("RagCol_")) DestroyImmediate(c.gameObject);
+        }
+        var floor = GameObject.Find("PetRagdollFloor");
+        if (floor != null) DestroyImmediate(floor);
+    }
+
+    private void CleanupRagdoll(bool immediate = true)
+    {
+        // Order matters: each ConfigurableJoint references its body's Rigidbody. Destroy() is
+        // deferred to the end of the frame, and Unity processed the Rigidbody removals while
+        // the joints still existed ("Can't remove Rigidbody because ConfigurableJoint depends
+        // on it"), leaving 16 orphan rigidbodies on the bones. The next drag's
+        // AddComponent<Rigidbody>() then returned null -> NullReferenceException. Remove joints
+        // first, synchronously for drag ends so a re-drag in the same session starts clean.
         for (int i = 0; i < _bodies.Count; i++)
         {
             var b = _bodies[i];
+            if (b.joint != null)
+            {
+                b.joint.connectedBody = null;
+                if (immediate) DestroyImmediate(b.joint); else Destroy(b.joint);
+                b.joint = null;
+            }
             if (b.rb != null)
             {
                 b.rb.velocity = Vector3.zero;
                 b.rb.angularVelocity = Vector3.zero;
                 b.rb.isKinematic = true;
                 b.rb.detectCollisions = false;
+                if (immediate) DestroyImmediate(b.rb); else Destroy(b.rb);
+                b.rb = null;
             }
         }
-        for (int i = 0; i < _colliders.Count; i++)
-            if (_colliders[i] != null) _colliders[i].enabled = false;
+        // Defensive: anything tracked in _tempComponents that was neither joint nor rigidbody.
         for (int i = 0; i < _tempComponents.Count; i++)
         {
             var c = _tempComponents[i];
             if (c == null) continue;
-            // Joint is a plain Component (no enabled flag); Destroy is deferred to end of frame,
-            // and the rigidbodies are already kinematic with collisions off above.
-            Destroy(c);
+            if (immediate) DestroyImmediate(c); else Destroy(c);
         }
         for (int i = 0; i < _tempObjects.Count; i++)
         {
             var go = _tempObjects[i];
             if (go == null) continue;
             go.SetActive(false);
-            Destroy(go);
+            if (immediate) DestroyImmediate(go); else Destroy(go);
         }
         if (_floorMat != null)
         {
-            Destroy(_floorMat);
+            if (immediate) DestroyImmediate(_floorMat); else Destroy(_floorMat);
             _floorMat = null;
         }
         if (_fixedDeltaChanged)
@@ -889,6 +948,8 @@ public class PetRagdollController : MonoBehaviour
         _hipsRb = null;
         _grabRb = null;
         _totalMass = 0f;
+        _partBoneLabel = "";
+        _lastGrabError = 0f;
     }
 
     // ---- debug overlay --------------------------------------------------------------------

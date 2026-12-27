@@ -342,7 +342,7 @@ public class PetDshRuntime : IDisposable
             sb.AppendLine("- id: llm-pi-ai");
             sb.AppendLine("  config:");
             sb.AppendLine("    providers:");
-            sb.Append("      ").AppendLine(route);
+            sb.Append("      ").Append(route).AppendLine(":");
             sb.Append("        displayName: ").AppendLine(YamlQuote(LlmProviderConfig.DisplayName(id)));
             sb.Append("        apiKeyEnv: ").AppendLine(DshProviderKeyEnv);
             sb.AppendLine("        api: openai-completions");
@@ -355,7 +355,7 @@ public class PetDshRuntime : IDisposable
             // to 64k); 4k completion tokens keeps requests acceptable across vendors.
             sb.AppendLine("            contextWindow: 128000");
             sb.AppendLine("            maxTokens: 4096");
-            File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+            File.WriteAllText(path, sb.ToString().Replace("\r\n", "\n"), new UTF8Encoding(false));
             Debug.Log("[DshRuntime] third-party LLM route written: " + route + " -> " + url + " model=" + mdl);
             return path;
         }

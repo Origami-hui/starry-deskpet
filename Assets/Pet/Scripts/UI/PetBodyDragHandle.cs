@@ -230,7 +230,14 @@ public class PetBodyDragHandle : MonoBehaviour, IBeginDragHandler, IDragHandler,
 
     public void PinAt(Vector2 origin)
     {
-        if (ragdollDragging) EndDragging();
+        if (ragdollDragging)
+        {
+            EndDragging();
+            // Edge cling/other pins take over immediately: finish the ragdoll recovery at once
+            // (Idle pose + Animator enabled) instead of blending for RecoverTime while the
+            // cling clip is already expected to play.
+            if (ragdoll != null) ragdoll.Abort();
+        }
         pinned = true;
         pinnedOrigin = origin;
         dragTarget = origin;

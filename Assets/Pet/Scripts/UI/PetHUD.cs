@@ -399,13 +399,14 @@ public class PetHUD : MonoBehaviour
         Quaternion hipsRot0S = diagHips != null ? diagHips.rotation : Quaternion.identity;
         var diagChestS = rigS.GetBoneTransform(HumanBodyBones.Chest);
         var diagHeadS = rigS.GetBoneTransform(HumanBodyBones.Head);
-        Vector3 torsoUp0S = diagHead != null && diagHips != null
-            ? (diagHead.position - diagHips.position).normalized : Vector3.up;
+        Vector3 torsoUp0S = diagChestS != null && diagHips != null
+            ? (diagChestS.position - diagHips.position).normalized : Vector3.up;
         Quaternion chestRot0S = diagChestS != null ? diagChestS.rotation : Quaternion.identity;
         Quaternion headRot0S = diagHeadS != null ? diagHeadS.rotation : Quaternion.identity;
         float maxTorsoBendS = 0f, maxChestRotS = 0f, maxHeadRotS = 0f;
         float maxTiltS = 0f, maxAngVelS = 0f, maxLinVelS = 0f, maxTiltAtS = 0f;
         float maxHipsFromRootS = 0f, maxDesiredAngleS = 0f, maxGrabAccelS = 0f;
+        float maxLookYawS = 0f, maxLookPitchS = 0f, maxKneeS = 0f;
         string poseStartS = RagdollPoseDiag(rigS, "start");
         float tS = 0f, durS = 1.25f, worstErrS = 0f, maxWalkS = 0f;
         string poseGroundS = "", poseAirS = "";
@@ -444,15 +445,24 @@ public class PetHUD : MonoBehaviour
                     maxLinVelS = Mathf.Max(maxLinVelS, hrbS.velocity.magnitude);
                 }
             }
-            if (diagHead != null && diagHips != null)
-                maxTorsoBendS = Mathf.Max(maxTorsoBendS, Vector3.Angle(torsoUp0S, diagHead.position - diagHips.position));
+            if (diagHead != null && diagHips != null && diagChestS != null)
+                maxTorsoBendS = Mathf.Max(maxTorsoBendS, Vector3.Angle(torsoUp0S, diagChestS.position - diagHips.position));
             if (diagChestS != null)
                 maxChestRotS = Mathf.Max(maxChestRotS, Quaternion.Angle(chestRot0S, diagChestS.rotation));
             if (diagHeadS != null)
-                maxHeadRotS = Mathf.Max(maxHeadRotS, Quaternion.Angle(headRot0S, diagHeadS.rotation));
+            {
+                // Head transform carries the visual gaze turn between physics steps; measure
+                // the physics pose from its Rigidbody so headRot reflects real torso lean only.
+                var hrS = diagHeadS.GetComponent<Rigidbody>();
+                Quaternion headNowS = hrS != null ? hrS.rotation : diagHeadS.rotation;
+                maxHeadRotS = Mathf.Max(maxHeadRotS, Quaternion.Angle(headRot0S, headNowS));
+            }
             maxHipsFromRootS = Mathf.Max(maxHipsFromRootS, ctrlS.HipsTiltFromRoot);
             maxDesiredAngleS = Mathf.Max(maxDesiredAngleS, ctrlS.DesiredHipsAngle);
             maxGrabAccelS = Mathf.Max(maxGrabAccelS, ctrlS.GrabSpringAccel);
+            maxLookYawS = Mathf.Max(maxLookYawS, Mathf.Abs(ctrlS.LookYawDeg));
+            maxLookPitchS = Mathf.Max(maxLookPitchS, Mathf.Abs(ctrlS.LookPitchDeg));
+            maxKneeS = Mathf.Max(maxKneeS, ctrlS.KneeBendDeg);
             yield return null;
         }
         Debug.Log("[SelfTestRagdoll] pose " + poseStartS + " | " + poseGroundS + " | " + poseAirS +
@@ -483,6 +493,9 @@ public class PetHUD : MonoBehaviour
                   " hipsFromRoot=" + maxHipsFromRootS.ToString("0.0") +
                   " desiredAngle=" + maxDesiredAngleS.ToString("0.0") +
                   " maxGrabAccel=" + maxGrabAccelS.ToString("0.0") +
+                  " lookYaw=" + maxLookYawS.ToString("0.0") +
+                  " lookPitch=" + maxLookPitchS.ToString("0.0") +
+                  " kneeBend=" + maxKneeS.ToString("0.0") +
                   " status=" + statusS);
 
         // Scenario 2: drag by the left hand horizontally (the thrash case).
@@ -507,11 +520,12 @@ public class PetHUD : MonoBehaviour
                     Quaternion hRot0 = hHips.rotation;
                     var hHeadT = rigS.GetBoneTransform(HumanBodyBones.Head);
                     var hChestT = rigS.GetBoneTransform(HumanBodyBones.Chest);
-                    Vector3 hTorso0 = hHeadT != null ? (hHeadT.position - hHips.position).normalized : Vector3.up;
+                    Vector3 hTorso0 = hChestT != null ? (hChestT.position - hHips.position).normalized : Vector3.up;
                     Quaternion hChest0 = hChestT != null ? hChestT.rotation : Quaternion.identity;
                     Quaternion hHead0 = hHeadT != null ? hHeadT.rotation : Quaternion.identity;
                     float hT = 0f, hDur = 0.75f, hWorst = 0f, hTilt = 0f, hAng = 0f, hLin = 0f;
                     float hTorsoBend = 0f, hChestRot = 0f, hHeadRot = 0f;
+                    float hLookYaw = 0f, hLookPitch = 0f, hKnee = 0f;
                     while (hT < hDur)
                     {
                         hT += Time.deltaTime;
@@ -530,12 +544,19 @@ public class PetHUD : MonoBehaviour
                                 hLin = Mathf.Max(hLin, hrb.velocity.magnitude);
                             }
                         }
-                        if (hHeadT != null && hHips != null)
-                            hTorsoBend = Mathf.Max(hTorsoBend, Vector3.Angle(hTorso0, hHeadT.position - hHips.position));
+                        if (hChestT != null && hHips != null)
+                            hTorsoBend = Mathf.Max(hTorsoBend, Vector3.Angle(hTorso0, hChestT.position - hHips.position));
                         if (hChestT != null)
                             hChestRot = Mathf.Max(hChestRot, Quaternion.Angle(hChest0, hChestT.rotation));
                         if (hHeadT != null)
-                            hHeadRot = Mathf.Max(hHeadRot, Quaternion.Angle(hHead0, hHeadT.rotation));
+                        {
+                            var hhr = hHeadT.GetComponent<Rigidbody>();
+                            Quaternion hNow = hhr != null ? hhr.rotation : hHeadT.rotation;
+                            hHeadRot = Mathf.Max(hHeadRot, Quaternion.Angle(hHead0, hNow));
+                        }
+                        hLookYaw = Mathf.Max(hLookYaw, Mathf.Abs(ctrlS.LookYawDeg));
+                        hLookPitch = Mathf.Max(hLookPitch, Mathf.Abs(ctrlS.LookPitchDeg));
+                        hKnee = Mathf.Max(hKnee, ctrlS.KneeBendDeg);
                         yield return null;
                     }
                     string hpose = RagdollPoseDiag(rigS, "handend");
@@ -548,7 +569,10 @@ public class PetHUD : MonoBehaviour
                               " maxLinVel=" + hLin.ToString("0.0") +
                               " torsoBend=" + hTorsoBend.ToString("0.0") +
                               " chestRot=" + hChestRot.ToString("0.0") +
-                              " headRot=" + hHeadRot.ToString("0.0") + " pose=" + hpose +
+                              " headRot=" + hHeadRot.ToString("0.0") +
+                              " lookYaw=" + hLookYaw.ToString("0.0") +
+                              " lookPitch=" + hLookPitch.ToString("0.0") +
+                              " kneeBend=" + hKnee.ToString("0.0") + " pose=" + hpose +
                               " recoverStart=" + hRecoverStart + " recovering=" + ctrlS.Recovering +
                               " animatorEnabled=" + rigS.enabled + " stateIdle=" +
                               rigS.GetCurrentAnimatorStateInfo(0).IsName("Idle") + " leftovers=" +
@@ -578,11 +602,16 @@ public class PetHUD : MonoBehaviour
                     var fHead = rigS.GetBoneTransform(HumanBodyBones.Head);
                     var fChest = rigS.GetBoneTransform(HumanBodyBones.Chest);
                     Quaternion fRot0 = fHips.rotation;
-                    Vector3 fTorso0 = fHead != null ? (fHead.position - fHips.position).normalized : Vector3.up;
+                    Vector3 fTorso0 = fChest != null ? (fChest.position - fHips.position).normalized : Vector3.up;
                     Quaternion fChest0 = fChest != null ? fChest.rotation : Quaternion.identity;
                     Quaternion fHead0 = fHead != null ? fHead.rotation : Quaternion.identity;
                     float fT = 0f, fDur = 1.1f, fWorst = 0f, fTilt = 0f, fAng = 0f, fLin = 0f;
                     float fTorsoBend = 0f, fChestRot = 0f, fHeadRot = 0f;
+                    float fLookYaw = 0f, fLookPitch = 0f, fKneeBend = 0f, fKneeActual = 0f;
+                    var fUpper = rigS.GetBoneTransform(HumanBodyBones.LeftUpperLeg);
+                    var fLower = rigS.GetBoneTransform(HumanBodyBones.LeftLowerLeg);
+                    Quaternion fLowerRel0 = fUpper != null && fLower != null
+                        ? Quaternion.Inverse(fUpper.rotation) * fLower.rotation : Quaternion.identity;
                     while (fT < fDur)
                     {
                         fT += Time.deltaTime;
@@ -590,7 +619,7 @@ public class PetHUD : MonoBehaviour
                         if (fT < 0.6f)
                             foff = new Vector2(100f * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(fT / 0.6f)), 0f);
                         else
-                            foff = new Vector2(100f, 70f * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((fT - 0.6f) / 0.5f)));
+                            foff = new Vector2(100f, 110f * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((fT - 0.6f) / 0.5f)));
                         Vector2 fhostD = layoutS.HostPosition - fhost0;
                         Vector2 fscreen = fcur + foff - new Vector2(fhostD.x, -fhostD.y);
                         ctrlS.Tick(fscreen);
@@ -605,12 +634,24 @@ public class PetHUD : MonoBehaviour
                                 fLin = Mathf.Max(fLin, frb.velocity.magnitude);
                             }
                         }
-                        if (fHead != null && fHips != null)
-                            fTorsoBend = Mathf.Max(fTorsoBend, Vector3.Angle(fTorso0, fHead.position - fHips.position));
+                        if (fChest != null && fHips != null)
+                            fTorsoBend = Mathf.Max(fTorsoBend, Vector3.Angle(fTorso0, fChest.position - fHips.position));
                         if (fChest != null)
                             fChestRot = Mathf.Max(fChestRot, Quaternion.Angle(fChest0, fChest.rotation));
                         if (fHead != null)
-                            fHeadRot = Mathf.Max(fHeadRot, Quaternion.Angle(fHead0, fHead.rotation));
+                        {
+                            var fhr = fHead.GetComponent<Rigidbody>();
+                            Quaternion fNow = fhr != null ? fhr.rotation : fHead.rotation;
+                            fHeadRot = Mathf.Max(fHeadRot, Quaternion.Angle(fHead0, fNow));
+                        }
+                        fLookYaw = Mathf.Max(fLookYaw, Mathf.Abs(ctrlS.LookYawDeg));
+                        fLookPitch = Mathf.Max(fLookPitch, Mathf.Abs(ctrlS.LookPitchDeg));
+                        fKneeBend = Mathf.Max(fKneeBend, ctrlS.KneeBendDeg);
+                        if (fUpper != null && fLower != null)
+                        {
+                            Quaternion rel = Quaternion.Inverse(fUpper.rotation) * fLower.rotation;
+                            fKneeActual = Mathf.Max(fKneeActual, Quaternion.Angle(fLowerRel0, rel));
+                        }
                         yield return null;
                     }
                     string fpose = RagdollPoseDiag(rigS, "footend");
@@ -623,7 +664,11 @@ public class PetHUD : MonoBehaviour
                               " maxLinVel=" + fLin.ToString("0.0") +
                               " torsoBend=" + fTorsoBend.ToString("0.0") +
                               " chestRot=" + fChestRot.ToString("0.0") +
-                              " headRot=" + fHeadRot.ToString("0.0") + " pose=" + fpose +
+                              " headRot=" + fHeadRot.ToString("0.0") +
+                              " lookYaw=" + fLookYaw.ToString("0.0") +
+                              " lookPitch=" + fLookPitch.ToString("0.0") +
+                              " kneeBend=" + fKneeBend.ToString("0.0") +
+                              " kneeActual=" + fKneeActual.ToString("0.0") + " pose=" + fpose +
                               " recoverStart=" + fRecoverStart + " recovering=" + ctrlS.Recovering +
                               " animatorEnabled=" + rigS.enabled + " stateIdle=" +
                               rigS.GetCurrentAnimatorStateInfo(0).IsName("Idle") + " leftovers=" +

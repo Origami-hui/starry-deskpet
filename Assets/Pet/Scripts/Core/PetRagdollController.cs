@@ -364,7 +364,8 @@ public class PetRagdollController : MonoBehaviour
     private const float LegSwingNearDeg = 26f;    // free leg on the travel side sweeps toward it
     private const float LegSplitDeg = 12f;        // opposite free leg counter-swings slightly
     private const float LegFlareUpDeg = 16f;      // upward pull splays both legs slightly
-    private const float DraggedLegLiftMaxDeg = 160f; // cap on the in-plane leg raise toward the mouse
+    private const float DraggedLegHorizLiftDeg = 24f; // horizontal drag: small hip swing, bend the knee
+    private const float DraggedLegLiftMaxDeg = 150f; // cap on the in-plane leg raise toward the mouse
     private const float DraggedKneeFoldDeg = 46f; // in-plane knee fold while the leg is raised
     private const float DraggedHipSagittalDeg = 10f; // small natural toward-camera hip flex
     private const float ArmReachMaxDeg = 155f;    // screen-plane shoulder rotation toward the cursor
@@ -1151,6 +1152,8 @@ public class PetRagdollController : MonoBehaviour
         // ---- Free limbs: gentle sagittal gait + in-screen-plane swing toward the pull ------
         // The model faces the camera, so rotations about the anatomical lateral axis happen in
         // depth (foreshortened); the visible reach toward the mouse is about _leanAxis.
+        // SetJointWorldDelta applies the INVERSE of its worldDelta argument, and the pelvis
+        // already rolled by +_leanRoll, so pass (_leanRoll - desiredWorldAngle) about _leanAxis.
         // AngleAxis takes DEGREES.
         float freeScale = grabTorso ? 1f : 0.55f;
         float alphaArmL = (-px * (px >= 0f ? ArmSwingNearDeg : ArmSwingFarDeg)
@@ -1167,7 +1170,7 @@ public class PetRagdollController : MonoBehaviour
         if (!grabLeftLeg)
         {
             SetJointWorldDelta(HumanBodyBones.LeftUpperLeg,
-                Quaternion.AngleAxis(alphaLegL, _leanAxis) *
+                Quaternion.AngleAxis(_leanRoll - alphaLegL, _leanAxis) *
                 Quaternion.AngleAxis(gaitLegL, _lateralAxis));
             SetJointWorldDelta(HumanBodyBones.LeftLowerLeg,
                 Quaternion.AngleAxis(gaitKneeL, _lateralAxis));
@@ -1175,7 +1178,7 @@ public class PetRagdollController : MonoBehaviour
         if (!grabRightLeg)
         {
             SetJointWorldDelta(HumanBodyBones.RightUpperLeg,
-                Quaternion.AngleAxis(alphaLegR, _leanAxis) *
+                Quaternion.AngleAxis(_leanRoll - alphaLegR, _leanAxis) *
                 Quaternion.AngleAxis(gaitLegR, _lateralAxis));
             SetJointWorldDelta(HumanBodyBones.RightLowerLeg,
                 Quaternion.AngleAxis(gaitKneeR, _lateralAxis));
@@ -1183,7 +1186,7 @@ public class PetRagdollController : MonoBehaviour
         if (!grabRightArm)
         {
             SetJointWorldDelta(HumanBodyBones.RightUpperArm,
-                Quaternion.AngleAxis(alphaArmR, _leanAxis) *
+                Quaternion.AngleAxis(_leanRoll - alphaArmR, _leanAxis) *
                 Quaternion.AngleAxis(gaitArmR, _lateralAxis));
             SetJointWorldDelta(HumanBodyBones.RightLowerArm,
                 Quaternion.AngleAxis(-gaitElbR, _lateralAxis));
@@ -1191,7 +1194,7 @@ public class PetRagdollController : MonoBehaviour
         if (!grabLeftArm)
         {
             SetJointWorldDelta(HumanBodyBones.LeftUpperArm,
-                Quaternion.AngleAxis(alphaArmL, _leanAxis) *
+                Quaternion.AngleAxis(_leanRoll - alphaArmL, _leanAxis) *
                 Quaternion.AngleAxis(gaitArmL, _lateralAxis));
             SetJointWorldDelta(HumanBodyBones.LeftLowerArm,
                 Quaternion.AngleAxis(-gaitElbL, _lateralAxis));
@@ -1214,10 +1217,11 @@ public class PetRagdollController : MonoBehaviour
             float b = _pullAmp * _pullAmp * (3f - 2f * _pullAmp);
             _rootOffsetReachNow = Vector3.Lerp(
                 _rootOffset0, new Vector3(hang2.x, hang2.y, _rootOffset0.z), b);
-            // SignedAngle is CCW about +Z; _leanAxis is -Z, so negate it. The torso already
-            // rolled by _leanRoll, subtract it so the arm's world angle equals the command.
-            float delta = -Vector2.SignedAngle(rest2, armDir) - _leanRoll;
-            delta = Mathf.Clamp(delta, -ArmReachMaxDeg, ArmReachMaxDeg);
+            // Desired world angle about _leanAxis is -SignedAngle(rest2, armDir). The joint
+            // drive inverts its argument and the torso already rolled by _leanRoll, so pass
+            // (_leanRoll + SignedAngle(rest2, armDir)) to land the arm on armDir.
+            float wantDelta = Mathf.Clamp(-Vector2.SignedAngle(rest2, armDir), -ArmReachMaxDeg, ArmReachMaxDeg);
+            float delta = _leanRoll - wantDelta;
             if (Mathf.Abs(delta) > 0.01f)
             {
                 HumanBodyBones armType = grabLeftArm ? HumanBodyBones.LeftUpperArm : HumanBodyBones.RightUpperArm;
@@ -1239,7 +1243,10 @@ public class PetRagdollController : MonoBehaviour
             if (legDir.sqrMagnitude < 1e-6f) legDir = new Vector2(side * 0.22f, 1f);
             legDir.Normalize();
             float rawA = Mathf.Atan2(-legDir.x, -legDir.y) * Mathf.Rad2Deg;
-            float alphaDeg = Mathf.Clamp(rawA, -DraggedLegLiftMaxDeg, DraggedLegLiftMaxDeg) * _legBend;
+            // Horizontal drags bend the knee instead of swinging the whole leg out sideways;
+            // only an upward pull raises the thigh toward the pointer.
+            float maxLift = Mathf.Lerp(DraggedLegHorizLiftDeg, DraggedLegLiftMaxDeg, upP);
+            float alphaDeg = Mathf.Clamp(rawA, -maxLift, maxLift) * _legBend;
             float liftFactor = Mathf.Clamp01(Mathf.Abs(rawA) / 50f);
             float foldDeg = DraggedKneeFoldDeg * _legBend * liftFactor;
             float shinSign = Mathf.Abs(alphaDeg) > 1f ? Mathf.Sign(alphaDeg) : -side;
@@ -1249,11 +1256,12 @@ public class PetRagdollController : MonoBehaviour
             float dHip = Mathf.Min(Mathf.Min(MaxHipBendDeg, _legHipRoom[_bendLeg]), dKnee * 0.88f) * liftFactor;
             HumanBodyBones upperType = bendLeft ? HumanBodyBones.LeftUpperLeg : HumanBodyBones.RightUpperLeg;
             HumanBodyBones lowerType = bendLeft ? HumanBodyBones.LeftLowerLeg : HumanBodyBones.RightLowerLeg;
-            // The pelvis already rolled by _leanRoll about _leanAxis; subtract it so the
-            // world-space thigh/shin angles equal alphaDeg/shinDeg used by footRel below.
-            Quaternion thighR = Quaternion.AngleAxis(alphaDeg - _leanRoll, _leanAxis) *
+            // The joint drive inverts its worldDelta argument and the pelvis already rolled by
+            // +_leanRoll, so pass (_leanRoll - desiredWorldAngle) to make the real thigh/shin
+            // angles equal alphaDeg/shinDeg used by footRel below.
+            Quaternion thighR = Quaternion.AngleAxis(_leanRoll - alphaDeg, _leanAxis) *
                                 Quaternion.AngleAxis(-dHip - DraggedHipSagittalDeg * _legBend, _lateralAxis);
-            Quaternion shinR = Quaternion.AngleAxis(shinDeg - _leanRoll, _leanAxis) *
+            Quaternion shinR = Quaternion.AngleAxis(_leanRoll - shinDeg, _leanAxis) *
                                Quaternion.AngleAxis(dKnee, _lateralAxis);
             _dbgHipR = thighR; _dbgKneeR = shinR;
             SetJointWorldDelta(upperType, thighR);

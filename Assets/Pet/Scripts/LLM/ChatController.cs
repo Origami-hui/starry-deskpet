@@ -662,22 +662,30 @@ public class ChatController : MonoBehaviour
         OnConversationChanged?.Invoke(Current);
     }
 
-    /// <summary>Send a turn with a local image attached (PNG/JPEG/GIF/WebP, ≤16MB).</summary>
-    public void SendWithImage(string text, string imagePath)
+    /// <summary>
+    /// Send a turn with an attachment: an image (PNG/JPEG/GIF/WebP, ≤16MB) goes to the model
+    /// as a native image block, while a document (PDF / TXT / CSV / JSON / DOCX / XLSX / PPTX,
+    /// ≤16MB) has its text extracted locally and appended to the turn as reference context.
+    /// </summary>
+    public void SendWithAttachment(string text, string attachmentPath)
     {
-        if (!string.IsNullOrEmpty(imagePath) && !ImageAttachment.IsSupportedImage(imagePath))
+        if (!string.IsNullOrEmpty(attachmentPath) &&
+            PetAttachment.Classify(attachmentPath) == PetAttachmentKind.Unsupported)
         {
-            OnError?.Invoke("图片无法读取（支持 PNG/JPEG/GIF/WebP，≤16MB）");
+            OnError?.Invoke(File.Exists(attachmentPath) ? PetAttachment.UnsupportedMessage() : "附件文件不存在或已被移动");
             return;
         }
-        SendCore(text, imagePath);
+        SendCore(text, attachmentPath);
     }
 
-    private void SendCore(string text, string imagePath)
+    /// <summary>Backward-compatible alias for image-only callers.</summary>
+    public void SendWithImage(string text, string imagePath) { SendWithAttachment(text, imagePath); }
+
+    private void SendCore(string text, string attachmentPath)
     {
-        // An image-only turn has no caption but is still a valid question - only bail when
-        // there is neither text nor a picture to send.
-        if (string.IsNullOrEmpty(text) && string.IsNullOrEmpty(imagePath)) return;
+        // An attachment-only turn has no caption but is still a valid question - only bail when
+        // there is neither text nor any attachment to send.
+        if (string.IsNullOrEmpty(text) && string.IsNullOrEmpty(attachmentPath)) return;
         if (IsStreaming) return;
         // 只读会话（微信 / 主动搭话）不能直接发：先静默切到最近的可写会话，再往下走。
         EnsureWritableConversation();
@@ -686,6 +694,35 @@ public class ChatController : MonoBehaviour
         {
             OnError?.Invoke("还没填 API Key，先到设置里填一下。");
             return;
+        }
+
+        // Classify the attachment before touching the conversation: documents are flattened to
+        // text here (a scanned/empty PDF fails loudly instead of sending a contentless turn).
+        PetAttachmentKind attachmentKind = PetAttachmentKind.Unsupported;
+        string imagePath = null;
+        string docBlock = null;
+        if (!string.IsNullOrEmpty(attachmentPath))
+        {
+            attachmentKind = PetAttachment.Classify(attachmentPath);
+            if (attachmentKind == PetAttachmentKind.Image)
+            {
+                imagePath = attachmentPath;
+            }
+            else if (attachmentKind == PetAttachmentKind.Document)
+            {
+                string docText, docError;
+                if (!PetAttachment.TryExtractDocument(attachmentPath, out docText, out docError))
+                {
+                    OnError?.Invoke(docError ?? "附件无法读取");
+                    return;
+                }
+                docBlock = PetAttachment.FormatForModel(attachmentPath, docText);
+            }
+            else
+            {
+                OnError?.Invoke(File.Exists(attachmentPath) ? PetAttachment.UnsupportedMessage() : "附件文件不存在或已被移动");
+                return;
+            }
         }
 
         // Rebuild the LLM transport history from the authoritative conversation BEFORE adding
@@ -726,8 +763,15 @@ public class ChatController : MonoBehaviour
                 }
             }
         }
+        if (attachmentKind == PetAttachmentKind.Document && !string.IsNullOrEmpty(docBlock))
+        {
+            // Empty caption + document: still give the model an explicit reading request.
+            modelText = string.IsNullOrEmpty(modelText)
+                ? "请阅读我上传的附件并帮我处理。\n\n" + docBlock
+                : modelText + "\n\n" + docBlock;
+        }
         var user = new ChatMessage("user", caption);
-        user.imagePath = imagePath;   // display-only bubble marker; never persisted or sent in history
+        user.imagePath = attachmentPath;   // display-only bubble marker; never persisted or sent in history
         var assistant = new ChatMessage("assistant", "");
         Current.messages.Add(user);
         Current.messages.Add(assistant);

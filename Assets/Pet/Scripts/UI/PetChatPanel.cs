@@ -15,14 +15,24 @@ public class PetChatPanel
 {
     private const float TitleH = 38f;
     private const float ToolbarH = 30f;
-    // Input row height is user-resizable by dragging the divider above it (persisted in PlayerPrefs).
-    private const float InputHMin = 34f;
+    // Input composer height is user-resizable by dragging the divider above it (persisted in
+    // PlayerPrefs). 60px is the smallest height that fits one text line + the embedded bottom
+    // button strip; larger values grow upward while the buttons stay pinned to the corners.
+    private const float InputHMin = 60f;
     private const float InputHMax = 180f;
     private const string InputHeightPref = "starry.chatInputHeight";
     private float inputH = InputHMin;
     // Breathing room below the input row, matching the 10px gap between the separator and the
     // input above it, so the row no longer hugs the card's bottom edge.
     private const float InputBottomPad = 10f;
+    // Composer skin: attach (bottom-left) and send (bottom-right) live INSIDE the input frame.
+    // Text/placeholder reserve the bottom strip; chip and buttons keep fixed sizes on resize.
+    private const float InputSidePad = 11f;
+    private const float InputTopPad = 6f;
+    private const float InputBtnBottom = 4f;
+    private const float InputBtnSize = 26f;
+    private const float InputSendW = 46f;
+    private const float InputTextBottom = InputBtnBottom + InputBtnSize + 2f;   // 32
     // Bubbles no longer span the whole card: a narrower chip reads as a chat, and leaves a
     // clear left/right gutter so the two speakers are distinguishable at a glance.
     private const float BubbleWidth = 236f;
@@ -45,13 +55,16 @@ public class PetChatPanel
     private InputField input;
     private Text titleText;
     private ChatController chat;
-    // Pending image for the next turn. Selected with the attach icon, cleared after send.
-    private string pendingImagePath;
+    // Pending attachment for the next turn. Selected with the attach icon, cleared after send.
+    private string pendingAttachmentPath;
     private RectTransform attachRow;
     private Image attachThumb;
+    private Text attachThumbExt;
     private Text attachName;
     private PetIconButton attachRemove;
     private Texture2D pendingTexture;
+    // True only while attachThumb.sprite is a per-image Sprite.Create (not the shared Round sprite).
+    private bool attachThumbOwned;
     private GameObject previewOverlay;
     private PetIconButton attachBtn;
 
@@ -130,15 +143,20 @@ public class PetChatPanel
     private bool skillPopupOpen;
     private float skillPopupIgnoreInputUntil;
     private int suppressSubmitFrame = -1;
-    // Selected skill is inline text at the head of the input ("/name "), styled with a fixed
-    // accent colour via an overlay text child of the InputField's text component. No pill, no
-    // left indent: it is part of the editable draft and is sent as-is.
-    private Text skillInlineText;
+    // Selected skill is shown as a violet pill at the head of the input (like DSH /
+    // WorkBuddy's skill mention); the InputField holds only the draft after the pill and
+    // ComposeInputText() re-attaches "/name " on submit.
+    private RectTransform skillChip;
+    private Text skillChipText;
+    private float skillChipWidth;
     private string activeSkillName = "";
     private bool settingSkillChip;
+    // Set when the "/" picker is open and Enter makes uGUI's MultiLineNewline InputField insert
+    // a '\n' before Tick runs; Tick removes that transient newline and picks the skill instead.
+    private int pendingEnterNewlineAt = -1;
 
     // ---- resizable input row ---------------------------------------------
-    private RectTransform inputRowRt;
+    private RectTransform inputRt;
     private RectTransform footLineRt;
     private Image footLineImg;
     private RectTransform dividerRt;
@@ -202,11 +220,13 @@ public class PetChatPanel
         PetUIFactory.AnchorBottom(dividerRt, inputH + InputBottomPad + 7f, 8f);
         BuildInputResizeTrigger(dividerGo.GetComponent<EventTrigger>());
 
-        // ---- input row ---------------------------------------------------
-        var inputRow = PetUIFactory.Row(content, inputH, 8f, false);
-        inputRowRt = inputRow;
-        PetUIFactory.AnchorBottom(inputRowRt, InputBottomPad, inputH);
-        input = PetUIFactory.Input(inputRow, "和 Starry 说点什么…");
+        // ---- input composer ----------------------------------------------
+        // One rounded input frame: the text area sits on top while the attach key (bottom-left)
+        // and send key (bottom-right) live INSIDE the frame. Dragging the divider above only
+        // changes the frame height; both keys keep their fixed size, pinned to the corners.
+        input = PetUIFactory.Input(content, "和 Starry 说点什么…");
+        inputRt = (RectTransform)input.transform;
+        PetUIFactory.AnchorBottom(inputRt, InputBottomPad, inputH);
         // MultiLineNewline makes the resizable height useful: Enter submits (handled in Tick,
         // skipping IME composition), Shift+Enter inserts a newline.
         input.lineType = InputField.LineType.MultiLineNewline;
@@ -215,19 +235,25 @@ public class PetChatPanel
         input.textComponent.horizontalOverflow = HorizontalWrapMode.Wrap;
         var phText = input.placeholder as Text;
         if (phText != null) phText.alignment = TextAnchor.UpperLeft;
-        PetUIFactory.FlexibleWidth(input.gameObject);
         input.onEndEdit.AddListener(OnInputEndEdit);
         input.onValueChanged.AddListener(OnInputChanged);
-        BuildSkillInline();
-        // 附图按钮：矢量 image 图标（Material Icons 路径，见 PetIcons），选一张图片随下一条消息发送。
-        attachBtn = PetUIFactory.IconAction(inputRow, PetGlyph.Image, "上传图片", PickImage, 30f);
-        PetUIFactory.FixedWidth(attachBtn.gameObject, 30f);
-        var sendBtn = PetUIFactory.IconAction(inputRow, PetGlyph.Send, "发送（Enter）", Submit,
-            30f, Color.white, PetUIFactory.Accent, false, null, 56f);
-        PetUIFactory.FixedWidth(sendBtn.gameObject, 56f);
+        BuildSkillChip();
+        ApplyInputInsets();
 
-        // Pending-image chip: thumbnail (click to zoom) + name + remove button. It replaces the
-        // old text-only hint so the user can see what is about to be sent.
+        // 附件按钮：内嵌输入框左下角，回形针图标（支持图片 / PDF / TXT / Excel / Word / PPT 等）。
+        var attachBg = new Color(0.067f, 0.067f, 0.102f, 0.06f);
+        attachBtn = PetUIFactory.IconAction(input.transform, PetGlyph.Paperclip,
+            "上传附件（图片 / PDF / TXT / Excel / Word / PPT 等）", PickAttachment,
+            InputBtnSize, PetUIFactory.TextDim, attachBg);
+        PinInputCorner((RectTransform)attachBtn.transform, false, 8f, InputBtnBottom, InputBtnSize, InputBtnSize);
+
+        // 发送按钮：内嵌输入框右下角，拖拽改高度时保持固定尺寸。
+        var sendBtn = PetUIFactory.IconAction(input.transform, PetGlyph.Send, "发送（Enter）", Submit,
+            InputBtnSize, Color.white, PetUIFactory.Accent, false, null, InputSendW);
+        PinInputCorner((RectTransform)sendBtn.transform, true, 8f, InputBtnBottom, InputSendW, InputBtnSize);
+
+        // Pending-attachment chip above the composer: image thumbnail (click to zoom) or a
+        // file-type tile for documents, then the name and a remove key.
         attachRow = PetUIFactory.Row(content, AttachRowH, 5f, false);
         PetUIFactory.AnchorBottom(attachRow, AttachRowBottom, AttachRowH);
 
@@ -239,15 +265,21 @@ public class PetChatPanel
         attachThumb.raycastTarget = true;
         var thumbBtn = thumbGo.GetComponent<Button>();
         thumbBtn.targetGraphic = attachThumb;
-        thumbBtn.onClick.AddListener(OpenImagePreview);
+        thumbBtn.onClick.AddListener(OnAttachmentThumbClick);
         PetUIFactory.FixedWidth(thumbGo, AttachRowH - 2f);
+
+        attachThumbExt = PetUIFactory.Label(thumbGo.transform, "", 9, PetUIFactory.Accent,
+            TextAnchor.MiddleCenter, false, true);
+        PetUIFactory.Stretch((RectTransform)attachThumbExt.transform, 0f, 0f, 0f, 0f);
+        attachThumbExt.raycastTarget = false;
+        attachThumbExt.gameObject.SetActive(false);
 
         attachName = PetUIFactory.Label(attachRow, "", 11, PetUIFactory.TextDim,
             TextAnchor.MiddleLeft, false);
         PetUIFactory.FlexibleWidth(attachName.gameObject);
 
-        attachRemove = PetUIFactory.IconAction(attachRow, PetGlyph.Close, "移除图片",
-            ClearPendingImage, AttachRowH - 4f);
+        attachRemove = PetUIFactory.IconAction(attachRow, PetGlyph.Close, "移除附件",
+            ClearPendingAttachment, AttachRowH - 4f);
         attachRow.gameObject.SetActive(false);
 
         BuildSkillPopup(content);
@@ -344,6 +376,37 @@ public class PetChatPanel
         if (input != null) input.ActivateInputField();
     }
 
+    /// <summary>Pins a child to one bottom corner of the input frame with a fixed size.</summary>
+    private static void PinInputCorner(RectTransform rt, bool right, float sidePad, float bottomPad,
+                                       float width, float height)
+    {
+        float ax = right ? 1f : 0f;
+        rt.anchorMin = rt.anchorMax = new Vector2(ax, 0f);
+        rt.pivot = new Vector2(ax, 0f);
+        rt.anchoredPosition = new Vector2(right ? -sidePad : sidePad, bottomPad);
+        rt.sizeDelta = new Vector2(width, height);
+    }
+
+    /// <summary>
+    /// InputField's text/placeholder are stretched children; keep their insets in sync with the
+    /// bottom button strip and the optional skill pill so they never overlap the keys or chip.
+    /// </summary>
+    private void ApplyInputInsets()
+    {
+        if (input == null || input.textComponent == null) return;
+        float left = InputSidePad;
+        if (skillChip != null && skillChip.gameObject.activeSelf) left += skillChipWidth + 6f;
+        var tr = (RectTransform)input.textComponent.transform;
+        tr.offsetMin = new Vector2(left, InputTextBottom);
+        tr.offsetMax = new Vector2(-InputSidePad, -InputTopPad);
+        if (input.placeholder != null)
+        {
+            var pr = (RectTransform)input.placeholder.transform;
+            pr.offsetMin = new Vector2(left, InputTextBottom);
+            pr.offsetMax = new Vector2(-InputSidePad, -InputTopPad);
+        }
+    }
+
     private static void AddEventTrigger(EventTrigger trigger, EventTriggerType type,
                                         UnityAction<BaseEventData> fn)
     {
@@ -395,7 +458,7 @@ public class PetChatPanel
         if (logGo != null) PetUIFactory.FillBetween(logGo, ListTop, ListBottom);
         if (footLineRt != null) PetUIFactory.AnchorBottom(footLineRt, inputH + InputBottomPad + 10f, 1f);
         if (dividerRt != null) PetUIFactory.AnchorBottom(dividerRt, inputH + InputBottomPad + 7f, 8f);
-        if (inputRowRt != null) PetUIFactory.AnchorBottom(inputRowRt, InputBottomPad, inputH);
+        if (inputRt != null) PetUIFactory.AnchorBottom(inputRt, InputBottomPad, inputH);
         if (attachRow != null) PetUIFactory.AnchorBottom(attachRow, AttachRowBottom, AttachRowH);
         if (skillPopup != null) PetUIFactory.AnchorBottom(skillPopup, inputH + InputBottomPad + 6f, SkillPopupH);
         ScrollToBottom();
@@ -413,9 +476,10 @@ public class PetChatPanel
 
     /// <summary>
     /// Voice transcript captured while the input was focused: put the full text into the input
-    /// for editing instead of sending it. An inline "/name " skill prefix stays at the head of
-    /// the draft and the transcript goes after it. Returns false when the card is not visible so
-    /// the voice caller can fall back to the normal auto-send path.
+    /// for editing instead of sending it. An active skill pill (if any) stays at the head of
+    /// the row and the transcript goes into the draft after it, so Submit() still composes
+    /// "/name " + edited text. Returns false when the card is not visible so the voice caller
+    /// can fall back to the normal auto-send path.
     /// </summary>
     public bool AppendVoiceDraft(string text)
     {
@@ -432,7 +496,6 @@ public class PetChatPanel
         input.selectionAnchorPosition = caret;
         input.selectionFocusPosition = caret;
         settingSkillChip = false;
-        UpdateSkillInline();
         input.ActivateInputField();
         input.MoveTextEnd(false);
         return true;
@@ -446,6 +509,7 @@ public class PetChatPanel
         TickSpinner();
         CheckScrollForOlderPage();
         TickSkillPopup();
+        TickSkillChip();
         // MultiLineNewline does not fire onEndEdit on Enter, so submit explicitly here.
         // Shift+Enter inserts a newline, and Enter while composing an IME candidate is ignored.
         if (!skillPopupOpen && suppressSubmitFrame != Time.frameCount &&
@@ -588,42 +652,103 @@ public class PetChatPanel
         else olderHint.gameObject.SetActive(false);
     }
 
-    private void PickImage()
+    /// <summary>
+    /// Composer attach key: pick an image or a document. Documents are validated right here
+    /// (so a scanned/empty PDF fails immediately instead of at send time); the text is
+    /// re-extracted by ChatController when the turn is actually submitted.
+    /// </summary>
+    private void PickAttachment()
     {
         var filters = new[]
         {
+            new ExtensionFilter("支持的附件",
+                "png", "jpg", "jpeg", "gif", "webp",
+                "pdf", "txt", "md", "csv", "tsv", "json", "xml", "yaml", "yml", "log",
+                "docx", "xlsx", "xlsm", "pptx"),
             new ExtensionFilter("图片", "png", "jpg", "jpeg", "gif", "webp"),
+            new ExtensionFilter("文档", "pdf", "txt", "md", "csv", "tsv", "json", "xml",
+                "docx", "xlsx", "xlsm", "pptx", "log"),
             new ExtensionFilter("所有文件", "*")
         };
-        string[] paths = StandaloneFileBrowser.OpenFilePanel("选择图片", "", filters, false);
+        string[] paths = StandaloneFileBrowser.OpenFilePanel("选择附件（图片 / PDF / TXT / Excel / Word 等）",
+            "", filters, false);
         if (paths == null || paths.Length == 0 || string.IsNullOrEmpty(paths[0])) return;
-        if (!ImageAttachment.IsSupportedImage(paths[0]))
+        string path = paths[0];
+        PetAttachmentKind kind = PetAttachment.Classify(path);
+        if (kind == PetAttachmentKind.Unsupported)
         {
-            ShowError("图片无法读取（支持 PNG/JPEG/GIF/WebP，≤16MB）");
+            ShowError(File.Exists(path) ? PetAttachment.UnsupportedMessage() : "附件文件不存在或已被移动");
             return;
         }
-        Texture2D tex = LoadImageTexture(paths[0]);
-        if (tex == null)
+
+        if (kind == PetAttachmentKind.Image)
         {
-            ShowError("图片预览失败（PNG/JPEG 可直接预览，GIF/WebP 仍可发送）");
-            // Keep the attachment: preview is cosmetic, the model still receives the original.
-            tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
-            tex.SetPixel(0, 0, PetUIFactory.TextDim);
-            tex.SetPixel(1, 1, PetUIFactory.TextDim);
-            tex.Apply();
+            if (!ImageAttachment.IsSupportedImage(path))
+            {
+                ShowError("图片无法读取（支持 PNG/JPEG/GIF/WebP，≤16MB）");
+                return;
+            }
+            Texture2D tex = LoadImageTexture(path);
+            if (tex == null)
+            {
+                ShowError("图片预览失败（PNG/JPEG 可直接预览，GIF/WebP 仍可发送）");
+                // Keep the attachment: preview is cosmetic, the model still receives the original.
+                tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+                tex.SetPixel(0, 0, PetUIFactory.TextDim);
+                tex.SetPixel(1, 1, PetUIFactory.TextDim);
+                tex.Apply();
+            }
+            if (pendingTexture != null) Object.Destroy(pendingTexture);
+            pendingTexture = tex;
+            pendingAttachmentPath = path;
+            if (attachThumb != null)
+            {
+                if (attachThumb.sprite != null && attachThumbOwned) Object.Destroy(attachThumb.sprite);
+                attachThumb.sprite = Sprite.Create(tex, new Rect(0, 0, tex.width, tex.height),
+                    new Vector2(0.5f, 0.5f), 100f);
+                attachThumbOwned = true;
+                attachThumb.type = Image.Type.Simple;
+                attachThumb.preserveAspect = true;
+                attachThumb.color = Color.white;
+            }
+            if (attachThumbExt != null) attachThumbExt.gameObject.SetActive(false);
+        }
+        else
+        {
+            string extracted, err;
+            if (!PetAttachment.TryExtractDocument(path, out extracted, out err))
+            {
+                ShowError(err ?? "附件无法读取");
+                return;
+            }
+            if (pendingTexture != null)
+            {
+                Object.Destroy(pendingTexture);
+                pendingTexture = null;
+            }
+            if (attachThumb != null)
+            {
+                if (attachThumb.sprite != null && attachThumbOwned) Object.Destroy(attachThumb.sprite);
+                attachThumb.sprite = PetUIFactory.Round(6);
+                attachThumbOwned = false;
+                attachThumb.type = Image.Type.Sliced;
+                attachThumb.preserveAspect = false;
+                attachThumb.color = PetUIFactory.AccentSoft;
+            }
+            pendingAttachmentPath = path;
+            if (attachThumbExt != null)
+            {
+                attachThumbExt.text = PetAttachment.TileLabel(path);
+                attachThumbExt.gameObject.SetActive(true);
+            }
         }
 
-        if (pendingTexture != null) Object.Destroy(pendingTexture);
-        pendingTexture = tex;
-        pendingImagePath = paths[0];
-
-        if (attachThumb != null)
+        if (attachName != null)
         {
-            attachThumb.sprite = Sprite.Create(tex, new Rect(0, 0, tex.width, tex.height),
-                new Vector2(0.5f, 0.5f), 100f);
-            attachThumb.color = Color.white;
+            string nm = PetAttachment.DisplayName(pendingAttachmentPath);
+            string type = kind == PetAttachmentKind.Image ? "" : " · " + PetAttachment.TypeLabel(pendingAttachmentPath);
+            attachName.text = nm + type;
         }
-        if (attachName != null) attachName.text = ImageAttachment.DisplayName(pendingImagePath);
         if (attachRow != null) attachRow.gameObject.SetActive(true);
         if (logScroll != null) PetUIFactory.FillBetween(logGo, ListTop, ListBottom + AttachRowH);
         ScrollToBottom();
@@ -642,10 +767,17 @@ public class PetChatPanel
         }
     }
 
-    private void ClearPendingImage()
+    private void OnAttachmentThumbClick()
+    {
+        if (!string.IsNullOrEmpty(pendingAttachmentPath) &&
+            PetAttachment.Classify(pendingAttachmentPath) == PetAttachmentKind.Image)
+            OpenImagePreview();
+    }
+
+    private void ClearPendingAttachment()
     {
         CloseImagePreview();
-        pendingImagePath = null;
+        pendingAttachmentPath = null;
         if (pendingTexture != null)
         {
             Object.Destroy(pendingTexture);
@@ -653,8 +785,16 @@ public class PetChatPanel
         }
         if (attachThumb != null)
         {
-            if (attachThumb.sprite != null) Object.Destroy(attachThumb.sprite);
+            if (attachThumb.sprite != null && attachThumbOwned) Object.Destroy(attachThumb.sprite);
             attachThumb.sprite = null;
+            attachThumbOwned = false;
+            attachThumb.type = Image.Type.Simple;
+            attachThumb.color = Color.white;
+        }
+        if (attachThumbExt != null)
+        {
+            attachThumbExt.text = "";
+            attachThumbExt.gameObject.SetActive(false);
         }
         if (attachName != null) attachName.text = "";
         if (attachRow != null) attachRow.gameObject.SetActive(false);
@@ -664,7 +804,7 @@ public class PetChatPanel
 
     private void OpenImagePreview()
     {
-        if (string.IsNullOrEmpty(pendingImagePath) || pendingTexture == null || previewOverlay != null) return;
+        if (string.IsNullOrEmpty(pendingAttachmentPath) || pendingTexture == null || previewOverlay != null) return;
 
         if (root == null) return;
 
@@ -736,22 +876,26 @@ public class PetChatPanel
         if (skillPopupOpen)
         {
             // Enter while the picker is open selects a skill instead of sending.
-            if (skillMatches.Count > 0) PickSkillAt(skillIndex);
+            if (skillMatches.Count > 0)
+            {
+                ConsumePendingEnterNewline();
+                PickSkillAt(skillIndex);
+            }
             else CloseSkillPopup();
             return;
         }
         string text = ComposeInputText();
-        // Allow an image-only turn: a picture with no caption is a valid question.
-        if (string.IsNullOrWhiteSpace(text) && string.IsNullOrEmpty(pendingImagePath)) return;
+        // Allow an attachment-only turn: a file with no caption is a valid question.
+        if (string.IsNullOrWhiteSpace(text) && string.IsNullOrEmpty(pendingAttachmentPath)) return;
         // 只读会话（主动搭话记录 / 微信镜像）不拦也不报错：ChatController 会静默切到最近的
         // 可写会话并把这一句发进去（语音热键走同一条路），用户只看到对话列表自动换了一张。
         input.text = "";
         ClearActiveSkill();
         streamingText = null;
-        string image = pendingImagePath;
-        ClearPendingImage();
-        if (!string.IsNullOrEmpty(image))
-            chat.SendWithImage(text, image);
+        string attachment = pendingAttachmentPath;
+        ClearPendingAttachment();
+        if (!string.IsNullOrEmpty(attachment))
+            chat.SendWithAttachment(text, attachment);
         else
             chat.Send(text);
         ScrollToBottom();
@@ -764,80 +908,79 @@ public class PetChatPanel
             Submit();
     }
 
-    // ---- "/" skill picker & inline skill reference -----------------------
+    // ---- "/" skill picker & skill pill ------------------------------------
 
     /// <summary>
-    /// A fixed-style accent overlay aligned with the InputField's own text. It sits as a child
-    /// of textComponent so it scrolls with the draft, and only tints the leading "/name " run;
-    /// the actual editable text still contains the prefix, so it is sent as plain text.
+    /// Violet pill at the head of the input (same look as the earlier DSH-style skill chip).
+    /// The pill is a separate child of the input frame; the InputField only stores the draft
+    /// text after it, and ComposeInputText() re-attaches "/name " on submit.
     /// </summary>
-    private void BuildSkillInline()
+    private void BuildSkillChip()
     {
-        if (input == null || input.textComponent == null) return;
-        var go = new GameObject("SkillInline", typeof(RectTransform), typeof(Text));
-        go.transform.SetParent(input.textComponent.transform, false);
+        if (input == null) return;
+        var go = new GameObject("SkillChip", typeof(RectTransform), typeof(Image), typeof(Button));
+        go.transform.SetParent(input.transform, false);
         var rt = (RectTransform)go.transform;
-        rt.anchorMin = new Vector2(0f, 0f);
-        rt.anchorMax = new Vector2(0f, 1f);
-        rt.pivot = new Vector2(0f, 0f);
-        rt.offsetMin = Vector2.zero;
-        rt.offsetMax = Vector2.zero;
-        var t = go.GetComponent<Text>();
-        t.font = input.textComponent.font;
-        t.fontSize = input.textComponent.fontSize;
-        t.fontStyle = input.textComponent.fontStyle;
-        t.color = PetUIFactory.Accent;
-        t.alignment = TextAnchor.UpperLeft;
-        t.horizontalOverflow = HorizontalWrapMode.Overflow;
-        t.verticalOverflow = VerticalWrapMode.Overflow;
-        t.supportRichText = false;
-        t.raycastTarget = false;
-        skillInlineText = t;
-        go.SetActive(false);
-    }
-
-    private void UpdateSkillInline()
-    {
-        if (input == null || skillInlineText == null) return;
-        string prefix = string.IsNullOrEmpty(activeSkillName) ? "" : ("/" + activeSkillName + " ");
-        string raw = input.text ?? "";
-        if (string.IsNullOrEmpty(prefix) || !raw.StartsWith(prefix, System.StringComparison.Ordinal))
-        {
-            skillInlineText.gameObject.SetActive(false);
-            return;
-        }
-        skillInlineText.text = prefix;
-        skillInlineText.gameObject.SetActive(true);
-        var gen = new TextGenerator();
-        var settings = skillInlineText.GetGenerationSettings(new Vector2(999f, 999f));
-        float w = gen.GetPreferredWidth(prefix, settings);
-        ((RectTransform)skillInlineText.transform).offsetMax = new Vector2(w + 1f, 0f);
+        rt.anchorMin = rt.anchorMax = new Vector2(0f, 1f);
+        rt.pivot = new Vector2(0f, 1f);
+        rt.anchoredPosition = new Vector2(InputSidePad, -5f);
+        rt.sizeDelta = new Vector2(80f, 22f);
+        var img = go.GetComponent<Image>();
+        img.sprite = PetUIFactory.Round(6);
+        img.type = Image.Type.Sliced;
+        img.color = PetUIFactory.AccentSoft;
+        img.raycastTarget = true;
+        var btn = go.GetComponent<Button>();
+        btn.targetGraphic = img;
+        btn.transition = Selectable.Transition.None;
+        btn.onClick.AddListener(ClearActiveSkill);
+        skillChipText = PetUIFactory.Label(go.transform, "", 11, PetUIFactory.Accent,
+            TextAnchor.MiddleCenter, false, true);
+        PetUIFactory.Stretch((RectTransform)skillChipText.transform, 6f, 0f, 6f, 0f);
+        go.AddComponent<PetHintHover>().Bind("技能引用，点击移除（或在开头按退格）");
+        skillChip = rt;
+        skillChip.gameObject.SetActive(false);
     }
 
     private void SetActiveSkill(string name, string rest)
     {
         activeSkillName = name ?? "";
-        if (input == null) return;
-        string prefix = string.IsNullOrEmpty(activeSkillName) ? "" : ("/" + activeSkillName + " ");
+        if (skillChip == null || skillChipText == null || input == null) return;
+        skillChipText.text = "/" + activeSkillName;
+        Canvas.ForceUpdateCanvases();
+        skillChipWidth = Mathf.Clamp(skillChipText.preferredWidth + 16f, 48f, 200f);
+        skillChip.sizeDelta = new Vector2(skillChipWidth, 22f);
+        skillChip.gameObject.SetActive(true);
+        ApplyInputInsets();
         settingSkillChip = true;
-        input.text = prefix + (rest ?? "");
-        int pos = prefix.Length;
+        input.text = rest ?? "";
+        int pos = input.text.Length;
         input.caretPosition = pos;
         input.selectionAnchorPosition = pos;
         input.selectionFocusPosition = pos;
         settingSkillChip = false;
-        UpdateSkillInline();
     }
 
     private void ClearActiveSkill()
     {
         activeSkillName = "";
-        if (skillInlineText != null) skillInlineText.gameObject.SetActive(false);
+        skillChipWidth = 0f;
+        if (skillChip != null) skillChip.gameObject.SetActive(false);
+        ApplyInputInsets();
     }
 
     private string ComposeInputText()
     {
-        return input != null ? (input.text ?? "") : "";
+        string raw = input != null ? (input.text ?? "") : "";
+        return string.IsNullOrEmpty(activeSkillName) ? raw : ("/" + activeSkillName + " " + raw);
+    }
+
+    private void TickSkillChip()
+    {
+        if (input == null || !input.isFocused || string.IsNullOrEmpty(activeSkillName)) return;
+        if (Input.GetKeyDown(KeyCode.Backspace) && input.caretPosition == 0 &&
+            input.selectionAnchorPosition == input.selectionFocusPosition)
+            ClearActiveSkill();
     }
 
     private static bool TryLeadingSkill(string text, out string name, out string rest)
@@ -909,17 +1052,26 @@ public class PetChatPanel
     {
         if (settingSkillChip || suppressSubmitFrame == Time.frameCount) return;
         string cur = text ?? "";
+        // Enter confirming the "/" picker: uGUI's MultiLineNewline InputField inserts '\n'
+        // BEFORE PetHUD.Tick runs. Without this guard that newline closes the picker as "no
+        // slash token" and Tick then sends the half-typed text. Hold the picker open and
+        // remember the transient newline; TickConfirm removes it and picks the highlighted skill.
+        if (skillPopupOpen && skillMatches.Count > 0 && input != null && cur.Length > 0 &&
+            string.IsNullOrEmpty(Input.compositionString) &&
+            (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)))
+        {
+            int pos = Mathf.Clamp(input.caretPosition, 1, cur.Length);
+            if (cur[pos - 1] == '\n')
+            {
+                pendingEnterNewlineAt = pos - 1;
+                return;
+            }
+        }
         string leadName, leadRest;
         if (TryLeadingSkill(cur, out leadName, out leadRest))
         {
-            activeSkillName = leadName;
-            UpdateSkillInline();
+            SetActiveSkill(leadName, leadRest);
             cur = leadRest;
-        }
-        else if (!string.IsNullOrEmpty(activeSkillName))
-        {
-            activeSkillName = "";
-            UpdateSkillInline();
         }
         if (!skillPopupOpen && string.IsNullOrEmpty(cur)) return;
         if (!string.IsNullOrEmpty(cur) && cur.IndexOf('/') < 0) { CloseSkillPopup(); return; }
@@ -1028,10 +1180,34 @@ public class PetChatPanel
 
     private void CloseSkillPopup()
     {
+        pendingEnterNewlineAt = -1;
         if (!skillPopupOpen) return;
         skillPopupOpen = false;
         skillMatches.Clear();
         if (skillPopup != null) skillPopup.gameObject.SetActive(false);
+    }
+
+    /// <summary>
+    /// uGUI inserted a '\n' on the Enter that is supposed to pick the highlighted skill (it is
+    /// a MultiLineNewline field, so Return is processed as a character in EventSystem.Update,
+    /// before PetHUD.Tick). Remove exactly that transient character and put the caret back
+    /// where it was so PickSkillAt sees the original "/prefix" token.
+    /// </summary>
+    private void ConsumePendingEnterNewline()
+    {
+        if (pendingEnterNewlineAt < 0 || input == null) return;
+        int at = pendingEnterNewlineAt;
+        pendingEnterNewlineAt = -1;
+        string s = input.text ?? "";
+        if (at < 0 || at >= s.Length || s[at] != '\n') return;
+        string cleaned = s.Remove(at, 1);
+        settingSkillChip = true;
+        input.text = cleaned;
+        int c = Mathf.Clamp(at, 0, cleaned.Length);
+        input.caretPosition = c;
+        input.selectionAnchorPosition = c;
+        input.selectionFocusPosition = c;
+        settingSkillChip = false;
     }
 
     private void TickSkillPopup()
@@ -1055,6 +1231,8 @@ public class PetChatPanel
         }
         else if (Input.GetKeyDown(KeyCode.Tab) || Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter))
         {
+            if (!string.IsNullOrEmpty(Input.compositionString)) return;
+            ConsumePendingEnterNewline();
             PickSkillAt(skillIndex);
         }
     }
@@ -1072,7 +1250,10 @@ public class PetChatPanel
         CloseSkillPopup();
         if (input == null) return;
         SetActiveSkill(name, before + after);
-        if (input.isFocused) input.ActivateInputField();
+        // Re-focus in all cases: a mouse pick on a row steals focus from the input first,
+        // while a keyboard pick arrives with the field already focused.
+        input.ActivateInputField();
+        input.MoveTextEnd(false);
         suppressSubmitFrame = Time.frameCount;
         // Ignore the programmatic onValueChanged echo in this frame.
         skillPopupIgnoreInputUntil = Time.unscaledTime + 0.01f;
@@ -1323,12 +1504,13 @@ public class PetChatPanel
                 ? chat.Current.messages.Count - 1 : -1;
             currentBlock = null;
         }
-        // Display-only image marker. It lives only in the bubble — never in m.content, so it
-        // cannot leak into the LLM history on later turns.
+        // Display-only attachment marker. It lives only in the bubble — never in m.content, so
+        // it cannot leak into the LLM history on later turns.
         string shown = m != null ? m.content : "";
         if (m != null && !string.IsNullOrEmpty(m.imagePath))
         {
-            string mark = "🖼 " + ImageAttachment.DisplayName(m.imagePath);
+            bool image = PetAttachment.Classify(m.imagePath) == PetAttachmentKind.Image;
+            string mark = (image ? "🖼 " : "📎 ") + PetAttachment.DisplayName(m.imagePath);
             shown = string.IsNullOrEmpty(shown) ? mark : mark + "\n" + shown;
         }
         AppendBubble(shown, m != null ? m.role : "assistant",

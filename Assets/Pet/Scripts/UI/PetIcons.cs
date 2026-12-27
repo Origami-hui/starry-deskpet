@@ -15,7 +15,8 @@ public enum PetGlyph
     Close = 6,
     Image = 7,      // Material Icons "image" (24px path), filled
     Eye = 8,        // reveal a masked credential field
-    EyeOff = 9      // hide it again
+    EyeOff = 9,     // hide it again
+    Paperclip = 10  // Material Icons "attach_file" (paperclip), filled
 }
 
 /// <summary>
@@ -96,6 +97,12 @@ public static class PetIcons
             "C18.2 17.2 15 19.2 12 19.2 C9.0 19.2 5.8 17.2 2.6 12 Z " +
             "M12 9.2 C13.6 9.2 14.8 10.5 14.8 12 C14.8 13.5 13.6 14.8 12 14.8 " +
             "C10.4 14.8 9.2 13.5 9.2 12 C9.2 10.5 10.4 9.2 12 9.2 Z", Stroke),
+
+        // Paperclip (Material Design "attach_file"), used by the composer's upload-attachment key.
+        [PetGlyph.Paperclip] = new Def(
+            "M16.5 6v11.5c0 2.21-1.79 4-4 4s-4-1.79-4-4V5c0-1.38 1.12-2.5 2.5-2.5s2.5 1.12 2.5 2.5v10.5" +
+            "c0 .55-.45 1-1 1s-1-.45-1-1V6H10v9.5c0 1.38 1.12 2.5 2.5 2.5s2.5-1.12 2.5-2.5V5c0-2.21-1.79-4-4-4" +
+            "S7 2.79 7 5v12.5c0 3.04 2.46 5.5 5.5 5.5s5.5-2.46 5.5-5.5V6h-1.5z", 0f),
 
         [PetGlyph.EyeOff] = new Def(
             "M4.2 8.0 C3.3 9.1 2.8 10.4 2.6 12 C5.8 17.2 9.0 19.2 12 19.2 " +

@@ -609,7 +609,7 @@ public class PetSettingsPanel : MonoBehaviour
             () => config.devRagdoll.gravityScale, v => config.devRagdoll.gravityScale = v);
         AddRagdollSlider(cardRagdoll, "拖步强度", 0f, 2f, "0.00",
             () => config.devRagdoll.stepStrength, v => config.devRagdoll.stepStrength = v);
-        AddRagdollSlider(cardRagdoll, "回 Idle 过渡", 0.15f, 1.5f, "0.00",
+        AddRagdollSlider(cardRagdoll, "回 Idle 过渡", 0.1f, 1.2f, "0.00",
             () => config.devRagdoll.recoverTime, v => config.devRagdoll.recoverTime = v);
 
         var rdResetRow = Line(cardRagdoll, null);

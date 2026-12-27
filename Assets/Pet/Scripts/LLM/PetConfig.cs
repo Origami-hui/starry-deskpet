@@ -480,7 +480,7 @@ public class PetConfig
         if (devRagdoll.uprightSpring < 0f) { devRagdoll.uprightSpring = PetRagdollSettings.DefaultUprightSpring; ragdollAdded = true; }
         if (devRagdoll.gravityScale < 0f) { devRagdoll.gravityScale = PetRagdollSettings.DefaultGravityScale; ragdollAdded = true; }
         if (devRagdoll.stepStrength < 0f) { devRagdoll.stepStrength = PetRagdollSettings.DefaultStepStrength; ragdollAdded = true; }
-        if (devRagdoll.recoverTime <= 0f || devRagdoll.recoverTime > 2f)
+        if (devRagdoll.recoverTime <= 0f || devRagdoll.recoverTime > 1.5f)
         {
             devRagdoll.recoverTime = PetRagdollSettings.DefaultRecoverTime;
             ragdollAdded = true;

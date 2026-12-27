@@ -219,6 +219,20 @@ public class PetWindowLayout : MonoBehaviour
     }
 
     /// <summary>
+    /// Drop any taskbar-lay seat shift / camera roll immediately and re-apply the view, so an
+    /// active-ragdoll drag starts from a clean upright camera and the mapping stays stable
+    /// throughout the drag (no camera unroll crossing the cursor mid-drag).
+    /// </summary>
+    public void ResetPoseForRagdoll()
+    {
+        poseOffset = 0f;
+        poseOffsetTarget = 0f;
+        poseRoll = 0f;
+        poseRollTarget = 0f;
+        ApplyView();
+    }
+
+    /// <summary>
     /// Places the body in one frame, with no easing. The reference project calls
     /// animator.Update(0f) and MoveWindow before the frame is presented for exactly this reason:
     /// a ledge sit should already be on the ledge when the pose first becomes visible, not lie

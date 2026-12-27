@@ -87,13 +87,13 @@ public class RagdollConfig
     /// <summary>Strength of the procedural alternating leg swing while dragging on the ground.</summary>
     public float stepStrength = 1f;
     /// <summary>Seconds the body takes to blend from its ragdoll pose back into Idle after release.</summary>
-    public float recoverTime = 0.65f;
+    public float recoverTime = 0.4f;
 }
 
 /// <summary>Process-wide snapshot of the P0 tuning values; the controller reads it every physics step.</summary>
 public static class PetRagdollSettings
 {
-    public const int TuneVersion = 7;
+    public const int TuneVersion = 8;
     public const float DefaultJointSpring = 220f;
     public const float DefaultGrabSpring = 650f;
     public const float DefaultGrabDamping = 32f;
@@ -101,7 +101,7 @@ public static class PetRagdollSettings
     public const float DefaultUprightSpring = 300f;
     public const float DefaultGravityScale = 1f;
     public const float DefaultStepStrength = 1f;
-    public const float DefaultRecoverTime = 0.65f;
+    public const float DefaultRecoverTime = 0.4f;
 
     public static bool Enabled = true;
     public static bool ShowDebugOverlay = true;
@@ -126,7 +126,7 @@ public static class PetRagdollSettings
         UprightSpring = Mathf.Clamp(c.uprightSpring, 0f, 300f);
         GravityScale = Mathf.Clamp(c.gravityScale, 0f, 3f);
         StepStrength = Mathf.Clamp(c.stepStrength, 0f, 2.5f);
-        RecoverTime = Mathf.Clamp(c.recoverTime, 0.1f, 2f);
+        RecoverTime = Mathf.Clamp(c.recoverTime, 0.1f, 1.5f);
     }
 
     public static void ResetToDefaults(RagdollConfig c)
@@ -148,7 +148,7 @@ public static class PetRagdollSettings
 }
 
 /// <summary>
-/// P0 drag-time active ragdoll, tune v4.
+/// P0 drag-time active ragdoll, tune v5.
 ///
 /// Normal life is untouched: the Animator owns the character (Idle, taskbar lay, window sit...).
 /// Only when a body drag starts, this component snapshots the current humanoid pose as PD
@@ -166,19 +166,28 @@ public static class PetRagdollSettings
 ///    become compliant so the limb swings as a chain toward the cursor.
 ///  - Whole-body weight is supported at the hips and the root spring carries the hips toward
 ///    cursor + initial grab offset, so the torso translates with the cursor without sagging or
-///    flipping. The hips orientation is pose-locked to the snapshot (plus a small drag lean)
-///    every physics step, so joint reactions or off-centre pulls can no longer flip the body.
+///    flipping. The pelvis Rigidbody has FreezeRotation (a real solver constraint) and is
+///    re-seated on the snapshot orientation every step, while the spine/chest/neck joints use
+///    stiff drives, so the whole upper body stays upright with no forward/backward lean no
+///    matter which limb is pulled (no drag lean is added).
 ///  - Limbs use a relaxed drive factor so arms/legs hang and settle under gravity while the
 ///    torso stays upright. There is no virtual floor: nothing collides with a plane, the body
 ///    simply hangs from the grab/root springs.
-///  - Every ConfigurableJoint has anatomical angular limits (X = lateral flexion/extension,
+///  - The torso chain (pelvis→spine→chest→neck→head) is orientation-locked (rigid upright) and
+///    the pelvis Rigidbody is rotation-frozen, so pulling any limb can never pitch the head
+///    back or lay the body down.
+///  - Every limb ConfigurableJoint has anatomical angular limits (X = lateral flexion/extension,
 ///    Y = up twist, Z = forward side bend) relative to the snapshot pose; elbows/knees/hips
 ///    measure the snapshot flexion so sitting poses can still straighten while no joint can
 ///    spin 360 degrees.
 ///  - Dragging horizontally drives the leg/arm joints through targetRotation offsets (PD pose
 ///    targets) in the sagittal plane, instead of raw torque kicks.
+///  - On drag start the whole snapshot pose is rigidly rotated about the pelvis so the torso is
+///    vertical and faces the viewer: picking up a pet that was lying/seated on the taskbar
+///    brings it upright immediately instead of dragging it around flat or tilted.
 ///  - On release the final pose is kept and the whole skeleton blends smoothly back to the
-///    Idle start pose over RecoverTime with the Animator still suspended, so there is no snap.
+///    Idle start pose over RecoverTime (default 0.4 s) with the Animator still suspended, so
+///    there is no snap.
 ///
 /// World re-basing: the scene model stays where it is (the camera + host window follow
 /// PetOrigin). Every displayed frame the hips displacement in physics space is converted into
@@ -244,6 +253,7 @@ public class PetRagdollController : MonoBehaviour
     private float _tiltDeg;
     private GUIStyle _overlayStyle;
     private bool _exploded;
+    private float _lastGrabAccel;
 
     // Drag-walk state (vertical hanging comes from gravity itself; there is no virtual floor).
     private float _worldPerPixel = 0.002f;
@@ -272,7 +282,6 @@ public class PetRagdollController : MonoBehaviour
     private const float WalkUpperLegAmp = 0.42f;
     private const float WalkKneeAmp = 0.55f;
     private const float WalkArmAmp = 0.26f;
-    private const float WalkLeanAmp = 0.13f;
 
     /// <summary>Lazily attach the controller to the object that owns the Animator.</summary>
     public static PetRagdollController Ensure(Animator rig)
@@ -289,6 +298,29 @@ public class PetRagdollController : MonoBehaviour
     public float LastGrabError { get { return _lastGrabError; } }
     public float WalkBlend { get { return _walkBlend; } }
     public bool Recovering { get { return _recovering; } }
+    public float TiltDeg { get { return _tiltDeg; } }
+    public float HipsTiltFromRoot { get { return _hipsRb != null ? Quaternion.Angle(_rootTargetRot, _hipsRb.rotation) : -1f; } }
+    public float DesiredHipsAngle { get { return _hipsRb != null ? Quaternion.Angle(_rootTargetRot, _desiredHipsRot) : -1f; } }
+    public float GrabSpringAccel { get { return _lastGrabAccel; } }
+    public string DiagnoseTorso()
+    {
+        var sb = new System.Text.StringBuilder();
+        var types = new[] { HumanBodyBones.Hips, HumanBodyBones.Spine, HumanBodyBones.Chest, HumanBodyBones.Neck, HumanBodyBones.Head };
+        for (int i = 0; i < types.Length; i++)
+        {
+            var b = FindBody(types[i]);
+            if (b == null || b.bone == null) continue;
+            float w = Quaternion.Angle(b.initWorldRot, b.bone.rotation);
+            string st = b.joint != null
+                ? " sp=" + b.joint.slerpDrive.positionSpring.ToString("0") +
+                  " mf=" + b.joint.slerpDrive.maximumForce.ToString("0") +
+                  " tgt=" + Quaternion.Angle(b.joint.targetRotation, Quaternion.identity).ToString("0.0") +
+                  " limX=" + b.joint.lowAngularXLimit.limit.ToString("0") + ".." + b.joint.highAngularXLimit.limit.ToString("0")
+                : "";
+            sb.Append(types[i].ToString().Substring(0, 4)).Append("=").Append(w.ToString("0.0")).Append(st).Append(" | ");
+        }
+        return sb.ToString();
+    }
 
     // ---- lifecycle -----------------------------------------------------------------------
 
@@ -383,7 +415,9 @@ public class PetRagdollController : MonoBehaviour
         Debug.Log("[RagdollDrag] begin part=" + PetBodyPartUtil.DisplayName(part) + " ascii=" +
                   PetBodyPartUtil.AsciiName(part) + " bone=" + _partBoneLabel +
                   " bodies=" + _bodies.Count + " ruler=" + _ruler.ToString("0.000") +
-                  " mass=" + _totalMass.ToString("0.00") + " scale=" + _forceScale.ToString("0.00"));
+                  " mass=" + _totalMass.ToString("0.00") + " scale=" + _forceScale.ToString("0.00") +
+                  " upright=" + PetRagdollSettings.UprightSpring.ToString("0") +
+                  " poseUpright=" + _poseUpright);
         return true;
     }
 
@@ -409,7 +443,7 @@ public class PetRagdollController : MonoBehaviour
         _cam = null;
         _layout = null;
 
-        float recover = Mathf.Clamp(PetRagdollSettings.RecoverTime, 0.1f, 2f);
+        float recover = Mathf.Clamp(PetRagdollSettings.RecoverTime, 0.1f, 1.5f);
         if (rig != null)
         {
             var sway = rig.GetComponent<AvatarSwayController>();
@@ -669,6 +703,7 @@ public class PetRagdollController : MonoBehaviour
         Vector3 aGrab = (target - grabPoint) * gk - grabVel * gc;
         float maxGrabAccel = (_part == PetBodyPart.Chest || _part == PetBodyPart.Waist) ? 28f : GrabMaxAccel;
         aGrab = Vector3.ClampMagnitude(aGrab, maxGrabAccel);
+        _lastGrabAccel = aGrab.magnitude;
         _grabRb.AddForce(aGrab * _grabRb.mass, ForceMode.Force);
 
         // 2) Root follower: brings the hips to cursor + initial grab offset with critical
@@ -683,13 +718,15 @@ public class PetRagdollController : MonoBehaviour
             _hipsRb.AddForce(fRoot, ForceMode.Force);
         }
 
-        // 3) Upright pose lock: the hips rigidbody has FreezeRotation, so the pelvis can never
-        //    be flipped by a pull regardless of where it is grabbed (the previous free-hips PD
-        //    was overwhelmed by joint reactions on the tiny hips inertia and rotated 30-60 deg).
-        //    We steer the locked orientation toward snapshot + small drag lean; torso joints
-        //    still flex a little so the body reacts without ever falling over.
+        // 3) Upright pose lock: the hips Rigidbody now really has FreezeRotation (a solver
+        //    constraint, not just a comment), so the pelvis cannot be spun by joint reactions
+        //    within a physics step regardless of where the pet is grabbed. We re-seat it on the
+        //    snapshot orientation (no lean); stiff torso drives keep the upper body upright.
         float uk = PetRagdollSettings.UprightSpring;
         float lockAmount = Mathf.Clamp01(uk / 300f);
+        bool freezeHips = lockAmount >= 0.999f;
+        var wantConstraints = freezeHips ? RigidbodyConstraints.FreezeRotation : RigidbodyConstraints.None;
+        if (_hipsRb.constraints != wantConstraints) _hipsRb.constraints = wantConstraints;
         if (lockAmount > 0.001f)
         {
             Quaternion nextRot = Quaternion.Slerp(_hipsRb.rotation, _desiredHipsRot, lockAmount);
@@ -807,9 +844,9 @@ public class PetRagdollController : MonoBehaviour
                 SetJointWorldDelta(HumanBodyBones.LeftUpperArm, Quaternion.AngleAxis(swingR * ampA, _lateralAxis));
         }
 
-        // Hips lean into the drag direction while stepping (kept small).
-        Quaternion lean = Quaternion.AngleAxis(-dir * WalkLeanAmp * intensity, _lateralAxis);
-        _desiredHipsRot = lean * _rootTargetRot;
+        // Keep the pelvis / whole torso upright in the snapshot orientation. No drag lean: the
+        // head must stay upright over the body whichever limb is pulled.
+        _desiredHipsRot = _rootTargetRot;
     }
 
     private void SetJointWorldDelta(HumanBodyBones type, Quaternion worldDelta)
@@ -926,6 +963,92 @@ public class PetRagdollController : MonoBehaviour
         return ray.origin + forward * t;
     }
 
+    /// <summary>
+    /// Reorient the whole humanoid pose rigidly around the grabbed point so the torso points
+    /// straight up with its facing flattened to the horizontal plane (toward the camera when the
+    /// body is lying too flat for a usable yaw). Pets dragged while lying/seated on the taskbar
+    /// therefore come up standing upright pivoting around the cursor instead of staying tilted or
+    /// flat, and every joint/limit built afterwards shares the same upright frame. The grab point
+    /// itself stays under the cursor (returns it unchanged).
+    /// </summary>
+    private static readonly HumanBodyBones[] UprightBoneTypes =
+    {
+        HumanBodyBones.Hips, HumanBodyBones.Spine, HumanBodyBones.Chest, HumanBodyBones.UpperChest,
+        HumanBodyBones.Neck, HumanBodyBones.Head,
+        HumanBodyBones.LeftShoulder, HumanBodyBones.LeftUpperArm, HumanBodyBones.LeftLowerArm, HumanBodyBones.LeftHand,
+        HumanBodyBones.RightShoulder, HumanBodyBones.RightUpperArm, HumanBodyBones.RightLowerArm, HumanBodyBones.RightHand,
+        HumanBodyBones.LeftUpperLeg, HumanBodyBones.LeftLowerLeg, HumanBodyBones.LeftFoot, HumanBodyBones.LeftToes,
+        HumanBodyBones.RightUpperLeg, HumanBodyBones.RightLowerLeg, HumanBodyBones.RightFoot, HumanBodyBones.RightToes
+    };
+
+    private Vector3 ApplyUprightPose(Vector3 grabPoint)
+    {
+        var hips = _rig.GetBoneTransform(HumanBodyBones.Hips);
+        var chest = _rig.GetBoneTransform(HumanBodyBones.Chest);
+        if (chest == null) chest = _rig.GetBoneTransform(HumanBodyBones.Spine);
+        var head = _rig.GetBoneTransform(HumanBodyBones.Head);
+        var leftArm = _rig.GetBoneTransform(HumanBodyBones.LeftUpperArm);
+        var rightArm = _rig.GetBoneTransform(HumanBodyBones.RightUpperArm);
+        if (hips == null) return grabPoint;
+
+        Vector3 up = chest != null ? chest.position - hips.position : Vector3.zero;
+        if (up.sqrMagnitude < 1e-6f && head != null) up = head.position - hips.position;
+        if (up.sqrMagnitude < 1e-6f) up = _rig.transform.up;
+        up.Normalize();
+
+        Vector3 right = Vector3.zero;
+        if (leftArm != null && rightArm != null) right = rightArm.position - leftArm.position;
+        right -= up * Vector3.Dot(right, up);
+        if (right.sqrMagnitude < 1e-6f) right = Vector3.Cross(up, _cam != null ? _cam.transform.forward : Vector3.forward);
+        if (right.sqrMagnitude < 1e-6f) right = Vector3.Cross(up, Vector3.forward);
+        if (right.sqrMagnitude < 1e-6f) right = Vector3.right;
+        right.Normalize();
+        Vector3 forward = Vector3.Cross(right, up).normalized;
+
+        Vector3 flatF = Vector3.ProjectOnPlane(forward, Vector3.up);
+        // Use the character's own facing when it is already mostly upright; once it is lying
+        // down (forward near vertical) fall back to facing the camera horizontally.
+        if (up.y < 0.80f || flatF.sqrMagnitude < 0.04f)
+        {
+            Vector3 camForward = _cam != null ? _cam.transform.forward : Vector3.forward;
+            flatF = Vector3.ProjectOnPlane(-camForward, Vector3.up);
+        }
+        if (flatF.sqrMagnitude < 1e-6f) flatF = Vector3.ProjectOnPlane(Vector3.forward, Vector3.up);
+        if (flatF.sqrMagnitude < 1e-6f) flatF = Vector3.forward;
+        flatF.Normalize();
+
+        Quaternion curBasis = Quaternion.LookRotation(forward, up);
+        Quaternion targetBasis = Quaternion.LookRotation(flatF, Vector3.up);
+        Quaternion delta = targetBasis * Quaternion.Inverse(curBasis);
+        float angle = Quaternion.Angle(Quaternion.identity, delta);
+        if (angle < 0.05f) return grabPoint;
+
+        // Rotate every humanoid bone rigidly about the pelvis pivot. Non-bone children (hair,
+        // accessories, mesh attachments) inherit from their bone transforms automatically.
+        var transforms = new List<Transform>();
+        var oldPos = new List<Vector3>();
+        var oldRot = new List<Quaternion>();
+        for (int i = 0; i < UprightBoneTypes.Length; i++)
+        {
+            var t = _rig.GetBoneTransform(UprightBoneTypes[i]);
+            if (t == null) continue;
+            transforms.Add(t);
+            oldPos.Add(t.position);
+            oldRot.Add(t.rotation);
+        }
+        // Pivot around the grabbed surface point so the limb the user is holding stays exactly
+        // under the cursor while the rest of the body swings upright around it.
+        Vector3 pivot = grabPoint;
+        for (int i = 0; i < transforms.Count; i++)
+        {
+            var t = transforms[i];
+            if (t == null) continue;
+            t.SetPositionAndRotation(pivot + delta * (oldPos[i] - pivot), delta * oldRot[i]);
+        }
+        Debug.Log("[RagdollDrag] upright align delta=" + angle.ToString("0.0") + "deg bones=" + transforms.Count);
+        return grabPoint;
+    }
+
     // ---- ragdoll construction -------------------------------------------------------------
 
     private bool BuildRagdoll(PetBodyPart part, Transform grabBone, Vector3 grabWorldPoint,
@@ -934,6 +1057,35 @@ public class PetRagdollController : MonoBehaviour
         error = "";
         var hipsT = _rig.GetBoneTransform(HumanBodyBones.Hips);
         var headT = _rig.GetBoneTransform(HumanBodyBones.Head);
+        if (hipsT == null || headT == null)
+        {
+            error = "缺少 Hips/Head 骨骼";
+            return false;
+        }
+        // Keep the grab ray depth from before reorienting; the cursor plane stays where the
+        // user clicked even though the skeleton is rotated upright around the pelvis.
+        float grabDepth = Vector3.Dot(grabWorldPoint - _cam.transform.position, _cam.transform.forward);
+        // Taskbar lay gives the camera a roll + seat offset while the pet lies on the bar. Drop
+        // that immediately (not eased over the next frames) so the drag runs in one stable
+        // upright camera mapping instead of the view unrolling underneath the cursor.
+        if (_layout != null) _layout.ResetPoseForRagdoll();
+        _grabPlaneDepth = grabDepth;
+        grabWorldPoint = ApplyUprightPose(grabWorldPoint);
+        // The camera pose may have been rolled before; put the grabbed point back under the
+        // cursor pixel in the freshly reset camera so the held limb stays in the user's hand.
+        // Translate ONLY the pelvis once: every humanoid bone (and any attachment) hangs off
+        // Hips, so moving each bone by the offset again would double-shift nested children
+        // (Spine/Chest/Head/limbs) and stretch the skeleton apart.
+        Vector3 anchorNow = ComputeWorldTarget(cursorPx);
+        Vector3 anchorShift = anchorNow - grabWorldPoint;
+        if (!float.IsNaN(anchorShift.x) && !float.IsNaN(anchorShift.y) && !float.IsNaN(anchorShift.z) &&
+            anchorShift.sqrMagnitude > 1e-10f)
+        {
+            float maxShift = Mathf.Max(1f, (_cam != null ? _cam.orthographicSize : 1f) * 4f);
+            if (anchorShift.magnitude > maxShift) anchorShift = anchorShift.normalized * maxShift;
+            hipsT.position += anchorShift;
+        }
+        grabWorldPoint = anchorNow;
         _ruler = Mathf.Max(0.05f, Vector3.Distance(headT.position, hipsT.position));
         Transform lfT = _rig.GetBoneTransform(HumanBodyBones.LeftFoot);
         Transform rfT = _rig.GetBoneTransform(HumanBodyBones.RightFoot);
@@ -972,10 +1124,10 @@ public class PetRagdollController : MonoBehaviour
         // Order matters: parent before child. baseDrive = anatomy stiffness factor; all joint
         // springs are multiplied by body inertia inside ApplyJointSettings.
         AddBody(HumanBodyBones.Hips, HumanBodyBones.Hips, HumanBodyBones.Spine, 3.2f, 1f, scale);
-        AddBody(HumanBodyBones.Spine, HumanBodyBones.Hips, HumanBodyBones.Chest, 1.7f, 2.8f, scale);
-        AddBody(HumanBodyBones.Chest, HumanBodyBones.Spine, HumanBodyBones.Neck, 2.5f, 2.4f, scale);
-        AddBody(HumanBodyBones.Neck, HumanBodyBones.Chest, HumanBodyBones.Head, 0.35f, 3.8f, scale);
-        AddBody(HumanBodyBones.Head, HumanBodyBones.Neck, HumanBodyBones.Head, 2.8f, 2.5f, scale);
+        AddBody(HumanBodyBones.Spine, HumanBodyBones.Hips, HumanBodyBones.Chest, 1.7f, 4.0f, scale);
+        AddBody(HumanBodyBones.Chest, HumanBodyBones.Spine, HumanBodyBones.Neck, 2.5f, 4.0f, scale);
+        AddBody(HumanBodyBones.Neck, HumanBodyBones.Chest, HumanBodyBones.Head, 0.35f, 5.0f, scale);
+        AddBody(HumanBodyBones.Head, HumanBodyBones.Neck, HumanBodyBones.Head, 2.8f, 4.0f, scale);
         AddBody(HumanBodyBones.LeftUpperArm, HumanBodyBones.Chest, HumanBodyBones.LeftLowerArm, 0.5f, 1.7f, scale);
         AddBody(HumanBodyBones.LeftLowerArm, HumanBodyBones.LeftUpperArm, HumanBodyBones.LeftHand, 0.4f, 1.3f, scale);
         AddBody(HumanBodyBones.LeftHand, HumanBodyBones.LeftLowerArm, HumanBodyBones.LeftHand, 0.3f, 1.2f, scale);
@@ -1037,15 +1189,30 @@ public class PetRagdollController : MonoBehaviour
             joint.xMotion = ConfigurableJointMotion.Locked;
             joint.yMotion = ConfigurableJointMotion.Locked;
             joint.zMotion = ConfigurableJointMotion.Locked;
-            float lowX, highX, limY, limZ;
-            ComputeJointLimits(b.type, out lowX, out highX, out limY, out limZ);
-            joint.angularXMotion = ConfigurableJointMotion.Limited;
-            joint.angularYMotion = ConfigurableJointMotion.Limited;
-            joint.angularZMotion = ConfigurableJointMotion.Limited;
-            joint.lowAngularXLimit = new SoftJointLimit { limit = lowX };
-            joint.highAngularXLimit = new SoftJointLimit { limit = highX };
-            joint.angularYLimit = new SoftJointLimit { limit = limY };
-            joint.angularZLimit = new SoftJointLimit { limit = limZ };
+            // The torso chain (pelvis→spine→chest→neck→head) is kept rigid upright: the user
+            // wants the head to stay over the body no matter which limb is pulled, never to
+            // pitch back / lie down like a suspended puppet. Limbs keep their anatomical limits
+            // and spring drives below; the torso's angular DOFs are locked to the snapshot pose.
+            bool rigidTorso = b.type == HumanBodyBones.Spine || b.type == HumanBodyBones.Chest ||
+                              b.type == HumanBodyBones.Neck || b.type == HumanBodyBones.Head;
+            if (rigidTorso)
+            {
+                joint.angularXMotion = ConfigurableJointMotion.Locked;
+                joint.angularYMotion = ConfigurableJointMotion.Locked;
+                joint.angularZMotion = ConfigurableJointMotion.Locked;
+            }
+            else
+            {
+                float lowX, highX, limY, limZ;
+                ComputeJointLimits(b.type, out lowX, out highX, out limY, out limZ);
+                joint.angularXMotion = ConfigurableJointMotion.Limited;
+                joint.angularYMotion = ConfigurableJointMotion.Limited;
+                joint.angularZMotion = ConfigurableJointMotion.Limited;
+                joint.lowAngularXLimit = new SoftJointLimit { limit = lowX };
+                joint.highAngularXLimit = new SoftJointLimit { limit = highX };
+                joint.angularYLimit = new SoftJointLimit { limit = limY };
+                joint.angularZLimit = new SoftJointLimit { limit = limZ };
+            }
             joint.rotationDriveMode = RotationDriveMode.Slerp;
             joint.targetRotation = Quaternion.identity;
             joint.enableCollision = false;
@@ -1065,7 +1232,7 @@ public class PetRagdollController : MonoBehaviour
                 if (_preexistingColliders[p] != null) Physics.IgnoreCollision(ci, _preexistingColliders[p], true);
         }
 
-        _grabPlaneDepth = Vector3.Dot(grabWorldPoint - _cam.transform.position, _cam.transform.forward);
+        _grabPlaneDepth = grabDepth;
         _grabLocalPoint = _grabRb.transform.InverseTransformPoint(grabWorldPoint);
         Vector3 target0 = ComputeWorldTarget(cursorPx);
         _rootOffset = _hipsRb.position - target0;
@@ -1215,7 +1382,10 @@ public class PetRagdollController : MonoBehaviour
         rb.angularDrag = 5f;
         rb.interpolation = RigidbodyInterpolation.None;
         rb.collisionDetectionMode = CollisionDetectionMode.Discrete;
-        rb.constraints = RigidbodyConstraints.None;
+        // The pelvis must never be spun by joint reactions inside a physics step: without a real
+        // constraint the joint solver could rotate it tens of degrees per step and rendering
+        // showed the body pitched back even though FixedUpdate re-set the rotation every step.
+        rb.constraints = type == HumanBodyBones.Hips ? RigidbodyConstraints.FreezeRotation : RigidbodyConstraints.None;
         rb.maxAngularVelocity = 12f;
         rb.maxDepenetrationVelocity = 2f;
         rb.solverIterations = 12;

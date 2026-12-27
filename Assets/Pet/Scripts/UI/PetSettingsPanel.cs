@@ -595,15 +595,15 @@ public class PetSettingsPanel : MonoBehaviour
         ragdollSliderValues.Clear();
         ragdollSliderGetters.Clear();
         ragdollSliderFormats.Clear();
-        AddRagdollSlider(cardRagdoll, "关节肌肉", 20f, 600f, "0",
+        AddRagdollSlider(cardRagdoll, "关节刚度", 20f, 600f, "0",
             () => config.devRagdoll.jointSpring, v => config.devRagdoll.jointSpring = v);
-        AddRagdollSlider(cardRagdoll, "抓取弹簧", 50f, 2000f, "0",
+        AddRagdollSlider(cardRagdoll, "抓取力度", 50f, 2000f, "0",
             () => config.devRagdoll.grabSpring, v => config.devRagdoll.grabSpring = v);
         AddRagdollSlider(cardRagdoll, "抓取阻尼", 0f, 120f, "0",
             () => config.devRagdoll.grabDamping, v => config.devRagdoll.grabDamping = v);
-        AddRagdollSlider(cardRagdoll, "根弹簧", 0f, 2000f, "0",
+        AddRagdollSlider(cardRagdoll, "根跟随", 0f, 2000f, "0",
             () => config.devRagdoll.rootSpring, v => config.devRagdoll.rootSpring = v);
-        AddRagdollSlider(cardRagdoll, "直立辅助", 0f, 200f, "0",
+        AddRagdollSlider(cardRagdoll, "直立辅助", 0f, 600f, "0",
             () => config.devRagdoll.uprightSpring, v => config.devRagdoll.uprightSpring = v);
         AddRagdollSlider(cardRagdoll, "重力", 0f, 2f, "0.00",
             () => config.devRagdoll.gravityScale, v => config.devRagdoll.gravityScale = v);
@@ -611,8 +611,6 @@ public class PetSettingsPanel : MonoBehaviour
             () => config.devRagdoll.floorFriction, v => config.devRagdoll.floorFriction = v);
         AddRagdollSlider(cardRagdoll, "拖步强度", 0f, 2f, "0.00",
             () => config.devRagdoll.stepStrength, v => config.devRagdoll.stepStrength = v);
-        AddRagdollSlider(cardRagdoll, "悬空阈值", 0.01f, 0.15f, "0.00",
-            () => config.devRagdoll.liftThreshold, v => config.devRagdoll.liftThreshold = v);
 
         var rdResetRow = Line(cardRagdoll, null);
         var rdResetBtn = PetUIFactory.GhostBtn(rdResetRow, "恢复默认参数", () =>

@@ -303,10 +303,15 @@ public class PetHUD : MonoBehaviour
         Vector3 rf = rig.GetBoneTransform(HumanBodyBones.RightFoot).position - hips.position;
         Vector3 lh = rig.GetBoneTransform(HumanBodyBones.LeftHand).position - hips.position;
         Vector3 rh = rig.GetBoneTransform(HumanBodyBones.RightHand).position - hips.position;
+        var lfoot = rig.GetBoneTransform(HumanBodyBones.LeftFoot);
+        var lknee = rig.GetBoneTransform(HumanBodyBones.LeftLowerLeg);
         return tag + " footL=(" + (lf.x / r).ToString("0.00") + "," + (lf.y / r).ToString("0.00") + ")" +
                " footR=(" + (rf.x / r).ToString("0.00") + "," + (rf.y / r).ToString("0.00") + ")" +
                " handL=(" + (lh.x / r).ToString("0.00") + "," + (lh.y / r).ToString("0.00") + ")" +
-               " handR=(" + (rh.x / r).ToString("0.00") + "," + (rh.y / r).ToString("0.00") + ")";
+               " handR=(" + (rh.x / r).ToString("0.00") + "," + (rh.y / r).ToString("0.00") + ")" +
+               " r=" + r.ToString("0.000") + " hipFoot=" + Vector3.Distance(hips.position, lfoot.position).ToString("0.000") +
+               " kneeFoot=" + Vector3.Distance(lknee.position, lfoot.position).ToString("0.000") +
+               " hipHead=" + Vector3.Distance(hips.position, head.position).ToString("0.000");
     }
 
     private IEnumerator SelfTestRagdoll()
@@ -353,6 +358,8 @@ public class PetHUD : MonoBehaviour
         var diagLFoot = rigS.GetBoneTransform(HumanBodyBones.LeftFoot);
         var diagRFoot = rigS.GetBoneTransform(HumanBodyBones.RightFoot);
         float swingMinS = 999f, swingMaxS = -999f;
+        Quaternion hipsRot0S = diagHips != null ? diagHips.rotation : Quaternion.identity;
+        float maxTiltS = 0f, maxAngVelS = 0f, maxLinVelS = 0f, maxTiltAtS = 0f;
         string poseStartS = RagdollPoseDiag(rigS, "start");
         float tS = 0f, durS = 1.25f, worstErrS = 0f, maxAirS = 0f, maxWalkS = 0f;
         string poseGroundS = "", poseAirS = "";
@@ -381,6 +388,17 @@ public class PetHUD : MonoBehaviour
             }
             if (poseGroundS.Length == 0 && tS >= 0.62f) poseGroundS = RagdollPoseDiag(rigS, "ground");
             if (poseAirS.Length == 0 && tS >= 1.18f) poseAirS = RagdollPoseDiag(rigS, "air");
+            if (diagHips != null)
+            {
+                float tiltNowS = Quaternion.Angle(hipsRot0S, diagHips.rotation);
+                if (tiltNowS > maxTiltS) { maxTiltS = tiltNowS; maxTiltAtS = tS; }
+                var hrbS = diagHips.GetComponent<Rigidbody>();
+                if (hrbS != null)
+                {
+                    maxAngVelS = Mathf.Max(maxAngVelS, hrbS.angularVelocity.magnitude);
+                    maxLinVelS = Mathf.Max(maxLinVelS, hrbS.velocity.magnitude);
+                }
+            }
             yield return null;
         }
         Debug.Log("[SelfTestRagdoll] pose " + poseStartS + " | " + poseGroundS + " | " + poseAirS +
@@ -400,7 +418,64 @@ public class PetHUD : MonoBehaviour
                   " maxAir=" + maxAirS.ToString("0.00") +
                   " leftovers=" + leftoversS +
                   " controllerDragging=" + (acS != null && acS.isDragging) +
+                  " maxTilt=" + maxTiltS.ToString("0.0") + "@" + maxTiltAtS.ToString("0.00") + "s" +
+                  " maxAngVel=" + maxAngVelS.ToString("0.0") +
+                  " maxLinVel=" + maxLinVelS.ToString("0.0") +
                   " status=" + statusS);
+
+        // Scenario 2: drag by the left hand horizontally (the thrash case).
+        yield return new WaitForSeconds(0.5f);
+        Transform handS = rigS.GetBoneTransform(HumanBodyBones.LeftHand);
+        if (handS != null)
+        {
+            Vector3 hsp = camS.WorldToScreenPoint(handS.position);
+            Vector2 hcur = new Vector2(hsp.x, hsp.y);
+            PetBodyPart hpart; Transform hbone; Vector3 hworld;
+            if (PetHitTest.TryHitPart(camS, rigS, hcur, out hpart, out hbone, out hworld))
+            {
+                string herr = "";
+                bool hbegan = ctrlS.Begin(rigS, camS, layoutS, hpart, hbone, hworld, hcur, out herr);
+                Debug.Log("[SelfTestRagdoll] handhit part=" + PetBodyPartUtil.AsciiName(hpart) + " bone=" +
+                          (hbone != null ? hbone.name : "null") + " begin=" + hbegan + " err=" + herr);
+                if (hbegan)
+                {
+                    Vector2 hhost0 = layoutS.HostPosition;
+                    var hHips = rigS.GetBoneTransform(HumanBodyBones.Hips);
+                    Quaternion hRot0 = hHips.rotation;
+                    float hT = 0f, hDur = 0.75f, hWorst = 0f, hTilt = 0f, hAng = 0f, hLin = 0f;
+                    while (hT < hDur)
+                    {
+                        hT += Time.deltaTime;
+                        Vector2 hoff = new Vector2(100f * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(hT / 0.6f)), 0f);
+                        Vector2 hhostD = layoutS.HostPosition - hhost0;
+                        Vector2 hscreen = hcur + hoff - new Vector2(hhostD.x, -hhostD.y);
+                        ctrlS.Tick(hscreen);
+                        hWorst = Mathf.Max(hWorst, ctrlS.LastGrabError);
+                        if (hHips != null)
+                        {
+                            hTilt = Mathf.Max(hTilt, Quaternion.Angle(hRot0, hHips.rotation));
+                            var hrb = hHips.GetComponent<Rigidbody>();
+                            if (hrb != null)
+                            {
+                                hAng = Mathf.Max(hAng, hrb.angularVelocity.magnitude);
+                                hLin = Mathf.Max(hLin, hrb.velocity.magnitude);
+                            }
+                        }
+                        yield return null;
+                    }
+                    string hpose = RagdollPoseDiag(rigS, "handend");
+                    ctrlS.End();
+                    yield return null;
+                    yield return null;
+                    Debug.Log("[SelfTestRagdoll] hand err=" + hWorst.ToString("0.000") + "m tilt=" +
+                              hTilt.ToString("0.0") + " maxAngVel=" + hAng.ToString("0.0") +
+                              " maxLinVel=" + hLin.ToString("0.0") + " pose=" + hpose +
+                              " animatorEnabled=" + rigS.enabled + " stateIdle=" +
+                              rigS.GetCurrentAnimatorStateInfo(0).IsName("Idle") + " leftovers=" +
+                              rigS.GetComponentsInChildren<Rigidbody>(true).Length);
+                }
+            }
+        }
         yield return new WaitForSeconds(0.2f);
         Application.Quit(0);
     }

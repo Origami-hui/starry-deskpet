@@ -160,6 +160,13 @@ public class PetConfig
     [Header("Motion library (emotion → bundles)")]
     public MotionLibraryConfig motionLibrary = new MotionLibraryConfig();
 
+    /// <summary>
+    /// P0 drag-ragdoll debug knobs (设置 → 开发者选项 → 拖拽布娃娃). Persisted with the rest of
+    /// the config; PetHUD applies it to PetRagdollSettings on startup and on every save.
+    /// </summary>
+    [Header("Developer: drag ragdoll (P0)")]
+    public RagdollConfig devRagdoll = new RagdollConfig();
+
     [Header("Tools (function calling / MCP)")]
     public ToolsConfig tools = new ToolsConfig();
 
@@ -453,6 +460,15 @@ public class PetConfig
         bool skillsChanged = NormalizeSkills();
         if (harness.idleStopMinutes < 0) harness.idleStopMinutes = 0;
         if (harness.idleStopMinutes > 1440) harness.idleStopMinutes = 1440;
+        if (devRagdoll == null) devRagdoll = new RagdollConfig();
+        bool ragdollAdded = false;
+        if (devRagdoll.jointSpring <= 0f) { devRagdoll.jointSpring = PetRagdollSettings.DefaultJointSpring; ragdollAdded = true; }
+        if (devRagdoll.grabSpring <= 0f) { devRagdoll.grabSpring = PetRagdollSettings.DefaultGrabSpring; ragdollAdded = true; }
+        if (devRagdoll.grabDamping < 0f) { devRagdoll.grabDamping = PetRagdollSettings.DefaultGrabDamping; ragdollAdded = true; }
+        if (devRagdoll.rootSpring < 0f) { devRagdoll.rootSpring = PetRagdollSettings.DefaultRootSpring; ragdollAdded = true; }
+        if (devRagdoll.uprightSpring < 0f) { devRagdoll.uprightSpring = PetRagdollSettings.DefaultUprightSpring; ragdollAdded = true; }
+        if (devRagdoll.gravityScale < 0f) { devRagdoll.gravityScale = PetRagdollSettings.DefaultGravityScale; ragdollAdded = true; }
+        if (devRagdoll.floorFriction < 0f) { devRagdoll.floorFriction = PetRagdollSettings.DefaultFloorFriction; ragdollAdded = true; }
         int contextClean = (contextLimitK == 128 || contextLimitK == 1000) ? contextLimitK : 300;
         bool contextChanged = contextClean != contextLimitK;
         contextLimitK = contextClean;
@@ -493,7 +509,7 @@ public class PetConfig
         }
         harness.backendOrder = clean;
         bool motionChanged = NormalizeMotionLibrary();
-        return changed || motionChanged || wechatChanged || speakUpChanged || contextChanged || skillsChanged;
+        return changed || motionChanged || wechatChanged || speakUpChanged || contextChanged || skillsChanged || ragdollAdded;
     }
 
     private bool NormalizeSkills()

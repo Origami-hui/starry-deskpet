@@ -151,6 +151,15 @@ public sealed class AvatarLocomotionController : MonoBehaviour
             return;
         }
 
+        // P0 active-ragdoll drag: the drag handle rebases PetOrigin itself; a random walk
+        // starting mid-grab would fight the window rebase and the walk bools would leak onto
+        // the resumed Animator.
+        if (PetRagdollController.Active)
+        {
+            if (_walking) StopWalking();
+            return;
+        }
+
         ResolveAnimatorSmart(false);
         ResolveBoundsRenderersSmart(false);
 

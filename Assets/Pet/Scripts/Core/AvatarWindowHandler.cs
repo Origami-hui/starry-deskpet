@@ -175,6 +175,14 @@ public class AvatarWindowHandler : MonoBehaviour
 #if !UNITY_STANDALONE_WIN
         return;
 #endif
+        // P0 active-ragdoll drag moves PetOrigin itself. Release any window-snap ownership so
+        // it cannot pin the window behind the drag; snap evaluation resumes after release.
+        if (PetRagdollController.Active)
+        {
+            if (snappedHWND != IntPtr.Zero) ClearSnapAndHide(true);
+            wasDragging = false;
+            return;
+        }
         if (snappedHWND != IntPtr.Zero)
         {
             if ((transform.lossyScale - _prevLossyScale).sqrMagnitude > 1e-8f) { _snapSmoothingActive = false; _snapVelX = _snapVelY = 0f; }

@@ -456,6 +456,24 @@ public class AvatarMouseTracking : MonoBehaviour
 
     void LateUpdate()
     {
+        // P0 active-ragdoll drag: the grabbed limb leads and the bones are physics-driven, so
+        // aiming the head/eyes/spine on top of it would fight the ragdoll. Clear the eased state
+        // so tracking resumes from rest once the drag ends.
+        if (PetRagdollController.Active)
+        {
+            if (!motionSuppressed)
+            {
+                motionSuppressed = true;
+                ResetTrackingState();
+            }
+            else
+            {
+                smoothYaw = smoothPitch = 0f;
+                spineTrackingWeight = 0f;
+            }
+            rangeWeight = 0f;
+            return;
+        }
         if (!trackingReady)
         {
             if (Time.unscaledTime < nextBindAt) return;

@@ -126,6 +126,9 @@ public class AvatarHideHandler : MonoBehaviour
 
     void Update()
     {
+        // P0 active-ragdoll drag: the physics body and the drag handle own PetOrigin, so pause
+        // the edge-cling / hide state machine (including its silhouette pinning) while active.
+        if (PetRagdollController.Active) return;
         if (animator == null || controller == null || dragHandle == null)
         {
             // Runtime-injected avatar components may not exist yet on the first frames; poll

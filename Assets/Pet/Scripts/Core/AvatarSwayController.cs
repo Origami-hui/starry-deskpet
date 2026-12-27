@@ -125,6 +125,10 @@ public class AvatarSwayController : MonoBehaviour
 
     void Update()
     {
+        // P0 active-ragdoll drag owns the body: the Animator is suspended and the physics
+        // snapshot already carries the carried-pose lean. Do not touch the animator flags or
+        // the lean springs until the drag ends.
+        if (PetRagdollController.Active) { wasActive = false; return; }
         EnsureAnimatorAndBones();
         if (!anim || !hips) return;
 
@@ -204,6 +208,7 @@ public class AvatarSwayController : MonoBehaviour
 
     void LateUpdate()
     {
+        if (PetRagdollController.Active) return;
         if (!anim || !hips) return;
         if (effectWeight <= 0.0001f) { ClearPreviousAdditivesIfAny(); return; }
 
@@ -293,6 +298,28 @@ public class AvatarSwayController : MonoBehaviour
             lastLegLAddLocal = Quaternion.identity;
             lastLegRAddLocal = Quaternion.identity;
         }
+    }
+
+    /// <summary>
+    /// Called by PetRagdollController.End after the ragdoll components are destroyed and the
+    /// Animator is re-enabled. Undoes any additive lean still recorded on the bones and resets
+    /// every spring/velocity so the first frame back in Idle starts from rest (no snap / flip).
+    /// </summary>
+    public void ResetAfterRagdoll()
+    {
+        EnsureAnimatorAndBones();
+        ClearPreviousAdditivesIfAny();
+        wasActive = false;
+        leanZ = leanX = 0f;
+        leanZVel = leanXVel = 0f;
+        limbZ = limbX = 0f;
+        effectWeight = 0f;
+        filteredDelta = Vector2.zero;
+        prevMousePos = AvatarMouseTracking.ScreenCursor();
+#if UNITY_STANDALONE_WIN
+        RefreshWindowHandle();
+        prevWinPos = hwnd != IntPtr.Zero ? GetWindowPosition(hwnd) : Vector2Int.zero;
+#endif
     }
 
     void EnsureAnimatorAndBones()

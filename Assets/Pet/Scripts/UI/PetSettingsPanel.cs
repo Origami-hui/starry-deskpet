@@ -101,6 +101,15 @@ public class PetSettingsPanel : MonoBehaviour
     private Text devClipStatus;            // 载入 / 播放 / 错误信息
     private Button devClipToggleBtn;       // 选择文件后变为 "播放/停止"
     private Text devClipToggleLabel;
+    // P0 拖拽布娃娃调试区（开发者选项）：开关 + 参数滑条 + 上次拖拽状态摘要。
+    private PetToggle ragdollToggle;
+    private PetToggle ragdollOverlayToggle;
+    private readonly List<Slider> ragdollSliders = new List<Slider>();
+    private readonly List<Text> ragdollSliderValues = new List<Text>();
+    private readonly List<Func<float>> ragdollSliderGetters = new List<Func<float>>();
+    private readonly List<string> ragdollSliderFormats = new List<string>();
+    private Text ragdollStatusLabel;
+    private float ragdollUiTimer;
     // 主动搭话：设置收在独立浮层（PetSpeakUpEditor）里，卡片上只留一行摘要 + 「设置」按钮。
     private Text speakUpSummary;
     private PetSpeakUpEditor speakUpEditor;
@@ -550,6 +559,74 @@ public class PetSettingsPanel : MonoBehaviour
         var motionLibBtn = PetUIFactory.GhostBtn(motionLibRow, "打开…", OpenMotionLibrary, 12);
         PetUIFactory.FixedWidth(motionLibBtn.gameObject, 58f);
 
+        // ---- P0 拖拽布娃娃（主动布娃娃）调试区 -------------------------------
+        // 开关与参数滑条即时写入 PetRagdollSettings（拖动过程中也能实时调参），
+        // 「保存设置」时随 pet-config.json 的 devRagdoll 持久化。
+        SubTitle(bodyContent, "拖拽布娃娃（P0 实验）");
+        var cardRagdoll = GroupCard(bodyContent);
+        if (config.devRagdoll == null) config.devRagdoll = new RagdollConfig();
+        var rdEnableRow = Line(cardRagdoll, "布娃娃拖拽");
+        var rdEnableSpacer = new GameObject("Spacer", typeof(RectTransform));
+        rdEnableSpacer.transform.SetParent(rdEnableRow, false);
+        PetUIFactory.FlexibleWidth(rdEnableSpacer);
+        var rdEnableWrap = PetUIFactory.KeepHeight(rdEnableRow, 24f, 42f);
+        ragdollToggle = PetUIFactory.Toggle(rdEnableWrap, config.devRagdoll.enabled, on =>
+        {
+            if (config.devRagdoll == null) config.devRagdoll = new RagdollConfig();
+            config.devRagdoll.enabled = on;
+            ApplyRagdollLive();
+        });
+        HintOn(rdEnableWrap, "开：按住角色身体任意部位拖动时启用主动布娃娃（识别被抓部位、被抓处最先跟随光标、虚拟地板、窗口随身体移动，松手回到 Idle）。关：回到原来的窗口拖拽。");
+
+        var rdOverlayRow = Line(cardRagdoll, "调试浮层");
+        var rdOverlaySpacer = new GameObject("Spacer", typeof(RectTransform));
+        rdOverlaySpacer.transform.SetParent(rdOverlayRow, false);
+        PetUIFactory.FlexibleWidth(rdOverlaySpacer);
+        var rdOverlayWrap = PetUIFactory.KeepHeight(rdOverlayRow, 24f, 42f);
+        ragdollOverlayToggle = PetUIFactory.Toggle(rdOverlayWrap, config.devRagdoll.showDebugOverlay, on =>
+        {
+            if (config.devRagdoll == null) config.devRagdoll = new RagdollConfig();
+            config.devRagdoll.showDebugOverlay = on;
+            ApplyRagdollLive();
+        });
+        HintOn(rdOverlayWrap, "拖动时在光标旁显示当前抓到的部位、骨骼与实时参数。");
+
+        ragdollSliders.Clear();
+        ragdollSliderValues.Clear();
+        ragdollSliderGetters.Clear();
+        ragdollSliderFormats.Clear();
+        AddRagdollSlider(cardRagdoll, "关节肌肉", 20f, 600f, "0",
+            () => config.devRagdoll.jointSpring, v => config.devRagdoll.jointSpring = v);
+        AddRagdollSlider(cardRagdoll, "抓取弹簧", 50f, 2000f, "0",
+            () => config.devRagdoll.grabSpring, v => config.devRagdoll.grabSpring = v);
+        AddRagdollSlider(cardRagdoll, "抓取阻尼", 0f, 120f, "0",
+            () => config.devRagdoll.grabDamping, v => config.devRagdoll.grabDamping = v);
+        AddRagdollSlider(cardRagdoll, "根弹簧", 0f, 2000f, "0",
+            () => config.devRagdoll.rootSpring, v => config.devRagdoll.rootSpring = v);
+        AddRagdollSlider(cardRagdoll, "直立辅助", 0f, 200f, "0",
+            () => config.devRagdoll.uprightSpring, v => config.devRagdoll.uprightSpring = v);
+        AddRagdollSlider(cardRagdoll, "重力", 0f, 2f, "0.00",
+            () => config.devRagdoll.gravityScale, v => config.devRagdoll.gravityScale = v);
+        AddRagdollSlider(cardRagdoll, "地板摩擦", 0f, 1f, "0.00",
+            () => config.devRagdoll.floorFriction, v => config.devRagdoll.floorFriction = v);
+
+        var rdResetRow = Line(cardRagdoll, null);
+        var rdResetBtn = PetUIFactory.GhostBtn(rdResetRow, "恢复默认参数", () =>
+        {
+            if (config.devRagdoll == null) config.devRagdoll = new RagdollConfig();
+            PetRagdollSettings.ResetToDefaults(config.devRagdoll);
+            SyncRagdollUiFromConfig();
+            Notify("布娃娃参数已恢复默认");
+        }, 12);
+        PetUIFactory.FlexibleWidth(rdResetBtn.gameObject);
+
+        var rdStatusRow = Line(cardRagdoll, "拖拽状态");
+        ragdollStatusLabel = PetUIFactory.Label(rdStatusRow, PetRagdollController.LastStatus, 11,
+            PetUIFactory.TextFaint, TextAnchor.MiddleLeft, false);
+        ragdollStatusLabel.horizontalOverflow = HorizontalWrapMode.Wrap;
+        ragdollStatusLabel.verticalOverflow = VerticalWrapMode.Truncate;
+        PetUIFactory.FlexibleWidth(ragdollStatusLabel.gameObject);
+
         // 主动搭话的「语音回复」开关已经和其余设置一起收进「AI能力设置 → 主动搭话 → 设置…」
         // 浮层里，开发者选项不再保留任何主动搭话面板。
 
@@ -831,6 +908,17 @@ public class PetSettingsPanel : MonoBehaviour
             {
                 speakTimer = 0.5f;
                 RefreshSpeakUpSummary();
+            }
+        }
+
+        // 拖拽状态摘要：面板打开时每 0.25s 刷新一次，拖动结束后能看到"上次拖了哪个部位"。
+        if (ragdollStatusLabel != null && IsVisible)
+        {
+            ragdollUiTimer -= Time.unscaledDeltaTime;
+            if (ragdollUiTimer <= 0f)
+            {
+                ragdollUiTimer = 0.25f;
+                RefreshRagdollStatus();
             }
         }
 
@@ -1152,6 +1240,66 @@ public class PetSettingsPanel : MonoBehaviour
         if (asrLabel != null) asrLabel.text = AsrLabel(config);
         RefreshAsrDiag();
         RefreshTtsFields();
+        SyncRagdollUiFromConfig();
+    }
+
+    // ---- P0 drag-ragdoll debug controls -----------------------------------
+
+    private void AddRagdollSlider(Transform card, string label, float min, float max, string fmt,
+        Func<float> getter, Action<float> setter)
+    {
+        if (config.devRagdoll == null) config.devRagdoll = new RagdollConfig();
+        var row = Line(card, label);
+        float initial = Mathf.Clamp(getter(), min, max);
+        int idx = ragdollSliders.Count;
+        ragdollSliderGetters.Add(getter);
+        ragdollSliderFormats.Add(fmt);
+        var slider = PetUIFactory.Slider(row, min, max, initial, v =>
+        {
+            setter(v);
+            ApplyRagdollLive();
+            if (idx < ragdollSliderValues.Count && ragdollSliderValues[idx] != null)
+                ragdollSliderValues[idx].text = v.ToString(ragdollSliderFormats[idx]);
+        });
+        PetUIFactory.FlexibleWidth(slider.gameObject);
+        ragdollSliders.Add(slider);
+        var valueText = PetUIFactory.Label(row, initial.ToString(fmt), 11, PetUIFactory.TextDim,
+            TextAnchor.MiddleRight, false);
+        PetUIFactory.FixedWidth(valueText.gameObject, 44f);
+        ragdollSliderValues.Add(valueText);
+    }
+
+    private void ApplyRagdollLive()
+    {
+        if (config == null) return;
+        if (config.devRagdoll == null) config.devRagdoll = new RagdollConfig();
+        PetRagdollSettings.Apply(config.devRagdoll);
+    }
+
+    private void SyncRagdollUiFromConfig()
+    {
+        if (config == null) return;
+        if (config.devRagdoll == null) config.devRagdoll = new RagdollConfig();
+        var rd = config.devRagdoll;
+        if (ragdollToggle != null) ragdollToggle.Set(rd.enabled, false);
+        if (ragdollOverlayToggle != null) ragdollOverlayToggle.Set(rd.showDebugOverlay, false);
+        for (int i = 0; i < ragdollSliders.Count; i++)
+        {
+            if (i >= ragdollSliderGetters.Count) break;
+            float v = ragdollSliderGetters[i]();
+            if (ragdollSliders[i] != null && Mathf.Abs(ragdollSliders[i].value - v) > 0.0001f)
+                ragdollSliders[i].SetValueWithoutNotify(v);
+            if (i < ragdollSliderValues.Count && ragdollSliderValues[i] != null)
+                ragdollSliderValues[i].text = v.ToString(ragdollSliderFormats[i]);
+        }
+        PetRagdollSettings.Apply(rd);
+        RefreshRagdollStatus();
+    }
+
+    private void RefreshRagdollStatus()
+    {
+        if (ragdollStatusLabel == null) return;
+        ragdollStatusLabel.text = PetRagdollController.LastStatus;
     }
 
     private static string KeyLabel(string raw)
@@ -2242,6 +2390,8 @@ public class PetSettingsPanel : MonoBehaviour
         if (deepThinkingToggle != null) config.deepThinking = deepThinkingToggle.isOn;
         if (config.interaction == null) config.interaction = new InteractionConfig();
         if (handTrackingToggle != null) config.interaction.handTracking = handTrackingToggle.isOn;
+        if (config.devRagdoll == null) config.devRagdoll = new RagdollConfig();
+        PetRagdollSettings.Apply(config.devRagdoll);
         // brain 字段是大脑选择的唯一来源；同步旧 harness 标记并归一后端顺序。
         if (config.harness == null) config.harness = new HarnessConfig();
         config.harness.enabled = config.BrainEnabled;

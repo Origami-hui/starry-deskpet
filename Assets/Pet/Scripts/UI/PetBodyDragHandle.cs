@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using Kirurobo;
@@ -19,6 +20,12 @@ public class PetBodyDragHandle : MonoBehaviour, IBeginDragHandler, IDragHandler,
     [Range(0f, 100f)] public float dragSmooth = 0f;
 
     public bool IsDragging { get { return dragging; } }
+
+    /// <summary>True while the drag is driven by the P0 active-ragdoll controller.</summary>
+    public bool IsRagdollDragging { get { return ragdollDragging; } }
+
+    /// <summary>Which body region the current ragdoll drag grabbed (None in window-drag mode).</summary>
+    public PetBodyPart RagdollPart { get; private set; }
 
     /// <summary>True while any pet window is being carried. Read by the reach IK to stand down.</summary>
     public static bool IsDragActive { get; private set; }
@@ -46,6 +53,13 @@ public class PetBodyDragHandle : MonoBehaviour, IBeginDragHandler, IDragHandler,
     }
 
     private bool dragging;
+    // P0 active-ragdoll drag: the Animator is suspended, the body follows the grabbed limb.
+    private bool ragdollDragging;
+    private PetRagdollController ragdoll;
+    private float ragdollStartTime;
+#if UNITY_STANDALONE_WIN
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vKey);
+#endif
     // While an edge-hide sequence owns the pet the drag target is pinned to the snapped
     // origin; the pointer can keep moving (or be released) without pulling it away.
     private bool pinned;
@@ -75,12 +89,42 @@ public class PetBodyDragHandle : MonoBehaviour, IBeginDragHandler, IDragHandler,
         if (win == null) win = FindObjectOfType<UniWindowController>();
         if (win == null) return;
 
-        // The pet must stay grabbable while a panel is open: the panel is a sibling UI object,
-        // so a press on the character (not on the panel) reaches this full-rect handle. The
-        // press still has to land on the character; transparent space stays click-through.
-        if (!OnPet(eventData.position)) return;
-
         RefreshRig();
+
+        // P0 active-ragdoll path. Try the OS cursor first (the EventSystem position can lag on
+        // transparent pixels), then the event position as a fallback. If the ragdoll refuses
+        // (non-humanoid etc.) the original whole-window carry below still runs unchanged.
+        bool ragdollStarted = false;
+        Camera cam = Camera.main;
+        if (cam == null) cam = FindObjectOfType<Camera>();
+        if (PetRagdollSettings.Enabled && rig != null && cam != null)
+        {
+            Vector2 cursorPx = AvatarMouseTracking.ScreenCursor(cam);
+            PetBodyPart part;
+            Transform bone;
+            Vector3 world;
+            bool hit = PetHitTest.TryHitPart(cam, rig, cursorPx, out part, out bone, out world);
+            if (!hit) hit = PetHitTest.TryHitPart(cam, rig, eventData.position, out part, out bone, out world);
+            if (hit)
+            {
+                ragdoll = PetRagdollController.Ensure(rig);
+                string err = "";
+                if (ragdoll != null && ragdoll.Begin(rig, cam, PetWindowLayout.Instance, part, bone, world, cursorPx, out err))
+                {
+                    ragdollStarted = true;
+                    ragdollDragging = true;
+                    ragdollStartTime = Time.unscaledTime;
+                    RagdollPart = part;
+                }
+                else
+                {
+                    Debug.LogWarning("[RagdollDrag] begin failed: " + err);
+                    if (ragdoll != null) ragdoll.Abort();
+                }
+            }
+        }
+        if (!ragdollStarted && !OnPet(eventData.position)) return;
+
         lastCursor = win.cursorPosition;
 
         if (!dragging)
@@ -99,12 +143,13 @@ public class PetBodyDragHandle : MonoBehaviour, IBeginDragHandler, IDragHandler,
         dragVel = Vector2.zero;
         dragTarget = PetOrigin;
         dragStartPos = PetOrigin;
+        if (!ragdollStarted) { ragdollDragging = false; RagdollPart = PetBodyPart.None; }
         PetAudio.DragStart();
     }
 
     public void OnDrag(PointerEventData eventData)
     {
-        if (!dragging || win == null || pinned) return;
+        if (!dragging || win == null || pinned || ragdollDragging) return;
         if (eventData.button != PointerEventData.InputButton.Left) return;
 
         // A window-snap sit pins the pet to a window edge, so Y is locked. The taskbar-lay pose
@@ -133,6 +178,20 @@ public class PetBodyDragHandle : MonoBehaviour, IBeginDragHandler, IDragHandler,
     {
         if (!dragging || win == null) return;
 
+        if (ragdollDragging)
+        {
+            if (ragdoll == null) { EndDragging(); return; }
+            Camera cam = Camera.main;
+            if (cam == null) cam = FindObjectOfType<Camera>();
+            Vector2 cursorPx = cam != null ? AvatarMouseTracking.ScreenCursor(cam) : (Vector2)Input.mousePosition;
+            ragdoll.Tick(cursorPx);
+            // Once the drag is owned by the ragdoll the cursor can outrun the compact host
+            // window, so do not rely on the UI release event alone: poll the OS button state.
+            if (Time.unscaledTime - ragdollStartTime > 0.05f && !LeftButtonHeld())
+                EndDragging();
+            return;
+        }
+
         if (pinned)
         {
             PetOrigin = pinnedOrigin;
@@ -149,8 +208,18 @@ public class PetBodyDragHandle : MonoBehaviour, IBeginDragHandler, IDragHandler,
     /// stays active (so the avatar's "being carried" state/hide transitions keep working), but
     /// pointer movement no longer moves the pet.
     /// </summary>
+    private static bool LeftButtonHeld()
+    {
+#if UNITY_STANDALONE_WIN
+        if (!Application.isEditor)
+            return (GetAsyncKeyState(0x01) & 0x8000) != 0;
+#endif
+        return Input.GetMouseButton(0);
+    }
+
     public void PinAt(Vector2 origin)
     {
+        if (ragdollDragging) EndDragging();
         pinned = true;
         pinnedOrigin = origin;
         dragTarget = origin;
@@ -183,6 +252,12 @@ public class PetBodyDragHandle : MonoBehaviour, IBeginDragHandler, IDragHandler,
     public void CancelDrag()
     {
         pinned = false;
+        if (ragdollDragging)
+        {
+            ragdollDragging = false;
+            RagdollPart = PetBodyPart.None;
+            if (ragdoll != null) ragdoll.Abort();
+        }
         if (dragging)
         {
             if (win != null && hitTestStored) win.isHitTestEnabled = hitTestWas;
@@ -196,7 +271,11 @@ public class PetBodyDragHandle : MonoBehaviour, IBeginDragHandler, IDragHandler,
     private void EndDragging()
     {
         bool wasDragging = dragging;
+        bool wasRagdoll = ragdollDragging;
         pinned = false;
+        ragdollDragging = false;
+        RagdollPart = PetBodyPart.None;
+        if (wasRagdoll && ragdoll != null) ragdoll.End();
         if (dragging && win != null && hitTestStored) win.isHitTestEnabled = hitTestWas;
         hitTestStored = false;
         dragging = false;

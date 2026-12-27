@@ -81,6 +81,9 @@ public class PetHUD : MonoBehaviour
     {
         config = PetConfig.Load();
         handTracking = config.interaction == null || config.interaction.handTracking;
+        // Developer → 拖拽布娃娃 settings are process-wide statics; seed them from the saved
+        // config before the first frame so a disabled ragdoll / custom tuning survives restarts.
+        PetRagdollSettings.Apply(config.devRagdoll);
         PetAutoStart.RepairIfNeeded();
         PetAudio.Apply(config);
         PetAudio.Preload();
@@ -247,6 +250,10 @@ public class PetHUD : MonoBehaviour
         {
             StartCoroutine(SelfTestUi());
         }
+        if (PetLaunchArgs.Has("-selftest-ragdoll"))
+        {
+            StartCoroutine(SelfTestRagdoll());
+        }
         else
         {
             // Diagnostic only: opens the settings card so an external screenshot can check
@@ -277,6 +284,77 @@ public class PetHUD : MonoBehaviour
         yield return new WaitForSeconds(3f);
         Debug.Log("[Diag] panel still visible=" + settingsPanel.IsVisible +
                   " expanded=" + (layout != null && layout.IsExpanded));
+    }
+
+    /// <summary>
+    /// P0 drag-ragdoll check: run with `StarryDeskPet.exe -selftest-ragdoll`. Grabs the chest
+    /// through the same hit test the drag handle uses, drags the cursor target ~120 px sideways
+    /// for 0.7 s, releases, then logs whether the Animator came back in Idle with no ragdoll
+    /// components left behind.
+    /// </summary>
+    private IEnumerator SelfTestRagdoll()
+    {
+        yield return new WaitForSeconds(1.5f);
+        Animator rigS = GetPetAnimator();
+        Camera camS = Camera.main != null ? Camera.main : FindObjectOfType<Camera>();
+        var layoutS = PetWindowLayout.Instance;
+        Debug.Log("[SelfTestRagdoll] start rig=" + (rigS != null ? rigS.name : "null") +
+                  " humanoid=" + (rigS != null && rigS.isHuman) + " cam=" + (camS != null) +
+                  " enabled=" + PetRagdollSettings.Enabled + " layout=" + (layoutS != null));
+        if (rigS == null || camS == null || layoutS == null || !rigS.isHuman)
+        {
+            Debug.LogWarning("[SelfTestRagdoll] skipped: missing rig/camera/layout");
+            yield break;
+        }
+        Transform chestS = rigS.GetBoneTransform(HumanBodyBones.Chest);
+        if (chestS == null) chestS = rigS.GetBoneTransform(HumanBodyBones.Spine);
+        if (chestS == null)
+        {
+            Debug.LogWarning("[SelfTestRagdoll] skipped: no chest bone");
+            yield break;
+        }
+        Vector3 spS = camS.WorldToScreenPoint(chestS.position);
+        Vector2 cursorS = new Vector2(spS.x, spS.y);
+        PetBodyPart partS;
+        Transform boneS;
+        Vector3 worldS;
+        bool hitS = PetHitTest.TryHitPart(camS, rigS, cursorS, out partS, out boneS, out worldS);
+        Debug.Log("[SelfTestRagdoll] hit=" + hitS + " part=" + PetBodyPartUtil.AsciiName(partS) +
+                  " bone=" + (boneS != null ? boneS.name : "null"));
+        if (!hitS) yield break;
+
+        var ctrlS = PetRagdollController.Ensure(rigS);
+        string errS = "";
+        bool beganS = ctrlS.Begin(rigS, camS, layoutS, partS, boneS, worldS, cursorS, out errS);
+        Debug.Log("[SelfTestRagdoll] begin=" + beganS + " err=" + errS + " animatorEnabled=" + rigS.enabled);
+        if (!beganS) yield break;
+
+        Vector2 originS0 = layoutS.PetOrigin;
+        float tS = 0f, durS = 0.7f, worstErrS = 0f;
+        while (tS < durS)
+        {
+            tS += Time.deltaTime;
+            float kS = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(tS / durS));
+            ctrlS.Tick(cursorS + new Vector2(120f * kS, 0f));
+            worstErrS = Mathf.Max(worstErrS, ctrlS.LastGrabError);
+            yield return null;
+        }
+        Vector2 originS1 = layoutS.PetOrigin;
+        string statusS = PetRagdollController.LastStatus;
+        ctrlS.End();
+        yield return null;
+        yield return null;
+        int leftoversS = rigS.GetComponentsInChildren<Rigidbody>(true).Length;
+        bool idleS = rigS.enabled && rigS.GetCurrentAnimatorStateInfo(0).IsName("Idle");
+        var acS = rigS.GetComponent<AvatarAnimatorController>();
+        Debug.Log("[SelfTestRagdoll] end animatorEnabled=" + rigS.enabled + " stateIdle=" + idleS +
+                  " originDelta=" + (originS1 - originS0).ToString("0.0") +
+                  " worstGrabError=" + worstErrS.ToString("0.000") + "m" +
+                  " leftovers=" + leftoversS +
+                  " controllerDragging=" + (acS != null && acS.isDragging) +
+                  " status=" + statusS);
+        yield return new WaitForSeconds(0.2f);
+        Application.Quit(0);
     }
 
     /// <summary>
@@ -1658,6 +1736,8 @@ public class PetHUD : MonoBehaviour
         // 手部追踪总开关（设置 → 其他）：立即作用到已挂好的伸手 IK，无需重启。
         handTracking = cfg == null || cfg.interaction == null || cfg.interaction.handTracking;
         if (reach != null) reach.enableReach = handTracking;
+        // 开发者选项 → 拖拽布娃娃：保存设置时立即应用开关与参数（无需重启）。
+        if (cfg != null) PetRagdollSettings.Apply(cfg.devRagdoll);
         if (skillsPanel != null) skillsPanel.SetConfig(cfg);
     }
 

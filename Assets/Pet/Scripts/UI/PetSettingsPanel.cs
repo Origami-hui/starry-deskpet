@@ -609,6 +609,10 @@ public class PetSettingsPanel : MonoBehaviour
             () => config.devRagdoll.gravityScale, v => config.devRagdoll.gravityScale = v);
         AddRagdollSlider(cardRagdoll, "地板摩擦", 0f, 1f, "0.00",
             () => config.devRagdoll.floorFriction, v => config.devRagdoll.floorFriction = v);
+        AddRagdollSlider(cardRagdoll, "拖步强度", 0f, 2f, "0.00",
+            () => config.devRagdoll.stepStrength, v => config.devRagdoll.stepStrength = v);
+        AddRagdollSlider(cardRagdoll, "悬空阈值", 0.01f, 0.15f, "0.00",
+            () => config.devRagdoll.liftThreshold, v => config.devRagdoll.liftThreshold = v);
 
         var rdResetRow = Line(cardRagdoll, null);
         var rdResetBtn = PetUIFactory.GhostBtn(rdResetRow, "恢复默认参数", () =>

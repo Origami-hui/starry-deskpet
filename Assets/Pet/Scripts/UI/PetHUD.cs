@@ -292,6 +292,23 @@ public class PetHUD : MonoBehaviour
     /// for 0.7 s, releases, then logs whether the Animator came back in Idle with no ragdoll
     /// components left behind.
     /// </summary>
+    /// <summary>Airborne/dangle diagnostic: limb offsets from the hips in ruler units.</summary>
+    private static string RagdollPoseDiag(Animator rig, string tag)
+    {
+        var hips = rig.GetBoneTransform(HumanBodyBones.Hips);
+        var head = rig.GetBoneTransform(HumanBodyBones.Head);
+        if (hips == null || head == null) return tag + "=null";
+        float r = Mathf.Max(0.05f, Vector3.Distance(head.position, hips.position));
+        Vector3 lf = rig.GetBoneTransform(HumanBodyBones.LeftFoot).position - hips.position;
+        Vector3 rf = rig.GetBoneTransform(HumanBodyBones.RightFoot).position - hips.position;
+        Vector3 lh = rig.GetBoneTransform(HumanBodyBones.LeftHand).position - hips.position;
+        Vector3 rh = rig.GetBoneTransform(HumanBodyBones.RightHand).position - hips.position;
+        return tag + " footL=(" + (lf.x / r).ToString("0.00") + "," + (lf.y / r).ToString("0.00") + ")" +
+               " footR=(" + (rf.x / r).ToString("0.00") + "," + (rf.y / r).ToString("0.00") + ")" +
+               " handL=(" + (lh.x / r).ToString("0.00") + "," + (lh.y / r).ToString("0.00") + ")" +
+               " handR=(" + (rh.x / r).ToString("0.00") + "," + (rh.y / r).ToString("0.00") + ")";
+    }
+
     private IEnumerator SelfTestRagdoll()
     {
         yield return new WaitForSeconds(1.5f);
@@ -330,15 +347,44 @@ public class PetHUD : MonoBehaviour
         if (!beganS) yield break;
 
         Vector2 originS0 = layoutS.PetOrigin;
-        float tS = 0f, durS = 0.7f, worstErrS = 0f;
+        Vector2 hostS0 = layoutS.HostPosition;
+        var diagHips = rigS.GetBoneTransform(HumanBodyBones.Hips);
+        var diagHead = rigS.GetBoneTransform(HumanBodyBones.Head);
+        var diagLFoot = rigS.GetBoneTransform(HumanBodyBones.LeftFoot);
+        var diagRFoot = rigS.GetBoneTransform(HumanBodyBones.RightFoot);
+        float swingMinS = 999f, swingMaxS = -999f;
+        string poseStartS = RagdollPoseDiag(rigS, "start");
+        float tS = 0f, durS = 1.25f, worstErrS = 0f, maxAirS = 0f, maxWalkS = 0f;
+        string poseGroundS = "", poseAirS = "";
         while (tS < durS)
         {
             tS += Time.deltaTime;
-            float kS = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(tS / durS));
-            ctrlS.Tick(cursorS + new Vector2(120f * kS, 0f));
+            Vector2 offS;
+            if (tS < 0.7f)
+                offS = new Vector2(120f * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(tS / 0.7f)), 0f);
+            else
+                offS = new Vector2(120f, 90f * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((tS - 0.7f) / 0.55f)));
+            // Closed-loop cursor: the OS cursor moves by offS on the DESKTOP; its window-local
+            // screen position therefore moves opposite to the host window travel.
+            Vector2 hostDeltaS = layoutS.HostPosition - hostS0;
+            Vector2 screenNow = cursorS + offS - new Vector2(hostDeltaS.x, -hostDeltaS.y);
+            ctrlS.Tick(screenNow);
             worstErrS = Mathf.Max(worstErrS, ctrlS.LastGrabError);
+            maxAirS = Mathf.Max(maxAirS, ctrlS.AirBlend);
+            maxWalkS = Mathf.Max(maxWalkS, ctrlS.WalkBlend);
+            if (tS < 0.68f && diagHips != null && diagHead != null && diagLFoot != null && diagRFoot != null)
+            {
+                float rrS = Mathf.Max(0.05f, Vector3.Distance(diagHead.position, diagHips.position));
+                float spreadS = (diagLFoot.position.x - diagRFoot.position.x) / rrS;
+                swingMinS = Mathf.Min(swingMinS, spreadS);
+                swingMaxS = Mathf.Max(swingMaxS, spreadS);
+            }
+            if (poseGroundS.Length == 0 && tS >= 0.62f) poseGroundS = RagdollPoseDiag(rigS, "ground");
+            if (poseAirS.Length == 0 && tS >= 1.18f) poseAirS = RagdollPoseDiag(rigS, "air");
             yield return null;
         }
+        Debug.Log("[SelfTestRagdoll] pose " + poseStartS + " | " + poseGroundS + " | " + poseAirS +
+                  " | footSpread " + swingMinS.ToString("0.00") + ".." + swingMaxS.ToString("0.00"));
         Vector2 originS1 = layoutS.PetOrigin;
         string statusS = PetRagdollController.LastStatus;
         ctrlS.End();
@@ -350,6 +396,8 @@ public class PetHUD : MonoBehaviour
         Debug.Log("[SelfTestRagdoll] end animatorEnabled=" + rigS.enabled + " stateIdle=" + idleS +
                   " originDelta=" + (originS1 - originS0).ToString("0.0") +
                   " worstGrabError=" + worstErrS.ToString("0.000") + "m" +
+                  " maxWalk=" + maxWalkS.ToString("0.00") +
+                  " maxAir=" + maxAirS.ToString("0.00") +
                   " leftovers=" + leftoversS +
                   " controllerDragging=" + (acS != null && acS.isDragging) +
                   " status=" + statusS);

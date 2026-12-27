@@ -462,6 +462,17 @@ public class PetConfig
         if (harness.idleStopMinutes > 1440) harness.idleStopMinutes = 1440;
         if (devRagdoll == null) devRagdoll = new RagdollConfig();
         bool ragdollAdded = false;
+        if (devRagdoll.tuneVersion < PetRagdollSettings.TuneVersion)
+        {
+            // Mechanics/defaults changed (tune v2: limb stiffness split, airborne hanging, drag
+            // walk). Reset the tuning numbers once, keeping the user's on/off + overlay choices.
+            bool keepEnabled = devRagdoll.enabled;
+            bool keepOverlay = devRagdoll.showDebugOverlay;
+            PetRagdollSettings.ResetToDefaults(devRagdoll);
+            devRagdoll.enabled = keepEnabled;
+            devRagdoll.showDebugOverlay = keepOverlay;
+            ragdollAdded = true;
+        }
         if (devRagdoll.jointSpring <= 0f) { devRagdoll.jointSpring = PetRagdollSettings.DefaultJointSpring; ragdollAdded = true; }
         if (devRagdoll.grabSpring <= 0f) { devRagdoll.grabSpring = PetRagdollSettings.DefaultGrabSpring; ragdollAdded = true; }
         if (devRagdoll.grabDamping < 0f) { devRagdoll.grabDamping = PetRagdollSettings.DefaultGrabDamping; ragdollAdded = true; }
@@ -469,6 +480,8 @@ public class PetConfig
         if (devRagdoll.uprightSpring < 0f) { devRagdoll.uprightSpring = PetRagdollSettings.DefaultUprightSpring; ragdollAdded = true; }
         if (devRagdoll.gravityScale < 0f) { devRagdoll.gravityScale = PetRagdollSettings.DefaultGravityScale; ragdollAdded = true; }
         if (devRagdoll.floorFriction < 0f) { devRagdoll.floorFriction = PetRagdollSettings.DefaultFloorFriction; ragdollAdded = true; }
+        if (devRagdoll.stepStrength < 0f) { devRagdoll.stepStrength = PetRagdollSettings.DefaultStepStrength; ragdollAdded = true; }
+        if (devRagdoll.liftThreshold <= 0f) { devRagdoll.liftThreshold = PetRagdollSettings.DefaultLiftThreshold; ragdollAdded = true; }
         int contextClean = (contextLimitK == 128 || contextLimitK == 1000) ? contextLimitK : 300;
         bool contextChanged = contextClean != contextLimitK;
         contextLimitK = contextClean;

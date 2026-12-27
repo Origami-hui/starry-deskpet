@@ -14,7 +14,10 @@
 （气泡、过程卡片、表情、动作、TTS）。
 
 DSH 不是简单的「又一个大模型 API」——它是**跑在独立进程里的一整套 agent 运行时**。
-桌宠只用了它的一个固定入口（`deepseek-official` provider + JSON-RPC），它内部挂了 125 个插件。
+桌宠只用了它的一个固定入口（`initialize` + `session/*` JSON-RPC），它内部挂了 125 个插件。
+默认走内置 `deepseek-official` 适配器；也可以在「AI模式配置」里切到 OpenAI / 豆包 / 千问 / 自定义，
+这时桌宠会生成一个 `llm-pi-ai` 的 profile patch，把所选厂商注册成 `starry-<preset>` 路由
+（OpenAI 兼容 Chat Completions），agent 工具、技能、记忆等能力保持不变。
 
 ---
 
@@ -68,8 +71,14 @@ flowchart TD
 - 尚未安装时后端标记不可用并自动降级，同时触发一次下载初始化。
 - 以 `--profile sdk` 启动（`CreateNoWindow=true`），工作目录与 `DSH_HOME` 都指向
   `persistentDataPath/dsh-home`（或配置覆盖）。会话记录、附件、缓存都落在这个目录。
-- 凭据只走环境变量：`DEEPSEEK_API_KEY` = DSH 专用 Key（`config.dshApiKey`，留空回退主 Key），
-  `DSH_PERMISSION_MODE` = `danger-full-access`（默认）。日志输出会过滤含 `sk-`/`api_key` 的行，避免泄密。
+- 凭据只走环境变量：`DEEPSEEK_API_KEY` = DeepSeek 专用 Key（`config.dshApiKey`，留空回退主 Key），
+  `STARRY_DSH_API_KEY` = 第三方服务商 Key（`dshProviders[provider].apiKey`，留空时给占位值
+  `not-required`），`DSH_PERMISSION_MODE` = `danger-full-access`（默认）。日志输出会过滤含
+  `sk-`/`api_key` 的行，避免泄密。Key 不会写入任何 patch 或 DSH 配置文件。
+- **第三方服务商路由**：选中非 DeepSeek 服务商时，`PetDshRuntime.WriteLlmPatch` 每次启动生成
+  `dsh-home/starry-llm.patch.yml`，以 `--patch` 注入 `llm-pi-ai` 的 `providers.starry-<preset>`
+  （`apiKeyEnv: STARRY_DSH_API_KEY`、`api: openai-completions`、`baseURL`、`defaultInput: [text, image]`、
+  128000 上下文 / 4096 输出）。DeepSeek 保持官方适配器，不需要这份 patch。
 - **人格注入靠 profile patch**：`initialize` 没有系统提示词字段，而 runtime 自带的前缀是
   "You are a coding agent…"。桌宠每次启动把 `systemPrompt` + 一段「你是桌宠、两三句、别输出表格/代码」
   的附注写成 `starry-persona.patch.yml`，用 `--patch` 覆盖 runtime 的 `system-prompt.personaPrefix`。
@@ -82,19 +91,22 @@ flowchart TD
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
   "cwd":"<DSH_HOME>",
-  "provider":"deepseek-official",
+  "provider":"deepseek-official",    // 第三方服务商为 starry-<preset>（如 starry-openai）
   "model":"deepseek-flash",          // DSH 独立模型配置，默认支持看图
-  "reasoningEffort":"high",          // 深度思考开关映射：high / off
+  "reasoningEffort":"high",          // 仅 DeepSeek 官方适配器发送：high / off
   "approvalRequests":false
 }}
 ```
 
-- **`provider` 写死 `deepseek-official`**：实测该 runtime 只注册了这一个适配器，传
-  `openai` / `doubao` 等会返回 `no adapter registered`（详见「边界与限制」）。
-- **`model` 用 DSH 独立配置** `config.dshModel`，默认 `deepseek-flash`。注意
-  `deepseek-v4-flash` 是**纯文本**模型，配它会导致图片轮次被 runtime 以
-  `[image omitted because this model accepts text only]` 丢掉正文里的图像——这是踩过的坑。
+- **`provider`**：DeepSeek 用 `deepseek-official`；第三方服务商使用 `starry-openai` /
+  `starry-doubao` / `starry-qwen` / `starry-custom`（由 `starry-llm.patch.yml` 在启动时注册）。
+  未配置该路由时传其他 provider 会被 runtime 拒绝（`no adapter registered` / `UNKNOWN_MODEL`）。
+- **`model`**：DeepSeek 用 `config.dshModel`（默认 `deepseek-flash`）；其他服务商用
+  `dshProviders[provider].model`（空则用预设默认模型）。注意 `deepseek-v4-flash` 是**纯文本**模型，
+  配它会导致图片轮次被 runtime 以 `[image omitted because this model accepts text only]` 丢掉正文里的图像。
 - **`reasoningEffort`** 只在会话创建时设定、之后不可变，所以改「深度思考」开关会触发整条后端重建。
+  只有 DeepSeek 官方适配器接受它；第三方 pi-ai 路由不传该字段（模型是否思考由厂商默认值决定，
+  传未声明的档位会让 initialize 报 `model ... does not support reasoning effort`）。
 - 握手成功后若有 `config.harness.sessionId` 就 `session/resume` 续上旧会话，否则 `SetSession(null)` 生成新 id。
   新 id 通过 `SaveSessionId` 回调写回配置持久化。
 
@@ -262,13 +274,16 @@ flowchart LR
 这是用户最容易误解的地方，务必分清：
 
 - 设置里那组**对话 API**（服务商 / Key / 地址 / 模型）走的是 `LLMConfig`，**只喂给 LocalBackend**。
-- **DSH AI模式配置**走的是独立的 `dshApiKey` / `dshModel`，只连 DeepSeek 官方，跟对话 API 厂商**完全解耦**。
-  换 GPT / 豆包 / 千问做对话时，DSH 仍旧用 DeepSeek 的 Key 和模型。
-
-实测结论（三组探针）：DSH runtime 只注册 `deepseek-official` 适配器；`DEEPSEEK_BASE_URL` 等环境变量、
-`initialize.params` 里的 `baseUrl/endpoint` 字段都被忽略。所以**DSH 无法换成其他厂商的AI模式配置**——
-换厂商只能得到「本地直连」的普通对话，没有 agent 那套。想让任意厂商都具备 agent 能力，需要另做
-「基于 OpenAI 兼容 function calling 的自研通用 agent 层」，这属于另一个方案。
+- **DSH AI模式配置**有自己的一套服务商下拉（DeepSeek / OpenAI / 豆包 / 千问 / 自定义），配置存在
+  `dshProvider` + `dshProviders` 里，与对话 API 的 `providers` **完全解耦**——两边的 Key 互不覆盖。
+  - `deepseek`：沿用 `dshApiKey` / `dshModel`（留空回退主 Key），走 runtime 内置官方适配器。
+  - 其他厂商：选中后启动时生成 `starry-llm.patch.yml`，把所选厂商注册为 `llm-pi-ai` 路由；
+    Key 经环境变量 `STARRY_DSH_API_KEY` 传入，`baseURL` / `model` 走该厂商自己的配置。
+    因此换服务商后 agent 工具、技能、长期记忆、主动搭话等 DSH 能力都保持可用。
+- 特殊点：`reasoningEffort` 仅 DeepSeek 官方适配器支持；第三方模型按厂商默认（不传思考档位）。
+  切换服务商会清空 `harness.sessionId`，让下次对话新建 DSH 会话（桌宠自己的聊天记录不受影响）。
+- 微信远程聊天（`PetWeChatHost` 的 sidecar）仍固定使用 `dshApiKey` 与 `wechat.model`，不跟随
+  DSH 主会话的服务商选择。
 
 ---
 
@@ -277,9 +292,11 @@ flowchart LR
 | 配置（`pet-config.json`） | 作用 |
 |---|---|
 | `brain` = `dsh` / `none` | 是否启用 DSH AI模式配置；`none` 时 DSH 进程不启动 |
-| `dshApiKey` | DSH 专用 API Key（留空回退主 Key） |
-| `dshModel` | DSH 模型，默认 `deepseek-flash`（支持看图）；`deepseek-v4-flash` 纯文本会让图片失效 |
-| `deepThinking` | 映射 `reasoningEffort=high/off`（改后重建后端） |
+| `dshProvider` | DSH 大脑服务商：`deepseek`（官方适配器）/ `openai` / `doubao` / `qwen` / `custom` |
+| `dshProviders` | 各服务商独立的 { `apiKey`, `baseUrl`, `model` }，与对话 API 的 `providers` 分开 |
+| `dshApiKey` | DeepSeek 官方 Key（留空回退主 Key）；切到其他服务商时保留不动 |
+| `dshModel` | DeepSeek 官方模型，默认 `deepseek-flash`（支持看图）；`deepseek-v4-flash` 纯文本会让图片失效 |
+| `deepThinking` | 映射 `reasoningEffort=high/off`（仅 DeepSeek 官方；改后重建后端） |
 | `interaction.mode` = `agent` / `chat` | 完整 agent 循环 / 单步对话 |
 | `harness.permissionMode` | 默认 `danger-full-access` |
 | `harness.approvalRequests` | 工具审批开关（默认关） |
@@ -290,8 +307,12 @@ flowchart LR
 
 ## 9. 已知边界与限制
 
-1. **provider 不可换**：只有 `deepseek-official`，传其他 provider 直接被拒。
-2. **模型必须支持视觉才能看图**：默认 `deepseek-flash` 可以；`deepseek-v4-flash` 会把图片丢掉。
+1. **第三方厂商只走 OpenAI 兼容 Chat Completions**：`llm-pi-ai` 的 `starry-*` 路由固定 `api: openai-completions`；
+   Anthropic Messages / Gemini 原生协议、以及需要特殊 SDK 的厂商未接入。自定义地址请填到 `/v1` 一级。
+   `deepseek-v4-flash` 等纯文本模型看图仍会被丢弃。
+2. **模型必须支持视觉才能看图**：DeepSeek 默认 `deepseek-flash` 可以；第三方路由声明了
+   `defaultInput: [text, image]`，模型本身不支持图片时由厂商端点返回错误。
+   上下文按 128000 / 输出按 4096 声明，实际更小的模型可能被端点拒绝或提前触发压缩。
 3. **DSH 无流式 delta**：整段回复一次性给，`OnAssistantDelta` 对 DSH 是一次性填充，打字机效果来自文本逐段写入而非 SSE。
 4. **工具审批默认全放行**：`danger-full-access` 下 agent 可自由跑 shell / 改文件；这是桌宠场景的取舍。
 5. **TTS 由桌宠侧负责**：DSH 只声明能力、产出正文；真正发声与嘴型走桌宠自己的语音链路。

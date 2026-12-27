@@ -113,12 +113,15 @@ public class DshBackend : MonoBehaviour, IHarnessBackend
     {
         string dir = PetDshRuntime.ResolveDir(ctx.DshRuntimeDir);
 
-        // DSH 大脑用独立凭据，与当前大模型 API 厂商解耦；未填时回退到主 key 保持兼容。
+        // DSH 大脑用独立凭据，与当前大模型 API 厂商解耦；未填时回退到主 key 保持兼容（仅 DeepSeek）。
         string dshKey = string.IsNullOrEmpty(ctx.DshApiKey) ? ctx.ApiKey : ctx.DshApiKey;
+        if (!PetDshRuntime.IsOfficialProvider(ctx.DshProvider) && string.IsNullOrEmpty(ctx.DshApiKey))
+            dshKey = "";   // 第三方服务商绝不借用别的厂商的 Key
         bool started = runtime.Start(dir, ctx.DshHomeDir, dshKey, ctx.PermissionMode,
             BuildPersona(ctx.SystemPrompt),
             ctx.ToolsEnabled ? ToolRegistry.ToMcpToolsJson() : null,
-            ctx.PythonPath, ctx.SkillsEnabled ? ctx.SkillsRoot : null, ctx.SkillsDisabled);
+            ctx.PythonPath, ctx.SkillsEnabled ? ctx.SkillsRoot : null, ctx.SkillsDisabled,
+            ctx.DshProvider, ctx.DshBaseUrl, ctx.DshModel);
         if (!started)
         {
             initialized = false;
@@ -215,21 +218,29 @@ public class DshBackend : MonoBehaviour, IHarnessBackend
         // superseded transport must stay silent — reporting it as a handshake failure painted
         // 握手失败 / 运行时异常 / 后端不可用 into the chat under a reply that actually worked.
         var pending = rpc;
+        bool officialProvider = PetDshRuntime.IsOfficialProvider(ctx.DshProvider);
         var p = new JObject
         {
             ["cwd"] = ctx.DshHomeDir,
-            // DSH runtime 只注册了 deepseek-official 适配器，provider 不可改；模型用 DSH 独立配置。
-            ["provider"] = "deepseek-official",
+            // DeepSeek keeps the built-in deepseek-official adapter; every other preset is a
+            // hand-declared llm-pi-ai route (starry-<preset>) written by PetDshRuntime.WriteLlmPatch.
+            ["provider"] = PetDshRuntime.ProviderRouteId(ctx.DshProvider),
             // deepseek-flash is the vision-capable model; deepseek-v4-flash is text-only and made
             // image turns arrive as "[image omitted ... accepts text only]" (model saw no picture).
-            ["model"] = string.IsNullOrEmpty(ctx.DshModel) ? "deepseek-flash" : ctx.DshModel,
-            // DSH deepseek-official adapter: off | low | high | max. `off` sends
-            // thinking.type=disabled; `high` (= its default) enables thinking and sends
-            // reasoning_effort=high. Set once at session creation and immutable afterwards,
-            // so applying settings rebuilds the whole backend (see ChatController.ApplyConfig).
-            ["reasoningEffort"] = ctx.DeepThinking ? "high" : "off",
+            ["model"] = string.IsNullOrEmpty(ctx.DshModel)
+                ? (officialProvider ? "deepseek-flash" : "") : ctx.DshModel,
             ["approvalRequests"] = ctx.ApprovalRequests
         };
+        // Only the DeepSeek official adapter accepts reasoningEffort levels. pi-ai routes leave
+        // thinking to the model's own default (passing an undeclared level fails initialize with
+        // "model does not support reasoning effort").
+        if (officialProvider)
+        {
+            // deepseek-official adapter: off | low | high | max. `off` sends thinking.type=disabled;
+            // `high` (= its default) enables thinking and sends reasoning_effort=high. Set once at
+            // session creation and immutable afterwards, so applying settings rebuilds the backend.
+            p["reasoningEffort"] = ctx.DeepThinking ? "high" : "off";
+        }
         rpc.Request("initialize", p, (result, error) =>
         {
             if (!ReferenceEquals(rpc, pending)) return;   // superseded: ignore

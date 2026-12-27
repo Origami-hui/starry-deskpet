@@ -182,7 +182,7 @@ public class PetSettingsPanel : MonoBehaviour
         brainConfigBtn = PetUIFactory.GhostBtn(brainRow, "配置", OpenBrainConfig, 12);
         brainConfigLabel = brainConfigBtn.GetComponentInChildren<Text>();
         PetUIFactory.FixedWidth(brainConfigBtn.gameObject, 48f);
-        HintOn(brainConfigBtn, "设置当前AI模式配置的凭据和模型：DSH 智能体使用 DeepSeek，对话 API 使用所选服务商。");
+        HintOn(brainConfigBtn, "设置当前AI模式配置的凭据和模型：DSH 智能体与对话 API 各自选择服务商和凭据。");
         var brainCycle = PetUIFactory.GhostBtn(brainRow, "切换", CycleBrain, 12);
         PetUIFactory.FixedWidth(brainCycle.gameObject, 48f);
         HintOn(brainCycle, "DSH 为可选的AI模式配置，需单独配置；选择「无」时只使用大模型 API 对话。");
@@ -603,6 +603,7 @@ public class PetSettingsPanel : MonoBehaviour
         dshEditor.Build(root);
         dshEditor.OwnerConfig = config;
         dshEditor.OnCommit = CommitDshConfig;
+        dshEditor.OnNotify = Notify;
         dshEditor.OnToolsCommit = CommitDshTools;
         dshEditor.OnRestartDsh = () =>
         {
@@ -1804,11 +1805,6 @@ public class PetSettingsPanel : MonoBehaviour
             Notify("请先在「AI模式配置」中启用 DSH 智能体");
             return;
         }
-        // 对话 API Key 不属于 DSH；DSH 固定走 DeepSeek 官方接口，所以只有
-        // 对话服务商恰好也是 DeepSeek 时才借用它做首填，绝不把 OpenAI/豆包的 Key 塞进 DSH。
-        string seed = config.dshApiKey;
-        if (string.IsNullOrEmpty(seed) && config.llmProvider == "deepseek")
-            seed = config.ActiveProviderConfig.apiKey ?? "";
         if (config.harness == null) config.harness = new HarnessConfig();
         // Ensure the registry reflects the saved tool states before the panel lists them.
         ToolRegistry.Configure(config.tools != null ? config.tools.states : null);
@@ -1816,15 +1812,47 @@ public class PetSettingsPanel : MonoBehaviour
         // download now if it is not installed yet (no-op when installed/busy/already failed).
         PetDshRuntimeInstaller.Instance.EnsureInstalled();
         RefreshDshRuntimeRow();
-        dshEditor.Open(seed, config.dshModel, config.harness.toolsEnabled, config.harness.pythonPath);
+        // DSH 现在有自己的服务商列表（deepseek / openai / doubao / qwen / custom），配置存在
+        // dshProviders 里，与对话 API 的 providers 分开；弹窗直接从 OwnerConfig 读取各厂商配置。
+        dshEditor.OwnerConfig = config;
+        dshEditor.Open(config.harness.toolsEnabled, config.harness.pythonPath);
     }
 
-    private void CommitDshConfig(string key, string model)
+    private void CommitDshConfig(string provider, Dictionary<string, LlmProviderConfig> edited)
     {
         if (config == null) return;
-        config.dshApiKey = key ?? "";
-        config.dshModel = model ?? "";
-        Notify("DSH AI模式配置已更新，保存设置后生效");
+        if (config.dshProviders == null) config.dshProviders = new Dictionary<string, LlmProviderConfig>();
+        if (edited != null)
+        {
+            foreach (var kv in edited)
+            {
+                string id = kv.Key ?? "";
+                if (!LlmProviderConfig.IsKnown(id) || kv.Value == null) continue;
+                string url, mdl;
+                LlmProviderConfig.Defaults(id, out url, out mdl);
+                config.dshProviders[id] = new LlmProviderConfig
+                {
+                    apiKey = (kv.Value.apiKey ?? "").Trim(),
+                    model = string.IsNullOrEmpty(kv.Value.model) ? mdl : kv.Value.model.Trim(),
+                    baseUrl = string.IsNullOrEmpty(kv.Value.baseUrl) ? url : kv.Value.baseUrl.Trim().TrimEnd('/')
+                };
+            }
+        }
+        string oldProvider = config.DshProvider;
+        config.dshProvider = LlmProviderConfig.IsKnown(provider) ? provider : "deepseek";
+        // DeepSeek 官方适配器仍读 dshApiKey / dshModel（微信 sidecar 与旧配置也依赖它们），保持同步。
+        LlmProviderConfig ds;
+        if (config.dshProviders.TryGetValue("deepseek", out ds) && ds != null)
+        {
+            config.dshApiKey = (ds.apiKey ?? "").Trim();
+            config.dshModel = string.IsNullOrEmpty(ds.model) ? "deepseek-flash" : ds.model.Trim();
+        }
+        // A resumed DSH session is bound to its previous adapter/provider; switching provider
+        // starts a fresh DSH session (pet-side chat history stays intact).
+        bool providerChanged = oldProvider != config.dshProvider;
+        if (providerChanged && config.harness != null) config.harness.sessionId = "";
+        Notify("DSH 配置已更新（" + LlmProviderConfig.DisplayName(config.dshProvider) + "），保存设置后生效" +
+               (providerChanged ? "；已切换服务商，下次对话将新建 DSH 会话" : ""));
     }
 
     private void CommitDshTools(bool enabled, string pythonPath, List<ToolRegistry.ToolState> states)

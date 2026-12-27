@@ -165,11 +165,15 @@ public class HarnessContext
     public string BaseUrl;      // 当前大模型 API 的 base url（仅本地直连用）
     public string Model;        // 当前大模型 API 的模型（仅本地直连用）
     public string Provider;     // 当前大模型厂商 id（deepseek/openai/doubao/qwen/custom）
-    /// <summary>DSH 大脑专用凭据与模型，独立于上面的大模型 API。DSH runtime 只认 DeepSeek。</summary>
+    /// <summary>DSH 大脑专用凭据与模型，独立于上面的大模型 API。</summary>
     public string DshApiKey;
     public string DshModel;
+    /// <summary>DSH 大脑服务商 id：deepseek = 官方适配器；openai / doubao / qwen / custom = pi-ai 路由。</summary>
+    public string DshProvider = "deepseek";
+    /// <summary>第三方服务商的 API 地址（OpenAI 兼容 /chat/completions；DeepSeek 官方不用）。</summary>
+    public string DshBaseUrl;
     public string SystemPrompt;
-    /// <summary>DeepSeek 深度思考开关。DSH 后端映射为 reasoningEffort=high / off。</summary>
+    /// <summary>DeepSeek 深度思考开关。DSH 官方适配器映射为 reasoningEffort=high / off（第三方 pi-ai 路由不传）。</summary>
     public bool DeepThinking = true;
     public string DshRuntimeDir; // directory holding the bundled DSH sdk runtime (may be empty)
     public string DshHomeDir;    // DSH_HOME working dir (persistent sessions live here)

@@ -134,6 +134,14 @@ public class PetConfig
     /// deepseek-v4-flash 只接受文本，配它会导致图片轮次模型看不到内容。</summary>
     [DefaultValue("deepseek-flash"), JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
     public string dshModel = "deepseek-flash";
+    /// <summary>
+    /// DSH 大脑使用的服务商：deepseek = 内置 deepseek-official 适配器（dshApiKey / dshModel）；
+    /// openai / doubao / qwen / custom = 经 DSH 的 llm-pi-ai 路由（OpenAI 兼容 Chat Completions）
+    /// 接入。配置独立保存在 dshProviders，不占用对话 API 的 providers。
+    /// </summary>
+    public string dshProvider = "deepseek";
+    /// <summary>DSH 大脑各服务商的独立配置（Key / 接口地址 / 模型）。</summary>
+    public Dictionary<string, LlmProviderConfig> dshProviders = new Dictionary<string, LlmProviderConfig>();
 
     [Header("Interaction")]
     public InteractionConfig interaction = new InteractionConfig();
@@ -214,7 +222,8 @@ public class PetConfig
                         cfg.brightness = Mathf.Clamp01(cfg.brightness.Value);
                     bool migrated = cfg.MigrateLegacyProperties(json);
                     bool provMigrated = cfg.MigrateProviders();   // brain + providers must be ready before Normalize
-                    if (cfg.MigrateTtsCredentials() | migrated | provMigrated | cfg.Normalize())
+                    bool dshMigrated = cfg.MigrateDshProviders();
+                    if (cfg.MigrateTtsCredentials() | migrated | provMigrated | dshMigrated | cfg.Normalize())
                         cfg.Save();     // one-off cleanup of a file written by older builds
                     return cfg;
                 }
@@ -320,6 +329,55 @@ public class PetConfig
         return changed;
     }
 
+    /// <summary>
+    /// Normalizes the DSH per-provider table and keeps the legacy DeepSeek pair
+    /// (dshApiKey / dshModel, still read by the WeChat sidecar and old configs) in sync.
+    /// </summary>
+    private bool MigrateDshProviders()
+    {
+        bool changed = false;
+        if (dshProviders == null)
+        {
+            dshProviders = new Dictionary<string, LlmProviderConfig>();
+            changed = true;
+        }
+        if (!LlmProviderConfig.IsKnown(dshProvider))
+        {
+            dshProvider = "deepseek";
+            changed = true;
+        }
+        foreach (string id in LlmProviderConfig.Ids)
+        {
+            string url, mdl;
+            LlmProviderConfig.Defaults(id, out url, out mdl);
+            LlmProviderConfig p;
+            if (!dshProviders.TryGetValue(id, out p) || p == null)
+            {
+                p = new LlmProviderConfig
+                {
+                    apiKey = id == "deepseek" ? (dshApiKey ?? "") : "",
+                    baseUrl = url,
+                    model = id == "deepseek" && !string.IsNullOrEmpty(dshModel) ? dshModel : mdl
+                };
+                dshProviders[id] = p;
+                changed = true;
+            }
+            else
+            {
+                if (string.IsNullOrEmpty(p.baseUrl)) { p.baseUrl = url; changed = true; }
+                if (string.IsNullOrEmpty(p.model)) { p.model = mdl; changed = true; }
+            }
+        }
+        // The legacy DeepSeek fields stay authoritative for the official adapter; mirror them
+        // into the deepseek slot so the provider dropdown shows the same key/model.
+        var ds = dshProviders["deepseek"];
+        if (!string.IsNullOrEmpty(dshApiKey) && ds.apiKey != dshApiKey) { ds.apiKey = dshApiKey; changed = true; }
+        if (!string.IsNullOrEmpty(dshModel) && ds.model != dshModel) { ds.model = dshModel; changed = true; }
+        if (string.IsNullOrEmpty(dshApiKey) && !string.IsNullOrEmpty(ds.apiKey)) { dshApiKey = ds.apiKey; changed = true; }
+        if (string.IsNullOrEmpty(dshModel)) { dshModel = "deepseek-flash"; changed = true; }
+        return changed;
+    }
+
     /// <summary>Currently selected provider block, never null (falls back to a fresh preset).</summary>
     [JsonIgnore]
     public LlmProviderConfig ActiveProviderConfig
@@ -331,6 +389,51 @@ public class PetConfig
             string url, mdl;
             LlmProviderConfig.Defaults(llmProvider, out url, out mdl);
             return new LlmProviderConfig { apiKey = apiKey, baseUrl = url, model = mdl };
+        }
+    }
+
+    /// <summary>DSH 大脑当前选中的服务商 id（deepseek / openai / doubao / qwen / custom）。</summary>
+    [JsonIgnore]
+    public string DshProvider
+    {
+        get { return LlmProviderConfig.IsKnown(dshProvider) ? dshProvider : "deepseek"; }
+    }
+
+    /// <summary>
+    /// DSH 大脑当前服务商的配置，永不返回 null。DeepSeek 走官方适配器（dshApiKey / dshModel
+    /// 为准，地址固定）；其他服务商取 dshProviders 里各自的 Key / 地址 / 模型。
+    /// </summary>
+    [JsonIgnore]
+    public LlmProviderConfig ActiveDshProviderConfig
+    {
+        get
+        {
+            string id = DshProvider;
+            LlmProviderConfig p = null;
+            if (dshProviders != null) dshProviders.TryGetValue(id, out p);
+            string url, mdl;
+            LlmProviderConfig.Defaults(id, out url, out mdl);
+            if (id == "deepseek")
+            {
+                return new LlmProviderConfig
+                {
+                    apiKey = !string.IsNullOrEmpty(dshApiKey) ? dshApiKey : (p != null ? (p.apiKey ?? "") : ""),
+                    baseUrl = url,
+                    model = !string.IsNullOrEmpty(dshModel)
+                        ? dshModel
+                        : (p != null && !string.IsNullOrEmpty(p.model) ? p.model : mdl)
+                };
+            }
+            if (p != null)
+            {
+                return new LlmProviderConfig
+                {
+                    apiKey = p.apiKey ?? "",
+                    baseUrl = string.IsNullOrEmpty(p.baseUrl) ? url : p.baseUrl,
+                    model = string.IsNullOrEmpty(p.model) ? mdl : p.model
+                };
+            }
+            return new LlmProviderConfig { apiKey = "", baseUrl = url, model = mdl };
         }
     }
 

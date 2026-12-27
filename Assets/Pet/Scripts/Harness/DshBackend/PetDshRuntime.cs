@@ -166,9 +166,30 @@ public class PetDshRuntime : IDisposable
         return null;
     }
 
+    /// <summary>Environment variable carrying the third-party DSH provider's key into the runtime
+    /// (never written into the profile patch / disk, same policy as DEEPSEEK_API_KEY).</summary>
+    public const string DshProviderKeyEnv = "STARRY_DSH_API_KEY";
+
+    /// <summary>DeepSeek keeps the runtime's built-in official adapter.</summary>
+    public static bool IsOfficialProvider(string providerId)
+    {
+        return string.IsNullOrEmpty(providerId) || providerId == "deepseek";
+    }
+
+    /// <summary>Provider id sent in initialize.params.provider. Third-party presets are exposed
+    /// through hand-declared llm-pi-ai routes named starry-&lt;preset&gt;.</summary>
+    public static string ProviderRouteId(string providerId)
+    {
+        if (IsOfficialProvider(providerId)) return "deepseek-official";
+        string id = (providerId ?? "custom").Trim().ToLowerInvariant();
+        if (!LlmProviderConfig.IsKnown(id) || id == "deepseek") id = "custom";
+        return "starry-" + id;
+    }
+
     public bool Start(string dir, string homeDir, string apiKey, string permissionMode,
                       string personaPrompt = null, string toolsJson = null, string pythonOverride = null,
-                      string skillsRoot = null, List<string> excludedSkills = null)
+                      string skillsRoot = null, List<string> excludedSkills = null,
+                      string providerId = "deepseek", string providerBaseUrl = null, string providerModel = null)
     {
         exePath = FindRuntime(dir);
         if (exePath == null)
@@ -204,12 +225,27 @@ public class PetDshRuntime : IDisposable
         // plugin and sync the pet-side disabled list into tool-skill.excludedSkills.
         string skillsPatchPath = WriteSkillsPatch(homeDir, skillsRoot, excludedSkills);
 
-        // --patch is repeatable; pass persona, permission, tool and skill patches together.
+        // Third-party provider route (llm-pi-ai). DeepSeek keeps the official adapter and needs
+        // no patch; any other preset is registered as an OpenAI-compatible route here. The API
+        // key travels via DshProviderKeyEnv, not the patch file.
+        string llmPatchPath = null;
+        if (!IsOfficialProvider(providerId))
+        {
+            llmPatchPath = WriteLlmPatch(homeDir, providerId, providerBaseUrl, providerModel);
+            if (string.IsNullOrEmpty(llmPatchPath))
+            {
+                Debug.LogWarning("[DshRuntime] DSH provider '" + providerId + "' needs an endpoint and model; refusing to start.");
+                return false;
+            }
+        }
+
+        // --patch is repeatable; pass persona, permission, tool, skill and model-route patches together.
         string patches = "";
         if (!string.IsNullOrEmpty(patchPath)) patches += " --patch \"" + patchPath + "\"";
         if (!string.IsNullOrEmpty(permissionPatchPath)) patches += " --patch \"" + permissionPatchPath + "\"";
         if (!string.IsNullOrEmpty(mcpPatchPath)) patches += " --patch \"" + mcpPatchPath + "\"";
         if (!string.IsNullOrEmpty(skillsPatchPath)) patches += " --patch \"" + skillsPatchPath + "\"";
+        if (!string.IsNullOrEmpty(llmPatchPath)) patches += " --patch \"" + llmPatchPath + "\"";
 
         pidFile = Path.Combine(homeDir, "dsh-sdk.pid");
         try
@@ -227,6 +263,13 @@ public class PetDshRuntime : IDisposable
             };
             psi.EnvironmentVariables["DSH_HOME"] = homeDir;
             psi.EnvironmentVariables["DEEPSEEK_API_KEY"] = apiKey ?? "";
+            if (!string.IsNullOrEmpty(llmPatchPath))
+            {
+                // The pi-ai route always declares apiKeyEnv, so a keyless local gateway gets a
+                // placeholder (most ignore Authorization) instead of "No API key for provider".
+                psi.EnvironmentVariables[DshProviderKeyEnv] =
+                    string.IsNullOrWhiteSpace(apiKey) ? "not-required" : apiKey;
+            }
             // Full access + no approval (拍板 D8/D9). Permission preset also applied on resume.
             psi.EnvironmentVariables["DSH_PERMISSION_MODE"] = string.IsNullOrEmpty(permissionMode)
                 ? "danger-full-access" : permissionMode;
@@ -265,6 +308,62 @@ public class PetDshRuntime : IDisposable
         return s != null && (s.IndexOf("sk-", StringComparison.OrdinalIgnoreCase) >= 0 ||
                              s.IndexOf("api_key", StringComparison.OrdinalIgnoreCase) >= 0 ||
                              s.IndexOf("apikey", StringComparison.OrdinalIgnoreCase) >= 0);
+    }
+
+    /// <summary>
+    /// Generates a profile patch that registers a non-DeepSeek provider as a hand-declared
+    /// llm-pi-ai route (OpenAI-compatible Chat Completions) so the pet's DSH brain can run on
+    /// OpenAI / 豆包 / 千问 / any custom gateway. The key itself is NOT written here: the route
+    /// references DshProviderKeyEnv, which Start() passes via the process environment.
+    /// Returns null for DeepSeek (official adapter) or an incomplete route.
+    /// </summary>
+    internal static string WriteLlmPatch(string homeDir, string providerId, string baseUrl, string model)
+    {
+        if (IsOfficialProvider(providerId)) return null;
+        try
+        {
+            string id = (providerId ?? "").Trim().ToLowerInvariant();
+            if (!LlmProviderConfig.IsKnown(id) || id == "deepseek") id = "custom";
+            string defUrl, defModel;
+            LlmProviderConfig.Defaults(id, out defUrl, out defModel);
+            string url = string.IsNullOrWhiteSpace(baseUrl) ? defUrl : baseUrl.Trim().TrimEnd('/');
+            string mdl = string.IsNullOrWhiteSpace(model) ? defModel : model.Trim();
+            if (string.IsNullOrEmpty(url) || string.IsNullOrEmpty(mdl))
+            {
+                Debug.LogWarning("[DshRuntime] DSH provider '" + id + "' needs both baseUrl and model.");
+                return null;
+            }
+            string path = Path.Combine(homeDir, "starry-llm.patch.yml");
+            string route = ProviderRouteId(id);
+            var sb = new StringBuilder();
+            sb.AppendLine("# Generated by Starry Desk Pet on every launch - manual edits are overwritten.");
+            sb.AppendLine("# Third-party model route for the DSH brain (llm-pi-ai, OpenAI Chat Completions).");
+            sb.AppendLine("# The API key is passed via the STARRY_DSH_API_KEY process environment variable.");
+            sb.AppendLine("- id: llm-pi-ai");
+            sb.AppendLine("  config:");
+            sb.AppendLine("    providers:");
+            sb.Append("      ").AppendLine(route);
+            sb.Append("        displayName: ").AppendLine(YamlQuote(LlmProviderConfig.DisplayName(id)));
+            sb.Append("        apiKeyEnv: ").AppendLine(DshProviderKeyEnv);
+            sb.AppendLine("        api: openai-completions");
+            sb.Append("        baseURL: ").AppendLine(YamlQuote(url));
+            sb.AppendLine("        defaultInput: [text, image]");
+            sb.AppendLine("        models:");
+            sb.Append("          - id: ").AppendLine(YamlQuote(mdl));
+            sb.Append("            name: ").AppendLine(YamlQuote(mdl));
+            // Conservative budgets: a 128k window leaves room for compaction (headroom defaults
+            // to 64k); 4k completion tokens keeps requests acceptable across vendors.
+            sb.AppendLine("            contextWindow: 128000");
+            sb.AppendLine("            maxTokens: 4096");
+            File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+            Debug.Log("[DshRuntime] third-party LLM route written: " + route + " -> " + url + " model=" + mdl);
+            return path;
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning("[DshRuntime] LLM route patch skipped: " + e.Message);
+            return null;
+        }
     }
 
     /// <summary>

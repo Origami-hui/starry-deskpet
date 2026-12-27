@@ -239,6 +239,22 @@ public class ChatController : MonoBehaviour
         }
         builtMemoryRevision = PetMemoryStore.Revision;
         builtSkillsRevision = PetSkillStore.Revision;
+        // DSH 大脑凭据：DeepSeek 走官方适配器（沿用 dshApiKey/dshModel，留空回退主 Key）；
+        // 其他厂商走 llm-pi-ai 路由，只用该厂商自己的 Key/地址/模型，绝不借用别的厂商凭据。
+        string dshProvider = config.DshProvider;
+        bool dshOfficial = dshProvider == "deepseek";
+        var dshProviderCfg = config.ActiveDshProviderConfig;
+        string dshKey = dshOfficial
+            ? (string.IsNullOrEmpty(config.dshApiKey) ? active.apiKey : config.dshApiKey)
+            : (dshProviderCfg != null ? (dshProviderCfg.apiKey ?? "") : "");
+        string dshBaseUrl = dshOfficial ? "" : (dshProviderCfg != null ? (dshProviderCfg.baseUrl ?? "") : "");
+        string dshModel = dshProviderCfg != null ? (dshProviderCfg.model ?? "") : "";
+        if (string.IsNullOrEmpty(dshModel))
+        {
+            string _, defModel;
+            LlmProviderConfig.Defaults(dshProvider, out _, out defModel);
+            dshModel = dshOfficial ? "deepseek-flash" : defModel;
+        }
         return new HarnessContext
         {
             ApiKey = active.apiKey,
@@ -246,8 +262,10 @@ public class ChatController : MonoBehaviour
             Model = string.IsNullOrEmpty(active.model) ? config.model : active.model,
             Provider = config.llmProvider,
             // DSH 大脑用独立凭据，与当前大模型厂商彻底解耦。
-            DshApiKey = string.IsNullOrEmpty(config.dshApiKey) ? active.apiKey : config.dshApiKey,
-            DshModel = config.dshModel,
+            DshApiKey = dshKey,
+            DshModel = dshModel,
+            DshProvider = dshProvider,
+            DshBaseUrl = dshBaseUrl,
             SystemPrompt = persona,
             DeepThinking = config.deepThinking,
             DshRuntimeDir = config.harness.dshRuntimeDir,

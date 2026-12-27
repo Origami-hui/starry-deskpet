@@ -5,7 +5,8 @@ using UnityEngine.UI;
 
 /// <summary>
 /// 对话 API 配置弹窗：服务商 / 模型 / API Key / 接口地址。这套配置只对「大脑 = 无（对话 API）」
-/// 生效——local 后端用它们直连大模型；DSH 大脑用独立的 dshApiKey / dshModel，不在这里。
+/// 生效——local 后端用它们直连大模型；DSH 大脑有自己独立的服务商配置（dshProvider / dshProviders，
+/// 在 PetDshConfigEditor 里选），与这里的 providers 完全分开。
 /// 由「大脑」行的「配置」按钮在对话 API 模式下打开，避免和 AI 能力设置里的全局开关混淆。
 /// 行为与 <see cref="PetDshConfigEditor"/> 一致（scrim + 缩放过渡 + 保存并关闭）。
 /// </summary>

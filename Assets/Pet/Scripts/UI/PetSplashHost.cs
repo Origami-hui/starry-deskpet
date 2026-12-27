@@ -133,14 +133,46 @@ public static class PetSplashHost
         }
     }
 
-    /// <summary>Small splash rect around the saved pet, clamped to one monitor.</summary>
+    /// <summary>
+    /// The compact host size for the saved pet (see PetWindowLayout.DesiredHostRect:
+    /// HostPadX=200, HostPadTop=120, HostPadBottom=100). Both the sign-in Run entry and
+    /// BeforeSplashScreen use this so Unity creates its window/swapchain at the final host
+    /// size from frame 0 - no post-splash hidden resize that Unity's Screen never adopts.
+    /// </summary>
+    public static Vector2 HostSize()
+    {
+        Vector2 pet = SavedPetSize();
+        return new Vector2(Mathf.RoundToInt(pet.x + 400f), Mathf.RoundToInt(pet.y + 220f));
+    }
+
+    /// <summary>Initial splash/host rect around the saved pet, clamped to one monitor.</summary>
     public static Rect SplashRect(float cx, float cy, float left, float top, float right, float bottom)
     {
-        float w = Mathf.Min(720f, Mathf.Max(320f, right - left));
-        float h = Mathf.Min(540f, Mathf.Max(240f, bottom - top));
+        Vector2 host = HostSize();
+        float w = Mathf.Min(host.x, Mathf.Max(320f, right - left));
+        float h = Mathf.Min(host.y, Mathf.Max(240f, bottom - top));
         float x = Mathf.Clamp(cx - w * 0.5f, left, Mathf.Max(left, right - w));
         float y = Mathf.Clamp(cy - h * 0.5f, top, Mathf.Max(top, bottom - h));
         return new Rect(x, y, w, h);
+    }
+
+    private static Vector2 SavedPetSize()
+    {
+        try
+        {
+            string path = System.IO.Path.Combine(Application.persistentDataPath, "pet-config.json");
+            if (System.IO.File.Exists(path))
+            {
+                // JsonUtility cannot deserialize Nullable<T> (windowX/Y are float?), and Newtonsoft
+                // is already referenced by PetConfig — use its JObject to read just these fields.
+                var o = Newtonsoft.Json.Linq.JObject.Parse(System.IO.File.ReadAllText(path));
+                float w = (float?)o["windowWidth"] ?? 256f;
+                float h = (float?)o["windowHeight"] ?? 365f;
+                return new Vector2(w > 0 ? w : 256f, h > 0 ? h : 365f);
+            }
+        }
+        catch { }
+        return new Vector2(256f, 365f);
     }
 
     private static Vector2 SavedPetCentre()
@@ -150,18 +182,13 @@ public static class PetSplashHost
             string path = System.IO.Path.Combine(Application.persistentDataPath, "pet-config.json");
             if (System.IO.File.Exists(path))
             {
-                string json = System.IO.File.ReadAllText(path);
-                // JsonUtility cannot deserialize Nullable<T> (windowX/Y are float?), and Newtonsoft
-                // is already referenced by PetConfig — use its JObject to read just these fields.
-                var o = Newtonsoft.Json.Linq.JObject.Parse(json);
+                var o = Newtonsoft.Json.Linq.JObject.Parse(System.IO.File.ReadAllText(path));
                 float? x = (float?)o["windowX"];
                 float? y = (float?)o["windowY"];
                 if (x.HasValue && y.HasValue)
                 {
-                    float w = (float?)o["windowWidth"] ?? 276f;
-                    float h = (float?)o["windowHeight"] ?? 388f;
-                    return new Vector2(x.Value + (w > 0 ? w : 276f) * 0.5f,
-                                       y.Value + (h > 0 ? h : 388f) * 0.5f);
+                    Vector2 size = SavedPetSize();
+                    return new Vector2(x.Value + size.x * 0.5f, y.Value + size.y * 0.5f);
                 }
             }
         }

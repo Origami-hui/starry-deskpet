@@ -116,6 +116,7 @@ public class PetWindowLayout : MonoBehaviour
     private float shownRepairUntil;
     private float shownRepairStepAt;
     private int shownRepairStep;
+    private float screenCheckAt;
     // Windows rescales a PerMonitorV2 window when it crosses between monitors with different
     // DPI (e.g. 150% primary -> 125% secondary = x5/6). WM_DPICHANGED is swallowed in the
     // WndProc hook to stop the suggested-rect flicker, but the native client then disagrees
@@ -279,6 +280,8 @@ public class PetWindowLayout : MonoBehaviour
     private static extern bool ShowWindow(IntPtr hwnd, int cmd);
     [DllImport("user32.dll")]
     private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll", EntryPoint = "PostMessageW")]
+    private static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
 
     private const int GWL_STYLE = -16;
     private const int GWL_EXSTYLE = -20;
@@ -298,6 +301,7 @@ public class PetWindowLayout : MonoBehaviour
     private const uint SWP_NOSIZE = 0x0001;
     private const int SW_HIDE = 0;
     private const int SW_SHOWNOACTIVATE = 4;
+    private const uint WM_SIZE = 0x0005;
 
     void Awake()
     {
@@ -615,6 +619,18 @@ public class PetWindowLayout : MonoBehaviour
 
         // Only runs while a pose offset is easing towards its target (a few hundred ms).
         StepPoseOffset();
+        if (Time.unscaledTime >= screenCheckAt)
+        {
+            screenCheckAt = Time.unscaledTime + 2f;
+            bool mismatch = Mathf.Abs(Screen.width - hostSize.x) > 1 ||
+                            Mathf.Abs(Screen.height - hostSize.y) > 1;
+            if (mismatch || Time.realtimeSinceStartup < 10f)
+                Debug.Log("[ScreenCheck] screen=" + Screen.width + "x" + Screen.height +
+                          " host=" + hostSize + " client=" + clientSize +
+                          " visible=" + PetVisibility.IsVisible +
+                          " transition=" + IsHostTransitioning);
+        }
+
         // Window enumeration is not free, and nothing here needs a per-frame cadence: 4 Hz is
         // plenty to notice Unity recreating the native window or Windows re-adding a frame.
         if (Time.unscaledTime < nextHostCheck) return;
@@ -636,6 +652,20 @@ public class PetWindowLayout : MonoBehaviour
         {
             if (Time.unscaledTime >= styleNextAt) EnsureBorderless(false);
             ReassertHostRect(hwnd);
+        }
+        // Last-resort self-heal: if Unity's render surface ever disagrees with the host while
+        // the window is visible and settled (style rebuild, DWM reset, tray show racing splash),
+        // force Screen.SetResolution through ApplyHostRect and re-map the camera.
+        if (PetVisibility.IsVisible && shownRepairUntil <= 0f && dpiResizePending == false &&
+            !PetBodyDragHandle.IsDragActive && !startupConfined && !resizeHidden &&
+            expandPending == false && expandRoutine == null &&
+            shrinkPending == false && shrinkRoutine == null && pendingSettle == null &&
+            (Mathf.Abs(Screen.width - hostSize.x) > 1 || Mathf.Abs(Screen.height - hostSize.y) > 1))
+        {
+            ApplyHostRect(true);
+            frameNextAt = 0f;
+            RefreshFrame();
+            ApplyView();
         }
     }
 
@@ -731,15 +761,24 @@ public class PetWindowLayout : MonoBehaviour
     private void OnPetShownAgain()
     {
         if (!configured) return;
+        // Capture the flag BEFORE clearing it: SyncHost is a no-op when SyncHostLogical already
+        // cached the target rect, so ApplyHostRect(true) is the only real visible resize here.
+        bool wasDeferred = pendingShownResize;
         pendingShownResize = false;
         shownRepairUntil = Time.unscaledTime + 3f;
         shownRepairStep = 0;
         shownRepairStepAt = Time.unscaledTime;
-        // SyncHost is a no-op when SyncHostLogical already cached the target rect; a real
-        // SetWindowPos here (while visible) is what makes Unity emit WM_SIZE and adopt it.
-        bool wasDeferred = pendingShownResize;
         SyncHost();
-        if (wasDeferred) ApplyHostRect(true);
+        // Only touch the native window when something is actually wrong: with the host-sized
+        // startup window, Screen and the native rect already match when the tray shows the pet,
+        // so no resize / WndProc work is needed at all on that path.
+        bool screenMismatch = Mathf.Abs(Screen.width - hostSize.x) > 1 ||
+                              Mathf.Abs(Screen.height - hostSize.y) > 1;
+        RECT wr;
+        bool rectMismatch = !GetWindowRect(FindWindowW("UnityWndClass", null), out wr) ||
+                            Mathf.Abs((wr.Right - wr.Left) - hostSize.x) > 1 ||
+                            Mathf.Abs((wr.Bottom - wr.Top) - hostSize.y) > 1;
+        if (screenMismatch || (wasDeferred && rectMismatch)) ApplyHostRect(true);
         frameNextAt = 0f;
         RefreshFrame();
         ApplyView();
@@ -801,11 +840,11 @@ public class PetWindowLayout : MonoBehaviour
     {
         IntPtr hwnd = FindWindowW("UnityWndClass", null);
         if (hwnd == IntPtr.Zero) return;
+        int wantX = Mathf.RoundToInt(hostPos.x), wantY = Mathf.RoundToInt(hostPos.y);
+        int wantW = Mathf.RoundToInt(hostSize.x), wantH = Mathf.RoundToInt(hostSize.y);
         uint flags = SWP_NOZORDER | SWP_NOACTIVATE | (resize ? 0u : SWP_NOSIZE);
-        SetWindowPos(hwnd, IntPtr.Zero,
-            Mathf.RoundToInt(hostPos.x), Mathf.RoundToInt(hostPos.y),
-            Mathf.RoundToInt(hostSize.x), Mathf.RoundToInt(hostSize.y),
-            flags);
+
+        SetWindowPos(hwnd, IntPtr.Zero, wantX, wantY, wantW, wantH, flags);
 
         // A re-shaped window gets a brand-new DWM surface. Re-arm the glass attributes in the
         // same frame, before DWM composites, otherwise the fresh surface is shown as an opaque
@@ -814,7 +853,20 @@ public class PetWindowLayout : MonoBehaviour
         // while dragging - would rebuild the whole composition surface on every drag frame.
         if (resize)
         {
-            PetWindowAlphaFix.ReapplyNow(true);
+            // On sign-in auto-start (-popupwindow + DWM glass) Unity does not always adopt an
+            // external SetWindowPos resize: native client became 656x585 while Screen / the
+            // swapchain stayed at the initial 719x540 (or 706x502), so the camera rendered
+            // into a buffer of the wrong size and the character was composited out of view.
+            // Deliver an explicit WM_SIZE on the next message pump so Unity's window proc
+            // rebuilds Screen/swapchain at the exact client size. (Screen.SetResolution was
+            // tried first but it moves the native window to the primary monitor's centre.)
+            if (!Application.isEditor && (Screen.width != wantW || Screen.height != wantH))
+            {
+                Debug.Log("[PetWindowLayout] post WM_SIZE " + wantW + "x" + wantH +
+                          " (screen=" + Screen.width + "x" + Screen.height + ")");
+                PostMessageW(hwnd, WM_SIZE, IntPtr.Zero, new IntPtr((wantH << 16) | wantW));
+            }
+            PetWindowAlphaFix.ReapplyNow(true, true);
             rearmUntil = Time.unscaledTime + 0.15f;
         }
     }

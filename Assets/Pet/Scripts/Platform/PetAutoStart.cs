@@ -45,13 +45,17 @@ public static class PetAutoStart
     /// Command line for the Run value. Sign-in starts hidden in the notification area: -silent
     /// makes the player hide the native window before Unity paints its splash and stay in the
     /// tray until the user picks 显示桌宠. -popupwindow keeps the window borderless from frame 0
-    /// (the earlier sign-in cursor-mapping bug came from a framed startup window). The small
-    /// initial size only keeps the hidden swapchain tiny until PetWindowLayout takes over.
+    /// (the earlier sign-in cursor-mapping bug came from a framed startup window). The initial
+    /// -screen-width/-screen-height is the compact host size so Unity creates its swapchain at
+    /// the final size from frame 0; resizing a hidden startup window left Screen stuck at the
+    /// initial value and the character invisible when the tray showed the pet.
     /// </summary>
     public static string CommandLine(string exe)
     {
         if (string.IsNullOrEmpty(exe)) return "";
-        return "\"" + exe + "\" -silent -popupwindow -screen-fullscreen 0 -screen-width 720 -screen-height 540";
+        Vector2 size = PetSplashHost.HostSize();
+        return "\"" + exe + "\" -silent -popupwindow -screen-fullscreen 0 -screen-width " +
+               Mathf.RoundToInt(size.x) + " -screen-height " + Mathf.RoundToInt(size.y);
     }
 
     /// <summary>Writes or removes the Run entry. Returns false when the registry write failed.</summary>

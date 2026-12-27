@@ -64,11 +64,33 @@ def purge_dsh_runtime(root):
             print("WARN could not remove", stale, e)
 
 
+def purge_stale_bundled_skills(dst_root):
+    """Remove bundled skills that no longer ship with the build (user skills live in persistentDataPath)."""
+    src_skills = os.path.join(BUILD, "StarryDeskPet_Data", "StreamingAssets", "skills")
+    dst_skills = os.path.join(dst_root, "StarryDeskPet_Data", "StreamingAssets", "skills")
+    if not (os.path.isdir(src_skills) and os.path.isdir(dst_skills)):
+        return
+    wanted = set(os.listdir(src_skills))
+    for name in os.listdir(dst_skills):
+        if name in wanted or name.endswith(".meta"):
+            continue
+        path = os.path.join(dst_skills, name)
+        try:
+            if os.path.isdir(path):
+                shutil.rmtree(path)
+            else:
+                os.unlink(path)
+            print("removed stale bundled skill:", os.path.relpath(path, dst_root))
+        except OSError as e:
+            print("WARN could not remove", path, e)
+
+
 def sync(dst_root):
     if not os.path.isdir(dst_root):
         print("skip (missing target):", dst_root)
         return
     purge_dsh_runtime(dst_root)
+    purge_stale_bundled_skills(dst_root)
     changed = 0
     for name in ALPHA_DEBUG:
         stale = os.path.join(dst_root, name)

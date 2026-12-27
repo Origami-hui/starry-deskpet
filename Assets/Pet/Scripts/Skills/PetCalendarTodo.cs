@@ -7,7 +7,7 @@ using Process = System.Diagnostics.Process;
 using ProcessStartInfo = System.Diagnostics.ProcessStartInfo;
 
 /// <summary>
-/// "记待办": create an RFC 5545 .ics event file and hand it to the user's default calendar app
+/// Calendar todo tool: create an RFC 5545 .ics event file and hand it to the user's default calendar app
 /// (Windows Calendar / new Outlook via the .ics file association, classic Outlook import dialog).
 /// Files are kept in persistentDataPath/calendar-todo so the user can also open them manually.
 /// </summary>

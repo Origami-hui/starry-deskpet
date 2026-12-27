@@ -386,7 +386,7 @@ public class SkillsConfig
 | 项 | 结论 |
 |---|---|
 | 技能默认目录 | `persistentDataPath/skills` = `C:/Users/17005/AppData/LocalLow/DefaultCompany/Starry Desk Pet\skills`（首次保存/面板打开时自动创建；面板仍支持更改路径并按需迁移 + 打开目录） |
-| 内置技能 | 随包 1 个「记待办」（`Assets/StreamingAssets/skills/todo-calendar/SKILL.md`）：调用 `create_calendar_event` 生成 RFC 5545 `.ics`（`persistentDataPath/calendar-todo/`），再交给系统默认日历应用（Windows 日历 / Outlook）打开由用户保存/添加 |
+| 内置技能 | 随包 1 个 `find-skills`（`Assets/StreamingAssets/skills/find-skills/SKILL.md`，取自 [vercel-labs/skills](https://github.com/vercel-labs/skills) 的官方 SKILL.md，MIT，正文原样、仅补 `whenToUse`/`metadata`）：引导用户用 `npx skills find` / `skills.sh` 发现并确认安装 agent skill。原「记待办」已移除内置；`create_calendar_event` 工具仍保留可用 |
 | 「使用」跳转 | 最近的可写会话（`ChatStore.List()` 第一条非镜像会话，无则新建），打开对话面板并预填 `/技能名 ` |
 | `save_skill` | 默认开启（工具 + 本地函数调用 + DSH MCP 三路可用） |
 | 插件管理 | 只做 Phase 1：读取 `profiles/sdk` 的 bundle/插件行，启停写入 `dsh-home/profiles/sdk/cordis.patch.yml`（与 `package.json` 的 `dsh.profile.bundles`），重启运行时生效；不做 npm 安装/卸载/pnpm |

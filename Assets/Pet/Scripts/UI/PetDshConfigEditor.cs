@@ -53,7 +53,7 @@ public class PetDshConfigEditor : MonoBehaviour
             "用途：本地模型读取某个已保存技能的完整步骤（DSH 模式用自带 skill 工具）。\n" +
             "停用后：不影响 /技能名 的自动展开，只是模型不能主动按名字翻阅其他技能。" },
         { "create_calendar_event",
-            "用途：「记待办」技能用它生成 .ics 日程并打开系统默认日历应用（Windows 日历 / Outlook）。\n" +
+            "用途：生成 .ics 日程并打开系统默认日历应用（Windows 日历 / Outlook），由用户确认保存。\n" +
             "停用后：无法在对话里创建日历待办，其他功能不受影响。" },
     };
 

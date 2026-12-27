@@ -349,28 +349,28 @@ public class PetRagdollController : MonoBehaviour
     private const float WalkElbowAmp = 0.75f;
     private const float WalkPlaneAmp = 0.85f;     // in-screen-plane reach toward the travel side
     private const float DragLiftFullScale = 1.2f; // upward pointer travel (× ruler) for full knee bend
-    private const float MaxKneeBendDeg = 90f;     // comfort cap on the added knee flexion
-    private const float MaxHipBendDeg = 80f;      // comfort cap on the added hip flexion
-    private const float MaxLeanRollDeg = 12f;     // lateral body tilt toward the drag direction
-    private const float MaxLeanRollLegDeg = 18f;  // deeper lower-body tilt when dragging a foot/leg
-    private const float TorsoPitchDeg = 8f;       // slight forward lean on a torso drag
+    private const float MaxKneeBendDeg = 75f;     // comfort cap on the added knee flexion
+    private const float MaxHipBendDeg = 65f;      // comfort cap on the added hip flexion
+    private const float MaxLeanRollDeg = 8f;      // lateral body tilt toward the drag direction
+    private const float MaxLeanRollLegDeg = 12f;  // deeper lower-body tilt when dragging a foot/leg
+    private const float TorsoPitchDeg = 6f;       // slight forward lean on a torso drag
     private const float LeanFullSpeed = 1.25f;    // horizontal speed (ruler lengths/s) for full lean
-    // Pull reach (v11): normal drags reach full strength quickly; PullHoldAmp keeps the pose
+    // Pull reach (v14): normal drags reach full strength quickly; PullHoldAmp keeps the pose
     // while the pointer pauses so the limb stays pointing where the user dragged it.
     private const float PullFullSpeed = 0.28f;    // ruler/s for full pull amplitude
     private const float PullHoldAmp = 0.92f;      // amplitude kept while holding still mid-drag
-    private const float ArmSwingNearDeg = 54f;    // free arm on the travel side sweeps toward it
-    private const float ArmSwingFarDeg = 32f;     // opposite free arm helps toward it
-    private const float ArmRaiseUpDeg = 70f;      // upward pull raises both arms outward-up
-    private const float ArmRaiseDownDeg = 18f;    // downward pull flares the arms a little
-    private const float LegSwingNearDeg = 26f;    // free leg on the travel side sweeps toward it
-    private const float LegSplitDeg = 12f;        // opposite free leg counter-swings slightly
-    private const float LegFlareUpDeg = 16f;      // upward pull splays both legs slightly
-    private const float DraggedLegHorizLiftDeg = 24f; // horizontal drag: small hip swing, bend the knee
-    private const float DraggedLegLiftMaxDeg = 150f; // cap on the in-plane leg raise toward the mouse
-    private const float DraggedKneeFoldDeg = 46f; // in-plane knee fold while the leg is raised
-    private const float DraggedHipSagittalDeg = 10f; // small natural toward-camera hip flex
-    private const float ArmReachMaxDeg = 155f;    // screen-plane shoulder rotation toward the cursor
+    private const float ArmSwingNearDeg = 34f;    // free arm on the travel side sweeps toward it
+    private const float ArmSwingFarDeg = 20f;     // opposite free arm helps toward it
+    private const float ArmRaiseUpDeg = 42f;      // upward pull raises both arms outward-up
+    private const float ArmRaiseDownDeg = 12f;    // downward pull flares the arms a little
+    private const float LegSwingNearDeg = 16f;    // free leg on the travel side sweeps toward it
+    private const float LegSplitDeg = 8f;         // opposite free leg counter-swings slightly
+    private const float LegFlareUpDeg = 10f;      // upward pull splays both legs slightly
+    private const float DraggedLegHorizLiftDeg = 16f; // horizontal drag: small hip swing, bend the knee
+    private const float DraggedLegLiftMaxDeg = 78f; // human range cap on the in-plane leg raise
+    private const float DraggedKneeFoldDeg = 52f; // in-plane knee fold while the leg is raised
+    private const float DraggedHipSagittalDeg = 8f; // small natural toward-camera hip flex
+    private const float ArmReachMaxDeg = 75f;     // human shoulder range toward the cursor (never overhead)
 
     /// <summary>Lazily attach the controller to the object that owns the Animator.</summary>
     public static PetRagdollController Ensure(Animator rig)
@@ -1033,8 +1033,8 @@ public class PetRagdollController : MonoBehaviour
             float factor = b.baseDrive * b.grabMul * Mathf.Lerp(b.relaxFactor, 1f, stiffen);
             // The lifted leg must reach its knee-up target quickly even with the user's low
             // jointSpring: boost its hip/knee drives on top of the damping-matched PD.
-            if (bendBoost > 0.001f) factor *= 1f + 2.0f * bendBoost;
-            if (reachChain) factor *= 1f + 2.0f * _pullAmp;
+            if (bendBoost > 0.001f) factor *= 1f + 1.2f * bendBoost;
+            if (reachChain) factor *= 1f + 0.9f * _pullAmp;
             if (b.type == HumanBodyBones.Neck) factor *= 3f;
             // Gait-driven limbs get the same kind of boost while stepping so normal-speed drags
             // visibly swing hands and feet (relaxed limb drives otherwise track only ~1/3 of
@@ -1216,7 +1216,18 @@ public class PetRagdollController : MonoBehaviour
         if (grabArm)
         {
             Vector2 rest2 = _armRestDir2.sqrMagnitude > 1e-6f ? _armRestDir2.normalized : Vector2.down;
-            Vector2 armDir = Vector2.Lerp(rest2, _pullDir, _pullAmp);
+            // Clamp the desired arm direction to a human shoulder range relative to the
+            // hanging arm BEFORE blending: an upward drag must not throw the arm straight
+            // overhead, it reaches outward toward the pointer within ArmReachMaxDeg.
+            float restAng = Mathf.Atan2(rest2.x, -rest2.y) * Mathf.Rad2Deg;
+            float wantAng = _pullDir.sqrMagnitude > 1e-6f
+                ? Mathf.Atan2(_pullDir.x, -_pullDir.y) * Mathf.Rad2Deg
+                : restAng;
+            float reachAng = restAng + Mathf.Clamp(Mathf.DeltaAngle(restAng, wantAng),
+                                                   -ArmReachMaxDeg, ArmReachMaxDeg);
+            float reachRad = reachAng * Mathf.Deg2Rad;
+            Vector2 reachDir = new Vector2(Mathf.Sin(reachRad), -Mathf.Cos(reachRad));
+            Vector2 armDir = Vector2.Lerp(rest2, reachDir, _pullAmp);
             if (armDir.sqrMagnitude < 1e-6f) armDir = rest2;
             armDir.Normalize();
             // The shoulder-to-hips offset rolls with the pelvis; compensate so the arm's
@@ -1396,9 +1407,10 @@ public class PetRagdollController : MonoBehaviour
                     : (_part == PetBodyPart.RightArm || _part == PetBodyPart.RightHand) &&
                       type == HumanBodyBones.RightUpperArm;
                 // The grabbed arm reaches toward the cursor in the screen plane (joint Z =
-                // view axis), so give it extra abduction room without allowing a depth twist.
-                if (grabbedArm) { lowX = -120f; highX = 70f; limY = 60f; limZ = 160f; return; }
-                lowX = -120f; highX = 70f; limY = 60f; limZ = 95f; return;
+                // view axis). Keep the swing cone inside human shoulder range: the previous
+                // 160 deg cone let the arm rotate overhead / behind the back when dragged.
+                if (grabbedArm) { lowX = -100f; highX = 60f; limY = 35f; limZ = 82f; return; }
+                lowX = -100f; highX = 60f; limY = 35f; limZ = 55f; return;
             }
             case HumanBodyBones.LeftLowerArm:
             case HumanBodyBones.RightLowerArm:
@@ -1406,7 +1418,7 @@ public class PetRagdollController : MonoBehaviour
                 float flex = Mathf.Clamp(ElbowFlexAngle(type == HumanBodyBones.LeftLowerArm), 0f, 130f);
                 lowX = -(140f - flex);
                 highX = flex + 12f;
-                limY = 70f; limZ = 12f;
+                limY = 25f; limZ = 12f;
                 return;
             }
             case HumanBodyBones.LeftHand:
@@ -1418,12 +1430,13 @@ public class PetRagdollController : MonoBehaviour
                 float flex = Mathf.Clamp(HipFlexAngle(type == HumanBodyBones.LeftUpperLeg), 0f, 110f);
                 lowX = -(120f - flex);
                 highX = flex + 30f;
-                limY = 35f;
+                limY = 30f;
                 // Dragged leg: it lifts sideways in the screen plane toward the drag direction,
                 // which is rotation about the view axis = the joint's Z (abduction) axis.
+                // A <= 80 deg cone keeps the leg from doing a full split.
                 bool draggedLeg = (_bendLeg == 0 && type == HumanBodyBones.LeftUpperLeg) ||
                                   (_bendLeg == 1 && type == HumanBodyBones.RightUpperLeg);
-                limZ = draggedLeg ? 165f : 85f;
+                limZ = draggedLeg ? 80f : 45f;
                 return;
             }
             case HumanBodyBones.LeftLowerLeg:
@@ -1434,9 +1447,9 @@ public class PetRagdollController : MonoBehaviour
                 highX = 135f - flex;      // bend up to 135 deg total
                 bool draggedKnee = (_bendLeg == 0 && type == HumanBodyBones.LeftLowerLeg) ||
                                    (_bendLeg == 1 && type == HumanBodyBones.RightLowerLeg);
-                limY = draggedKnee ? 40f : 8f;
+                limY = draggedKnee ? 15f : 8f;
                 // In-plane knee fold of the raised dragged leg (about the view axis = joint Z).
-                limZ = draggedKnee ? 110f : 6f;
+                limZ = draggedKnee ? 55f : 6f;
                 return;
             }
             case HumanBodyBones.LeftFoot:

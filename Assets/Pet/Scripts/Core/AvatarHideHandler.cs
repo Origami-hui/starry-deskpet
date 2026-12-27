@@ -357,13 +357,18 @@ public class AvatarHideHandler : MonoBehaviour
             Rect idle;
             if (layout.TryGetPetDesktopRect(out idle))
             {
-                float targetOverhang = ClampedOverhang(layout);
+                // Aim the NARROW Idle silhouette at the same overhang as Update()'s feedback
+                // loop. deltaX above was measured on the stretched ragdoll silhouette, and the
+                // base origin must have the upcoming ApplyOffsetToLayout push subtracted,
+                // otherwise the push gets applied twice and the whole character disappears.
+                float overhang = ClampedOverhang(layout);
                 float gap = which == Side.Left ? idle.xMin - leftEdge : rightEdge - idle.xMax;
-                float fix = -targetOverhang - gap;
-                Vector2 basePos = layout.PetOrigin;
-                basePos.x -= which == Side.Left ? -targetOverhang : targetOverhang;
-                basePos.x += which == Side.Left ? fix : -fix;
-                edgeOrigin = basePos;
+                float fix = -overhang - gap;
+                Vector2 desiredOrigin = layout.PetOrigin;
+                desiredOrigin.x += which == Side.Left ? fix : -fix;
+                float push = which == Side.Left ? -overhang : overhang;
+                edgeOrigin = desiredOrigin;
+                edgeOrigin.x -= push;
                 edgeBaseValid = true;
                 ApplyOffsetToLayout(layout);
                 if (dragHandle != null && dragHandle.IsDragging) dragHandle.PinAt(layout.PetOrigin);

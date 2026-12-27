@@ -8,8 +8,8 @@ public static class PetSkillPrompt
 
     public const string SaveSkillHint =
         "\n\n【技能】当用户说「把这个做法/流程记下来、做成技能、以后都这样做」，或你们共同总结出一套可复用的做事步骤时，" +
-        "在征得用户同意后调用 save_skill，把名字（kebab-case）、描述和完整步骤写成技能；下次用户可以用 /技能名 或技能面板直接调用。" +
-        "用户消息里以 /技能名 开头时，表示这轮要按该技能执行：如果系统没有自动附带技能正文，先调用 use_skill(name) 读取正文再照做。";
+        "在征得用户同意后调用 save_skill，把名字（kebab-case）、描述和完整步骤写成技能；下次用户可以在消息任意位置用 /技能名 引用，或在技能面板直接调用。" +
+        "用户消息里出现 /技能名（整条消息任意位置）时，表示这轮要按该技能执行：如果系统没有自动附带技能正文，先调用 use_skill(name) 读取正文再照做。";
 
     /// <summary>Compact &lt;available_skills&gt; catalog for the local-API persona.</summary>
     public static string CatalogBlock()
@@ -17,7 +17,7 @@ public static class PetSkillPrompt
         var skills = PetSkillStore.EnabledSkills();
         if (skills.Count == 0) return "";
         var sb = new StringBuilder();
-        sb.Append("\n\n【可用技能】用户可以用 /技能名 调用下面的技能（也可以直接说出需求）：\n");
+        sb.Append("\n\n【可用技能】用户可以在消息任意位置用 /技能名 引用下面的技能（也可以直接说出需求）：\n");
         int used = 0;
         foreach (var s in skills)
         {
@@ -62,6 +62,33 @@ public static class PetSkillPrompt
                 return false;
         rest = i < s.Length ? s.Substring(i).Trim() : "";
         return true;
+    }
+
+    /// <summary>
+    /// Every whitespace-delimited "/name" token anywhere in the message (inline skill references,
+    /// matching the chat input's inline pills). Plain paths such as "/usr/bin" yield "usr" here;
+    /// callers only act on names that exist in <see cref="PetSkillStore"/>.
+    /// </summary>
+    public static List<string> ExtractSkillTokens(string text)
+    {
+        var list = new List<string>();
+        if (string.IsNullOrEmpty(text)) return list;
+        int n = text.Length;
+        int i = 0;
+        while (i < n)
+        {
+            if (text[i] != '/' || (i > 0 && !char.IsWhiteSpace(text[i - 1]))) { i++; continue; }
+            int j = i + 1;
+            while (j < n && IsNameChar(text[j])) j++;
+            if (j > i + 1) list.Add(text.Substring(i + 1, j - i - 1));
+            i = j > i ? j : i + 1;
+        }
+        return list;
+    }
+
+    private static bool IsNameChar(char c)
+    {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
     }
 
     private static string Clip(string s, int max)

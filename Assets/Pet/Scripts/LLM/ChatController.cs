@@ -742,25 +742,39 @@ public class ChatController : MonoBehaviour
             string recalled = PetMemoryStore.RecallBlock(caption, 4, 700);
             if (!string.IsNullOrEmpty(recalled)) modelText = caption + recalled;
         }
-        // Local-API mode: "/name rest" loads that skill's SKILL.md body into this turn (DSH does
-        // the same natively via dsh-tool-skill, so it is skipped when the DSH backend answers).
+        // Local-API mode: every inline "/name" reference anywhere in the message loads that
+        // skill's SKILL.md body into this turn (DSH reads the skills root natively via
+        // dsh-tool-skill, so this is skipped when the DSH backend answers). Tokens that do not
+        // name a real skill (e.g. "/usr/bin" paths) are ignored silently.
         string skillNotice = null;
         if (ActiveBackendId != "dsh" && config.skills != null && config.skills.enabled)
         {
-            string slashName, slashRest;
-            if (PetSkillPrompt.TryParseSlashCommand(caption, out slashName, out slashRest))
+            var tokens = PetSkillPrompt.ExtractSkillTokens(caption);
+            if (tokens.Count > 0)
             {
-                var sk = PetSkillStore.Get(slashName);
-                if (sk != null && sk.IsActive)
+                var loaded = new StringBuilder();
+                var loadedNames = new List<string>();
+                var skippedNames = new List<string>();
+                foreach (string tokenName in tokens)
                 {
+                    var sk = PetSkillStore.Get(tokenName);
+                    if (sk == null) continue;
+                    if (!sk.IsActive)
+                    {
+                        if (!skippedNames.Contains(sk.Name)) skippedNames.Add(sk.Name);
+                        continue;
+                    }
+                    if (loadedNames.Contains(sk.Name)) continue;
+                    loadedNames.Add(sk.Name);
                     string body = PetSkillStore.ReadBody(sk, PetSkillStore.MaxBody);
-                    modelText = PetSkillPrompt.WrapSkillContent(sk, body) + "\n\n" + modelText;
-                    skillNotice = "已加载技能 " + sk.Name;
+                    loaded.Append(PetSkillPrompt.WrapSkillContent(sk, body)).Append("\n\n");
                 }
-                else
-                {
-                    skillNotice = sk == null ? "没有找到技能 " + slashName : "技能 " + slashName + " 已停用";
-                }
+                if (loaded.Length > 0) modelText = loaded + modelText;
+                var notices = new List<string>();
+                if (loadedNames.Count > 0) notices.Add("已加载技能 " + string.Join("、", loadedNames));
+                foreach (string skipped in skippedNames)
+                    if (!loadedNames.Contains(skipped)) notices.Add("技能 " + skipped + " 已停用");
+                if (notices.Count > 0) skillNotice = string.Join("，", notices);
             }
         }
         if (attachmentKind == PetAttachmentKind.Document && !string.IsNullOrEmpty(docBlock))

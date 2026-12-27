@@ -305,6 +305,44 @@ public class PetChatPanel
         if (input != null) input.ActivateInputField();
     }
 
+    /// <summary>True when the chat card is visible and the input field owns keyboard focus.</summary>
+    public bool IsInputFocused
+    {
+        get
+        {
+            return input != null && input.isFocused &&
+                   root != null && root.gameObject.activeSelf;
+        }
+    }
+
+    /// <summary>
+    /// Voice transcript captured while the input was focused: put the full text into the input
+    /// for editing instead of sending it. An existing skill chip stays at the head of the row
+    /// and the transcript goes after it (as the chip's rest), so Submit() still composes
+    /// "/name " + edited text. Returns false when the card is not visible so the voice caller
+    /// can fall back to the normal auto-send path.
+    /// </summary>
+    public bool AppendVoiceDraft(string text)
+    {
+        if (string.IsNullOrEmpty(text) || input == null || root == null || !root.gameObject.activeSelf)
+            return false;
+        CloseSkillPopup();
+        string existing = input.text ?? "";
+        string merged = string.IsNullOrEmpty(existing) ? text : existing + text;
+        // Suppress onValueChanged so the programmatic text never re-opens the "/" picker or
+        // re-parses the skill chip; the chip (if any) and its left inset are left untouched.
+        settingSkillChip = true;
+        input.text = merged;
+        int caret = input.text.Length;
+        input.caretPosition = caret;
+        input.selectionAnchorPosition = caret;
+        input.selectionFocusPosition = caret;
+        settingSkillChip = false;
+        input.ActivateInputField();
+        input.MoveTextEnd(false);
+        return true;
+    }
+
     /// <summary>Called every frame by the HUD to reset the delete button hint.</summary>
     public void Tick()
     {

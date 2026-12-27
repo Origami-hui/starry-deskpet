@@ -31,6 +31,19 @@ public class VoiceHotkeyInput : MonoBehaviour
     public event Action<string> OnTranscript;
 
     /// <summary>
+    /// True when the chat panel is open and its input field currently has keyboard focus.
+    /// Sampled at the moment the hotkey is pressed, so ASR latency or a focus flicker during
+    /// recognition cannot change which routing the user asked for.
+    /// </summary>
+    public Func<bool> ShouldDraftIntoInput;
+
+    /// <summary>
+    /// One-shot consumer for a transcript captured while the chat input was focused.
+    /// Returns true if the text was placed in the input (caller must NOT auto-send).
+    /// </summary>
+    public Func<string, bool> OnDraftTranscript;
+
+    /// <summary>
     /// How long the hotkey has to stay alone before the microphone opens. Long enough to
     /// swallow a Shift tap (IME switch) and an ordinary Shift+key chord, short enough that
     /// "press and speak" still starts before the first syllable.
@@ -47,6 +60,8 @@ public class VoiceHotkeyInput : MonoBehaviour
     private bool hotkeyWasDown;
     private bool busy;
     private int busySince;
+    // Snapshot of ShouldDraftIntoInput at hotkey press; consumed once by HandleTranscript.
+    private bool draftIntoInput;
 
     public bool IsRecording { get { return phase == Phase.Recording; } }
 
@@ -172,6 +187,7 @@ public class VoiceHotkeyInput : MonoBehaviour
         if (busy && Elapsed(busySince) > BusyTimeoutMs)
         {
             busy = false;
+            draftIntoInput = false;
             UnityEngine.Debug.LogWarning("[ASR] transcription timed out, hotkey released");
         }
 
@@ -182,6 +198,7 @@ public class VoiceHotkeyInput : MonoBehaviour
             if (phase == Phase.Recording) Abort();
             phase = Phase.Idle;
             hotkeyWasDown = false;
+            draftIntoInput = false;
             return;
         }
 
@@ -213,6 +230,7 @@ public class VoiceHotkeyInput : MonoBehaviour
                 {
                     phase = Phase.Arming;
                     phaseSince = Environment.TickCount;
+                    draftIntoInput = ShouldDraftIntoInput != null && ShouldDraftIntoInput();
                 }
                 break;
 
@@ -304,6 +322,7 @@ public class VoiceHotkeyInput : MonoBehaviour
         phase = Phase.Idle;
         if (!transcriber.IsRecording)
         {
+            draftIntoInput = false;
             OnHudMessage?.Invoke("", 0.05f);   // nothing was captured: no recogniser call
             return;
         }
@@ -317,6 +336,7 @@ public class VoiceHotkeyInput : MonoBehaviour
     private void Abort()
     {
         phase = Phase.Idle;
+        draftIntoInput = false;
         UnityEngine.Debug.Log("[ASR] cancelled (another key was pressed while the hotkey was held)");
         transcriber.CancelRecording();
         OnHudMessage?.Invoke("已取消（按住 " + KeyLabel(config.Hotkey) + " 时不要按其他键）", 2.2f);
@@ -325,11 +345,18 @@ public class VoiceHotkeyInput : MonoBehaviour
     private void HandleTranscript(string text)
     {
         busy = false;
+        bool draft = draftIntoInput;
+        draftIntoInput = false;
         OnHudMessage?.Invoke("", 0.05f);
         if (string.IsNullOrEmpty(text)) return;
         // 语音输入正落在只读会话（主动搭话记录 / 微信镜像）上时先切回最近的可写会话，
         // 这样聊天面板一打开就是目标会话，不会先弹"只读"再报错。
         if (chat != null) chat.EnsureWritableConversation();
+
+        // 按下热键时焦点在聊天输入框：把识别全文放进输入框让用户编辑，不自动发送，也不消费
+        // "切到 Agent 模式" 之类的本地口令。若面板已关闭导致填入失败，退回原来的自动发送。
+        if (draft && OnDraftTranscript != null && OnDraftTranscript(text)) return;
+
         OnTranscript?.Invoke(text);
 
         // Local mode-switch keywords: handled without a model call, never sent as a message (F6 AC2).
@@ -440,6 +467,7 @@ public class VoiceHotkeyInput : MonoBehaviour
     private void HandleError(string error)
     {
         busy = false;
+        draftIntoInput = false;
         UnityEngine.Debug.LogWarning("[VoiceHotkeyInput] " + error);
         // Internal codes, not something to show verbatim next to a friendly pet.
         if (error == "no_microphone") { OnHudMessage?.Invoke("没有找到麦克风", 3f); return; }

@@ -194,6 +194,8 @@ public class PetHUD : MonoBehaviour
         voice = gameObject.AddComponent<VoiceHotkeyInput>();
         voice.Setup(config, chat);
         voice.OnHudMessage += ShowHud;
+        voice.ShouldDraftIntoInput = () => chatPanel != null && chatPanel.IsInputFocused;
+        voice.OnDraftTranscript = text => chatPanel != null && chatPanel.AppendVoiceDraft(text);
         voice.OnTranscript += OnVoiceTranscript;
         // The settings card shows which engine answered the last clip; resolve lazily because
         // the card (and this lambda) are built before the voice component exists.

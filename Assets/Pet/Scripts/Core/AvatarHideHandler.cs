@@ -47,6 +47,7 @@ public class AvatarHideHandler : MonoBehaviour
 
     private readonly int hideLeftHash = Animator.StringToHash("HideLeft");
     private readonly int hideRightHash = Animator.StringToHash("HideRight");
+    private static readonly int dragStateHash = Animator.StringToHash("Base Layer.Drag");
 
     private Side side = Side.None;          // active cling sequence (window still visible)
     private Side hiddenSide = Side.None;    // side recorded when the window was hidden
@@ -375,6 +376,15 @@ public class AvatarHideHandler : MonoBehaviour
 
         if (animator != null)
         {
+            // PinAt -> ragdoll.Abort finishes recovery by hard-playing Idle, but the Hide Left /
+            // Hide Right transitions in AvatarAnimatorControllerV2 originate from the Drag state
+            // (there is no Idle -> Hide transition). A normal window drag is still in Drag here,
+            // so its Hide cling clip plays; a ragdoll drag stayed in Idle and the hide bools did
+            // nothing (2 s fallback timer), leaving the character in the narrow Idle pose pushed
+            // 85% of its silhouette width past the border - it looked like it vanished while the
+            // non-ragdoll mode was fine. Enter Drag first so BOTH modes run the identical cling
+            // animation and the silhouette feedback loop aligns against the same pose.
+            if (wasRagdoll) animator.Play(dragStateHash, 0, 0f);
             animator.SetBool(hideLeftHash, which == Side.Left);
             animator.SetBool(hideRightHash, which == Side.Right);
         }

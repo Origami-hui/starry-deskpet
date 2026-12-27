@@ -853,9 +853,16 @@ public class PetRagdollController : MonoBehaviour
     /// </summary>
     void LateUpdate()
     {
-        // Head and eyes stay level facing the screen while dragging: no cursor/eye chase.
-        if (_leftEyeBone != null) _leftEyeBone.localRotation = _leftEyeRestRot;
-        if (_rightEyeBone != null) _rightEyeBone.localRotation = _rightEyeRestRot;
+        // The neck joint only has +/-14/4/28 deg limits and a soft PD drive, so limb pulls and
+        // the pelvis lean can still tip/turn the head away from the monitor during a drag. Pin
+        // the visual head to a level, screen-facing orientation after physics so the gaze is
+        // exact regardless of joint limits or drag direction. Skipped during the release blend
+        // (the bones belong to the Idle recovery then), and after the drag ends so that
+        // AvatarMouseTracking's normal head/eye tracking works again.
+        if (!_active || _recovering || _headBone == null) return;
+        _headBone.rotation = Quaternion.LookRotation(_faceForwardAxis, Vector3.up);
+        if (_leftEyeBone != null) _leftEyeBone.localRotation = Quaternion.identity;
+        if (_rightEyeBone != null) _rightEyeBone.localRotation = Quaternion.identity;
     }
 
     private void RestoreGaze()
@@ -1672,8 +1679,18 @@ public class PetRagdollController : MonoBehaviour
                 else if (_rightEyeBone == null && (n.Contains("righteye") || n.Contains("eye.r"))) _rightEyeBone = tb;
             }
         }
-        _leftEyeRestRot = _leftEyeBone != null ? _leftEyeBone.localRotation : Quaternion.identity;
-        _rightEyeRestRot = _rightEyeBone != null ? _rightEyeBone.localRotation : Quaternion.identity;
+        // The Idle/Drag animation and AvatarMouseTracking can leave the head turned or tilted
+        // at the exact frame the user grabs the pet. Begin() disables the Animator, so that
+        // pose is frozen into the snapshot joint rotations as the drag's rest pose: the neck's
+        // small angular limits then cannot bring the head back to level, no matter what the
+        // neck target is set to. Neutralise head + eyes BEFORE AddBody snapshots the pose so
+        // the whole ragdoll starts with a straight, screen-facing level gaze.
+        Quaternion levelHead = Quaternion.LookRotation(_faceForwardAxis, Vector3.up);
+        headT.rotation = levelHead;
+        if (_leftEyeBone != null) _leftEyeBone.localRotation = Quaternion.identity;
+        if (_rightEyeBone != null) _rightEyeBone.localRotation = Quaternion.identity;
+        _leftEyeRestRot = Quaternion.identity;
+        _rightEyeRestRot = Quaternion.identity;
 
         // Order matters: parent before child. baseDrive = anatomy stiffness factor; all joint
         // springs are multiplied by body inertia inside ApplyJointSettings.

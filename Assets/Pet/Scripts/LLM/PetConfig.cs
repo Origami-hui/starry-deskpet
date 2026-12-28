@@ -525,6 +525,12 @@ public class PetConfig
         }
         harness.backendOrder = clean;
         bool motionChanged = NormalizeMotionLibrary();
+        // 语音输出的历史 enabled 字段与「输出方式」重复，而设置面板只有后者：一旦旧配置里
+        // enabled=false，界面仍显示「云端 (火山)」却永远不朗读，且没有任何开关能改回来。
+        // 以 provider 为唯一开关来源，Normalize 时同步该字段。
+        if (tts == null) { tts = new TTSConfig(); changed = true; }
+        bool wantTts = !string.IsNullOrEmpty(tts.provider) && tts.provider != "off";
+        if (tts.enabled != wantTts) { tts.enabled = wantTts; changed = true; }
         return changed || motionChanged || wechatChanged || speakUpChanged || contextChanged || skillsChanged || ragdollAdded;
     }
 

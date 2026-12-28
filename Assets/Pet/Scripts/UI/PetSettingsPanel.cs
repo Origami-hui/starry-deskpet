@@ -2036,6 +2036,7 @@ public class PetSettingsPanel : MonoBehaviour
     private static string TtsLabel(PetConfig cfg)
     {
         string p = cfg != null && cfg.tts != null ? cfg.tts.provider : "volcengine";
+        if (cfg != null && cfg.tts != null && !cfg.tts.enabled) return "关闭";
         if (p == "volcengine") return "云端 (火山)";
         if (p == "local-voxd") return "本地 TTS";
         if (p == "off") return "关闭";
@@ -2186,6 +2187,8 @@ public class PetSettingsPanel : MonoBehaviour
         // Keep the values of the engine we are leaving before re-labelling the rows.
         SaveTtsFields(p);
         config.tts.provider = next;
+        config.tts.enabled = next != "off";
+        config.Save();
         RefreshTtsFields();
         // Apply to the live player immediately (no need to press 保存 for the audible choice).
         var player = FindObjectOfType<PetVoicePlayer>();

@@ -69,8 +69,11 @@ public class PetVoicePlayer : MonoBehaviour
     {
         config = cfg;
         if (cfg == null) return;
-        enabled = cfg.tts.enabled;
         provider = string.IsNullOrEmpty(cfg.tts.provider) ? "deepseek" : cfg.tts.provider;
+        // The settings panel exposes only 输出方式 (provider); a stale tts.enabled=false in an
+        // older config used to silence speech with no UI way to re-enable it. Provider is the
+        // single authoritative switch: "off" disables speech, anything else enables it.
+        enabled = provider != "off";
         localBaseUrl = string.IsNullOrEmpty(cfg.tts.localBaseUrl) ? "http://127.0.0.1:8765" : cfg.tts.localBaseUrl;
         deepseekVoice = string.IsNullOrEmpty(cfg.tts.voice) ? "stella" : cfg.tts.voice;
         ttsApiKey = cfg.tts.apiKey;
@@ -119,6 +122,7 @@ public class PetVoicePlayer : MonoBehaviour
         {
             speechInFlight = false;
             speechAudioStarted = false;
+            Debug.Log("[Voice] disabled (enabled=" + enabled + " provider=" + provider + ")");
             return;
         }
         // Provider may be built lazily if Configure was not called yet.

@@ -892,22 +892,41 @@ public class PetRagdollController : MonoBehaviour
     {
         if (_rising)
         {
-            // While the body eases upright (before physics exists), keep the host following the
-            // pointer 1:1 so physics starts at the exact cursor position with no jump.
+            // While the Animator stands the body up (before physics exists), keep the GRABBED
+            // SKIN POINT under the cursor instead of only following the cursor's desktop delta.
+            // Standing up moves the grabbed bone relative to the rig root, so a delta-only follow
+            // let the grabbed point drift tens of pixels away; BuildRagdoll then snapped the hips
+            // by the whole accumulated drift in one frame (the "vertical teleport" at handover).
+            // Correcting the current screen-space error each frame makes the stand-up continuous
+            // and leaves anchorShift ~= 0 when the ragdoll takes over.
             _lastCursor = cursorPx;
-            Vector3 riseTarget = ComputeWorldTarget(cursorPx);
-            Vector2 riseDesk;
-            if (_layout != null && _cam != null &&
-                _layout.WorldToDesktop(riseTarget, out riseDesk) &&
-                !float.IsNaN(riseDesk.x) && !float.IsNaN(riseDesk.y))
+            Vector3 anchorWorld = ComputeWorldTarget(cursorPx);
+            Vector2 anchorDesk;
+            Vector3 grabNow = Vector3.zero;
+            bool haveGrab = false;
+            if (_riseGrabBone != null)
             {
-                if (_hasLastCursorDesktop)
-                {
-                    Vector2 riseDd = riseDesk - _lastCursorDesktop;
-                    if (float.IsNaN(riseDd.x) || float.IsNaN(riseDd.y)) riseDd = Vector2.zero;
-                    if (riseDd.sqrMagnitude > 1e-6f) _layout.MovePetBy(riseDd);
-                }
-                _lastCursorDesktop = riseDesk;
+                grabNow = _riseGrabBone.TransformPoint(_riseGrabLocal);
+                haveGrab = true;
+            }
+            else if (_riseRig != null)
+            {
+                var hips = _riseRig.GetBoneTransform(HumanBodyBones.Hips);
+                if (hips != null) { grabNow = hips.position; haveGrab = true; }
+            }
+            Vector2 grabDesk;
+            if (_layout != null && _cam != null && haveGrab &&
+                _layout.WorldToDesktop(anchorWorld, out anchorDesk) &&
+                _layout.WorldToDesktop(grabNow, out grabDesk) &&
+                !float.IsNaN(anchorDesk.x) && !float.IsNaN(anchorDesk.y) &&
+                !float.IsNaN(grabDesk.x) && !float.IsNaN(grabDesk.y))
+            {
+                Vector2 riseDd = anchorDesk - grabDesk;
+                // Guard against a wild single-frame pose glitch; normal stand-up drift is < 10 px.
+                float cap = Mathf.Max(40f, _layout.PetSize.y * 0.25f);
+                if (riseDd.magnitude > cap) riseDd = riseDd.normalized * cap;
+                if (riseDd.sqrMagnitude > 1e-6f) _layout.MovePetBy(riseDd);
+                _lastCursorDesktop = anchorDesk;
                 _hasLastCursorDesktop = true;
             }
             return;
@@ -1756,6 +1775,9 @@ public class PetRagdollController : MonoBehaviour
         {
             float maxShift = Mathf.Max(1f, (_cam != null ? _cam.orthographicSize : 1f) * 4f);
             if (anchorShift.magnitude > maxShift) anchorShift = anchorShift.normalized * maxShift;
+            float unitsPerPixel = _worldPerPixel > 1e-6f ? _worldPerPixel : 0.0033f;
+            if (anchorShift.magnitude / unitsPerPixel > 3f)
+                Debug.Log("[RagdollDrag] anchorShift=" + (anchorShift.magnitude / unitsPerPixel).ToString("0.0") + "px");
             hipsT.position += anchorShift;
         }
         grabWorldPoint = anchorNow;

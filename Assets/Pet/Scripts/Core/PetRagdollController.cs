@@ -203,7 +203,7 @@ public static class PetRagdollSettings
 /// </summary>
 public class PetRagdollController : MonoBehaviour
 {
-    public static bool Active { get { return activeInstance != null && activeInstance._active; } }
+    public static bool Active { get { return activeInstance != null && (activeInstance._active || activeInstance._rising); } }
     public static PetRagdollController ActiveInstance { get { return activeInstance; } }
     /// <summary>One-line status for the developer settings card (last drag or current grab).</summary>
     public static string LastStatus = "未拖动（开启后按住角色任意部位拖动）";
@@ -323,6 +323,26 @@ public class PetRagdollController : MonoBehaviour
     // Anatomical world axes captured at drag start; joint limits and the sagittal gait use them.
     private Vector3 _lateralAxis = Vector3.right;
     private Vector3 _bodyUpAxis = Vector3.up;
+
+    // Pre-physics righting transition. When picked up from a prone/taskbar-lay pose the skeleton
+    // is eased upright BEFORE the ragdoll snapshot is built, so joint anchors, rigidbody poses
+    // and the camera mapping are all created from the final upright pose (no solver explosion or
+    // one-frame teleport, and no window resize during the drag).
+    private bool _rising;
+    private float _riseElapsed;
+    private const float RiseTime = 0.20f;
+    private const float RiseMinAngle = 25f;
+    private Quaternion _riseDelta = Quaternion.identity;
+    private Vector3 _risePivot = Vector3.zero;
+    private readonly List<Transform> _riseBones = new List<Transform>();
+    private readonly List<Vector3> _riseFromPos = new List<Vector3>();
+    private readonly List<Quaternion> _riseFromRot = new List<Quaternion>();
+    private Animator _riseRig;
+    private Camera _riseCam;
+    private PetWindowLayout _riseLayout;
+    private PetBodyPart _risePart;
+    private Transform _riseGrabBone;
+    private Vector3 _riseGrabWorldPoint;
 
     // Post-release pose blend back into Idle (Animator stays disabled while the body recovers).
     private bool _recovering;
@@ -468,9 +488,9 @@ public class PetRagdollController : MonoBehaviour
         Transform grabBone, Vector3 grabWorldPoint, Vector2 cursorPx, out string error)
     {
         error = "";
-        if (activeInstance != null && activeInstance != this && activeInstance._active)
+        if (activeInstance != null && activeInstance != this && (activeInstance._active || activeInstance._rising))
             activeInstance.Abort();
-        if (_active) Abort();
+        if (_active || _rising) Abort();
         if (rig == null || cam == null) { error = "缺少 Animator 或相机"; return false; }
         if (!rig.isHuman)
         {
@@ -558,8 +578,52 @@ public class PetRagdollController : MonoBehaviour
             if (all[i] != null) _preexistingColliders.Add(all[i]);
 
         activeInstance = this;
+
+        // Pre-physics rise: dragging out of a prone/taskbar-lay pose needs a large rigid
+        // rotation to stand up. Ease the skeleton upright over RiseTime with the Animator
+        // disabled (no Rigidbodies / joints exist yet), THEN build the ragdoll from the final
+        // upright pose. This gives a smooth stand-up with zero joint-anchor mismatch, zero
+        // solver flicker, and zero window resize. Seated poses have a small delta and go
+        // straight to ActivateRagdoll.
+        Quaternion riseDelta; float riseAngle;
+        List<Transform> riseTransforms; List<Vector3> riseOldPos; List<Quaternion> riseOldRot;
+        if (ComputeUprightDelta(grabWorldPoint, out riseDelta, out riseAngle,
+                out riseTransforms, out riseOldPos, out riseOldRot) && riseAngle >= RiseMinAngle)
+        {
+            _riseDelta = riseDelta;
+            _risePivot = grabWorldPoint;
+            _riseBones.Clear(); _riseFromPos.Clear(); _riseFromRot.Clear();
+            for (int i = 0; i < riseTransforms.Count; i++)
+            {
+                _riseBones.Add(riseTransforms[i]);
+                _riseFromPos.Add(riseOldPos[i]);
+                _riseFromRot.Add(riseOldRot[i]);
+            }
+            _riseRig = rig;
+            _riseCam = cam;
+            _riseLayout = layout;
+            _risePart = part;
+            _riseGrabBone = grabBone;
+            _riseGrabWorldPoint = grabWorldPoint;
+            _riseElapsed = 0f;
+            _rising = true;
+            // Keep the grab ray depth so Tick's 1:1 window follow maps the cursor cleanly
+            // during the rise, and BuildRagdoll picks up the same plane afterwards.
+            _grabPlaneDepth = Vector3.Dot(grabWorldPoint - cam.transform.position, cam.transform.forward);
+            rig.enabled = false;
+            if (layout != null) layout.ResetPoseForRagdoll();
+            Debug.Log("[RagdollDrag] pre-physics rise start delta=" + riseAngle.ToString("0.0") + "deg");
+            return true;
+        }
+
+        return ActivateRagdoll(rig, part, grabBone, grabWorldPoint, cursorPx, out error);
+    }
+
+    private bool ActivateRagdoll(Animator rig, PetBodyPart part, Transform grabBone,
+        Vector3 grabWorldPoint, Vector2 cursorPx, out string error)
+    {
         _active = true;
-        rig.enabled = false;
+        if (rig != null) rig.enabled = false;
 
         bool ok;
         try
@@ -596,8 +660,43 @@ public class PetRagdollController : MonoBehaviour
         return true;
     }
 
+    private void UpdateRise()
+    {
+        if (!_rising) return;
+        _riseElapsed += Time.unscaledDeltaTime;
+        float u = Mathf.Clamp01(_riseElapsed / RiseTime);
+        float t = u * u * (3f - 2f * u); // smoothstep
+        Quaternion partial = Quaternion.Slerp(Quaternion.identity, _riseDelta, t);
+        for (int i = 0; i < _riseBones.Count; i++)
+        {
+            var bone = _riseBones[i];
+            if (bone == null) continue;
+            bone.SetPositionAndRotation(
+                _risePivot + partial * (_riseFromPos[i] - _risePivot),
+                partial * _riseFromRot[i]);
+        }
+        if (u < 1f) return;
+
+        _rising = false;
+        _riseBones.Clear();
+        _riseFromPos.Clear();
+        _riseFromRot.Clear();
+        var rig = _riseRig;
+        var part = _risePart;
+        var grabBone = _riseGrabBone;
+        var grabWorldPoint = _riseGrabWorldPoint;
+        _riseRig = null; _riseCam = null; _riseLayout = null; _riseGrabBone = null;
+        string error;
+        if (!ActivateRagdoll(rig, part, grabBone, grabWorldPoint, _lastCursor, out error))
+        {
+            Debug.LogWarning("[RagdollDrag] begin failed after rise: " + error);
+            if (activeInstance == this) activeInstance = null;
+        }
+    }
+
     public void End()
     {
+        if (_rising) { CancelRise(); return; }
         if (!_active) return;
         if (_recovering) { FinishRecovery(true); return; }
         float duration = Mathf.Max(0f, Time.unscaledTime - _startTime);
@@ -653,12 +752,39 @@ public class PetRagdollController : MonoBehaviour
 
     public void Abort()
     {
+        if (_rising) { CancelRise(); return; }
         if (_recovering) { FinishRecovery(true); return; }
         if (_active) End();
     }
 
+    /// <summary>Release cancelled during the pre-physics rise: hand the bones back to the
+    /// Animator (no physics was ever created) so the normal Idle/edge-cling pose resumes.</summary>
+    private void CancelRise()
+    {
+        // Put the bones back to the exact pre-rise pose before re-enabling the Animator, so a
+        // release during the 0.2s rise reconnects to the still-active lay/Idle clip seamlessly.
+        for (int i = 0; i < _riseBones.Count; i++)
+        {
+            var bone = _riseBones[i];
+            if (bone != null && i < _riseFromPos.Count && i < _riseFromRot.Count)
+                bone.SetPositionAndRotation(_riseFromPos[i], _riseFromRot[i]);
+        }
+        _rising = false;
+        _riseBones.Clear();
+        _riseFromPos.Clear();
+        _riseFromRot.Clear();
+        var rig = _riseRig;
+        _riseRig = null;
+        _riseCam = null;
+        _riseLayout = null;
+        _riseGrabBone = null;
+        if (activeInstance == this) activeInstance = null;
+        if (rig != null) rig.enabled = true;
+    }
+
     void OnDestroy()
     {
+        if (_rising) CancelRise();
         if (_active)
         {
             bool wasRecovering = _recovering;
@@ -674,6 +800,7 @@ public class PetRagdollController : MonoBehaviour
 
     void Update()
     {
+        if (_rising) { UpdateRise(); return; }
         if (!_recovering) return;
         float dt = Mathf.Min(0.1f, Mathf.Max(0f, Time.unscaledDeltaTime));
         _recoverElapsed += dt;
@@ -791,6 +918,28 @@ public class PetRagdollController : MonoBehaviour
     /// </summary>
     public void Tick(Vector2 cursorPx)
     {
+        if (_rising)
+        {
+            // While the body eases upright (before physics exists), keep the host following the
+            // pointer 1:1 so physics starts at the exact cursor position with no jump.
+            _lastCursor = cursorPx;
+            Vector3 riseTarget = ComputeWorldTarget(cursorPx);
+            Vector2 riseDesk;
+            if (_layout != null && _cam != null &&
+                _layout.WorldToDesktop(riseTarget, out riseDesk) &&
+                !float.IsNaN(riseDesk.x) && !float.IsNaN(riseDesk.y))
+            {
+                if (_hasLastCursorDesktop)
+                {
+                    Vector2 riseDd = riseDesk - _lastCursorDesktop;
+                    if (float.IsNaN(riseDd.x) || float.IsNaN(riseDd.y)) riseDd = Vector2.zero;
+                    if (riseDd.sqrMagnitude > 1e-6f) _layout.MovePetBy(riseDd);
+                }
+                _lastCursorDesktop = riseDesk;
+                _hasLastCursorDesktop = true;
+            }
+            return;
+        }
         if (!_active || _recovering) return;
         _lastCursor = cursorPx;
         if (_hipsRb == null || _grabRb == null) return;
@@ -860,16 +1009,25 @@ public class PetRagdollController : MonoBehaviour
         // (the bones belong to the Idle recovery then), and after the drag ends so that
         // AvatarMouseTracking's normal head/eye tracking works again.
         if (!_active || _recovering || _headBone == null) return;
-        // Face the camera directly (true screen-facing). The anatomical _faceForwardAxis is
-        // only a horizontal estimate (lateral x body-up) and drifts a few degrees whenever the
-        // model was slightly side-turned or the camera was rolled at grab time - the user sees
-        // the eyes land a little off. LookRotation projects onto the horizontal plane, so the
-        // head stays level while the face lines up exactly with the monitor.
-        Vector3 face = _cam != null ? -_cam.transform.forward : _faceForwardAxis;
-        if (face.sqrMagnitude < 1e-8f) face = _faceForwardAxis;
-        _headBone.rotation = Quaternion.LookRotation(face, Vector3.up);
+        // Use the SAME screen-facing basis as the physics snapshot's levelHead. If these two
+        // differ by even a few degrees, this LateUpdate override fights the neck joint's PD
+        // target every frame (head rb carries a Rigidbody, so Unity teleports it into the next
+        // physics step), and the resulting twist reads as a stiff shrug around the shoulders.
+        _headBone.rotation = Quaternion.LookRotation(ScreenFacingDir(), Vector3.up);
         if (_leftEyeBone != null) _leftEyeBone.localRotation = Quaternion.identity;
         if (_rightEyeBone != null) _rightEyeBone.localRotation = Quaternion.identity;
+    }
+
+    /// <summary>Horizontal direction that faces the monitor. Shared by the physics snapshot and
+    /// the LateUpdate head pin so the two never fight each other.</summary>
+    private Vector3 ScreenFacingDir()
+    {
+        Vector3 face = _cam != null
+            ? Vector3.ProjectOnPlane(-_cam.transform.forward, Vector3.up)
+            : Vector3.zero;
+        if (face.sqrMagnitude < 1e-6f) face = Vector3.ProjectOnPlane(_faceForwardAxis, Vector3.up);
+        if (face.sqrMagnitude < 1e-6f) face = Vector3.forward;
+        return face.normalized;
     }
 
     private void RestoreGaze()
@@ -1501,15 +1659,26 @@ public class PetRagdollController : MonoBehaviour
         HumanBodyBones.RightUpperLeg, HumanBodyBones.RightLowerLeg, HumanBodyBones.RightFoot, HumanBodyBones.RightToes
     };
 
-    private Vector3 ApplyUprightPose(Vector3 grabPoint)
+    /// <summary>
+    /// Compute the rigid rotation that brings a lying/seated pose upright around the grabbed
+    /// point, plus the bone snapshot needed to apply it (either in one step or eased over
+    /// RiseTime before physics is built). Returns false when the pose is already upright.
+    /// </summary>
+    private bool ComputeUprightDelta(Vector3 grabPoint, out Quaternion delta, out float angle,
+        out List<Transform> transforms, out List<Vector3> oldPos, out List<Quaternion> oldRot)
     {
+        delta = Quaternion.identity;
+        angle = 0f;
+        transforms = null;
+        oldPos = null;
+        oldRot = null;
         var hips = _rig.GetBoneTransform(HumanBodyBones.Hips);
         var chest = _rig.GetBoneTransform(HumanBodyBones.Chest);
         if (chest == null) chest = _rig.GetBoneTransform(HumanBodyBones.Spine);
         var head = _rig.GetBoneTransform(HumanBodyBones.Head);
         var leftArm = _rig.GetBoneTransform(HumanBodyBones.LeftUpperArm);
         var rightArm = _rig.GetBoneTransform(HumanBodyBones.RightUpperArm);
-        if (hips == null) return grabPoint;
+        if (hips == null) return false;
 
         Vector3 up = chest != null ? chest.position - hips.position : Vector3.zero;
         if (up.sqrMagnitude < 1e-6f && head != null) up = head.position - hips.position;
@@ -1539,15 +1708,15 @@ public class PetRagdollController : MonoBehaviour
 
         Quaternion curBasis = Quaternion.LookRotation(forward, up);
         Quaternion targetBasis = Quaternion.LookRotation(flatF, Vector3.up);
-        Quaternion delta = targetBasis * Quaternion.Inverse(curBasis);
-        float angle = Quaternion.Angle(Quaternion.identity, delta);
-        if (angle < 0.05f) return grabPoint;
+        delta = targetBasis * Quaternion.Inverse(curBasis);
+        angle = Quaternion.Angle(Quaternion.identity, delta);
+        if (angle < 0.05f) return false;
 
-        // Rotate every humanoid bone rigidly about the pelvis pivot. Non-bone children (hair,
-        // accessories, mesh attachments) inherit from their bone transforms automatically.
-        var transforms = new List<Transform>();
-        var oldPos = new List<Vector3>();
-        var oldRot = new List<Quaternion>();
+        // Snapshot every humanoid bone before rotating; non-bone children (hair, accessories,
+        // mesh attachments) inherit from their bone transforms automatically.
+        transforms = new List<Transform>();
+        oldPos = new List<Vector3>();
+        oldRot = new List<Quaternion>();
         for (int i = 0; i < UprightBoneTypes.Length; i++)
         {
             var t = _rig.GetBoneTransform(UprightBoneTypes[i]);
@@ -1556,8 +1725,20 @@ public class PetRagdollController : MonoBehaviour
             oldPos.Add(t.position);
             oldRot.Add(t.rotation);
         }
-        // Pivot around the grabbed surface point so the limb the user is holding stays exactly
-        // under the cursor while the rest of the body swings upright around it.
+        return true;
+    }
+
+    /// <summary>Apply a rigid upright delta about the grabbed surface point (called once the
+    /// pre-physics rise has finished, where the remaining delta is near zero).</summary>
+    private Vector3 ApplyUprightPose(Vector3 grabPoint)
+    {
+        Quaternion delta; float angle;
+        List<Transform> transforms;
+        List<Vector3> oldPos;
+        List<Quaternion> oldRot;
+        if (!ComputeUprightDelta(grabPoint, out delta, out angle, out transforms, out oldPos, out oldRot))
+            return grabPoint;
+
         Vector3 pivot = grabPoint;
         for (int i = 0; i < transforms.Count; i++)
         {
@@ -1697,7 +1878,7 @@ public class PetRagdollController : MonoBehaviour
         // small angular limits then cannot bring the head back to level, no matter what the
         // neck target is set to. Neutralise head + eyes BEFORE AddBody snapshots the pose so
         // the whole ragdoll starts with a straight, screen-facing level gaze.
-        Quaternion levelHead = Quaternion.LookRotation(_faceForwardAxis, Vector3.up);
+        Quaternion levelHead = Quaternion.LookRotation(ScreenFacingDir(), Vector3.up);
         headT.rotation = levelHead;
         if (_leftEyeBone != null) _leftEyeBone.localRotation = Quaternion.identity;
         if (_rightEyeBone != null) _rightEyeBone.localRotation = Quaternion.identity;
@@ -2197,6 +2378,14 @@ public class PetRagdollController : MonoBehaviour
             Time.fixedDeltaTime = _prevFixedDelta;
             _fixedDeltaChanged = false;
         }
+        _rising = false;
+        _riseBones.Clear();
+        _riseFromPos.Clear();
+        _riseFromRot.Clear();
+        _riseRig = null;
+        _riseCam = null;
+        _riseLayout = null;
+        _riseGrabBone = null;
         _bodies.Clear();
         _colliders.Clear();
         _preexistingColliders.Clear();

@@ -28,6 +28,13 @@ SKIP_TOP = {
 ALPHA_DEBUG = {"alpha_check.png", "alpha_crop.png", "alpha_full_small.png"}
 # The user owns these; never overwrite them.
 SKIP_NAMES = {"SplashLauncher.exe", "启动桌宠.txt"} | ALPHA_DEBUG
+# Only these top-level entries belong to the shipped player. Build/ also holds profile-variant
+# builds (StarryDeskPet_cursor.exe / _speakup / _wechat and their _Data folders) produced by
+# separate workflows; a blanket walk used to copy them into Release and the test folder.
+PLAYER_ROOT_ENTRIES = {
+    "StarryDeskPet.exe", "StarryDeskPet_Data",
+    "UnityPlayer.dll", "UnityCrashHandler64.exe", "MonoBleedingEdge",
+}
 
 
 def md5(path):
@@ -43,8 +50,8 @@ def player_files():
     for base, dirs, files in os.walk(BUILD):
         rel = os.path.relpath(base, BUILD)
         if rel == ".":
-            dirs[:] = [d for d in dirs if d not in SKIP_TOP]
-            files = [f for f in files if f not in SKIP_TOP and not f.endswith((".py", ".sh", ".log", ".cs", ".bak", ".whl", ".part", ".md"))]
+            dirs[:] = [d for d in dirs if d in PLAYER_ROOT_ENTRIES and d not in SKIP_TOP]
+            files = [f for f in files if f in PLAYER_ROOT_ENTRIES]
         for f in files:
             if f in SKIP_NAMES or f.endswith(".meta"):
                 continue
@@ -85,11 +92,30 @@ def purge_stale_bundled_skills(dst_root):
             print("WARN could not remove", path, e)
 
 
+def purge_profile_variants(dst_root):
+    """Remove profile-variant player copies (StarryDeskPet_<profile>.exe / _Data) that must not
+    ship in the release or test folder."""
+    for name in os.listdir(dst_root):
+        if (not name.startswith("StarryDeskPet_") or name == "StarryDeskPet_Data" or
+                not (name.endswith(".exe") or name.endswith("_Data"))):
+            continue
+        path = os.path.join(dst_root, name)
+        try:
+            if os.path.isdir(path):
+                shutil.rmtree(path)
+            else:
+                os.unlink(path)
+            print("removed profile variant:", name, "from", dst_root)
+        except OSError as e:
+            print("WARN could not remove", path, e)
+
+
 def sync(dst_root):
     if not os.path.isdir(dst_root):
         print("skip (missing target):", dst_root)
         return
     purge_dsh_runtime(dst_root)
+    purge_profile_variants(dst_root)
     purge_stale_bundled_skills(dst_root)
     changed = 0
     for name in ALPHA_DEBUG:

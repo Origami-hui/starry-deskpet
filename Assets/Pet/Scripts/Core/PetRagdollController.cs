@@ -324,25 +324,19 @@ public class PetRagdollController : MonoBehaviour
     private Vector3 _lateralAxis = Vector3.right;
     private Vector3 _bodyUpAxis = Vector3.up;
 
-    // Pre-physics righting transition. When picked up from a prone/taskbar-lay pose the skeleton
-    // is eased upright BEFORE the ragdoll snapshot is built, so joint anchors, rigidbody poses
-    // and the camera mapping are all created from the final upright pose (no solver explosion or
-    // one-frame teleport, and no window resize during the drag).
+    // Pre-physics righting transition. Picking the pet up from a prone/taskbar-lay pose lets the
+    // Animator play its normal lay -> Idle blend (a natural, joint-by-joint stand-up) while the
+    // camera roll / seat offset ease back to zero, THEN builds the ragdoll from the settled upright
+    // pose. No rigid rotation of the whole skeleton, no camera snap, no solver explosion, no resize.
     private bool _rising;
     private float _riseElapsed;
-    private const float RiseTime = 0.20f;
+    // Matches the controller's ~0.25s WindowSit->Idle blend plus the 0.08s pose ease settling.
+    private const float RiseTime = 0.45f;
     private const float RiseMinAngle = 25f;
-    private Quaternion _riseDelta = Quaternion.identity;
-    private Vector3 _risePivot = Vector3.zero;
-    private readonly List<Transform> _riseBones = new List<Transform>();
-    private readonly List<Vector3> _riseFromPos = new List<Vector3>();
-    private readonly List<Quaternion> _riseFromRot = new List<Quaternion>();
     private Animator _riseRig;
-    private Camera _riseCam;
-    private PetWindowLayout _riseLayout;
     private PetBodyPart _risePart;
     private Transform _riseGrabBone;
-    private Vector3 _riseGrabWorldPoint;
+    private Vector3 _riseGrabLocal;
 
     // Post-release pose blend back into Idle (Animator stays disabled while the body recovers).
     private bool _recovering;
@@ -579,40 +573,33 @@ public class PetRagdollController : MonoBehaviour
 
         activeInstance = this;
 
-        // Pre-physics rise: dragging out of a prone/taskbar-lay pose needs a large rigid
-        // rotation to stand up. Ease the skeleton upright over RiseTime with the Animator
-        // disabled (no Rigidbodies / joints exist yet), THEN build the ragdoll from the final
-        // upright pose. This gives a smooth stand-up with zero joint-anchor mismatch, zero
-        // solver flicker, and zero window resize. Seated poses have a small delta and go
-        // straight to ActivateRagdoll.
+        // Pre-physics righting: dragging out of a prone/taskbar-lay pose needs a large rotation
+        // to stand up. Instead of rotating the whole skeleton rigidly (which looked like being
+        // swung around by one limb) or snapping the camera roll/seat away (which teleported the
+        // pet on frame one), let the Animator play its own lay -> Idle blend while the camera's
+        // poseRoll/poseOffset ease back to zero. Only once the body and view have settled do we
+        // disable the Animator and build the ragdoll from that upright pose. Seated poses have
+        // a small delta and go straight to ActivateRagdoll.
         Quaternion riseDelta; float riseAngle;
         List<Transform> riseTransforms; List<Vector3> riseOldPos; List<Quaternion> riseOldRot;
         if (ComputeUprightDelta(grabWorldPoint, out riseDelta, out riseAngle,
                 out riseTransforms, out riseOldPos, out riseOldRot) && riseAngle >= RiseMinAngle)
         {
-            _riseDelta = riseDelta;
-            _risePivot = grabWorldPoint;
-            _riseBones.Clear(); _riseFromPos.Clear(); _riseFromRot.Clear();
-            for (int i = 0; i < riseTransforms.Count; i++)
-            {
-                _riseBones.Add(riseTransforms[i]);
-                _riseFromPos.Add(riseOldPos[i]);
-                _riseFromRot.Add(riseOldRot[i]);
-            }
             _riseRig = rig;
-            _riseCam = cam;
-            _riseLayout = layout;
             _risePart = part;
             _riseGrabBone = grabBone;
-            _riseGrabWorldPoint = grabWorldPoint;
+            _riseGrabLocal = grabBone != null ? grabBone.InverseTransformPoint(grabWorldPoint) : Vector3.zero;
             _riseElapsed = 0f;
             _rising = true;
             // Keep the grab ray depth so Tick's 1:1 window follow maps the cursor cleanly
             // during the rise, and BuildRagdoll picks up the same plane afterwards.
             _grabPlaneDepth = Vector3.Dot(grabWorldPoint - cam.transform.position, cam.transform.forward);
-            rig.enabled = false;
-            if (layout != null) layout.ResetPoseForRagdoll();
-            Debug.Log("[RagdollDrag] pre-physics rise start delta=" + riseAngle.ToString("0.0") + "deg");
+            // Release the taskbar lay NOW so the Animator starts its lay->Idle blend and the
+            // camera roll/seat offset start easing in this same frame (PetRagdollController.Active
+            // already includes _rising, so PetTaskbarLay stays hands-off afterwards).
+            var lay = FindObjectOfType<PetTaskbarLay>();
+            if (lay != null) lay.ReleaseLayForDrag();
+            Debug.Log("[RagdollDrag] animator rise start delta=" + riseAngle.ToString("0.0") + "deg");
             return true;
         }
 
@@ -664,28 +651,22 @@ public class PetRagdollController : MonoBehaviour
     {
         if (!_rising) return;
         _riseElapsed += Time.unscaledDeltaTime;
-        float u = Mathf.Clamp01(_riseElapsed / RiseTime);
-        float t = u * u * (3f - 2f * u); // smoothstep
-        Quaternion partial = Quaternion.Slerp(Quaternion.identity, _riseDelta, t);
-        for (int i = 0; i < _riseBones.Count; i++)
-        {
-            var bone = _riseBones[i];
-            if (bone == null) continue;
-            bone.SetPositionAndRotation(
-                _risePivot + partial * (_riseFromPos[i] - _risePivot),
-                partial * _riseFromRot[i]);
-        }
-        if (u < 1f) return;
+        if (_riseElapsed < RiseTime) return;
 
         _rising = false;
-        _riseBones.Clear();
-        _riseFromPos.Clear();
-        _riseFromRot.Clear();
         var rig = _riseRig;
         var part = _risePart;
         var grabBone = _riseGrabBone;
-        var grabWorldPoint = _riseGrabWorldPoint;
-        _riseRig = null; _riseCam = null; _riseLayout = null; _riseGrabBone = null;
+        // The Animator has stood the body up; sample the grabbed surface point on the CURRENT
+        // pose so BuildRagdoll's cursor re-anchor only compensates the small residual offset
+        // instead of jumping from the original lying-down grab point.
+        Vector3 grabWorldPoint = grabBone != null
+            ? grabBone.TransformPoint(_riseGrabLocal)
+            : _rig != null && _rig.GetBoneTransform(HumanBodyBones.Hips) != null
+                ? _rig.GetBoneTransform(HumanBodyBones.Hips).position
+                : Vector3.zero;
+        _riseRig = null;
+        _riseGrabBone = null;
         string error;
         if (!ActivateRagdoll(rig, part, grabBone, grabWorldPoint, _lastCursor, out error))
         {
@@ -757,29 +738,14 @@ public class PetRagdollController : MonoBehaviour
         if (_active) End();
     }
 
-    /// <summary>Release cancelled during the pre-physics rise: hand the bones back to the
-    /// Animator (no physics was ever created) so the normal Idle/edge-cling pose resumes.</summary>
+    /// <summary>Release cancelled during the pre-physics rise: the Animator stayed enabled the
+    /// whole time, so simply drop ownership and let the normal Idle/edge-cling logic resume.</summary>
     private void CancelRise()
     {
-        // Put the bones back to the exact pre-rise pose before re-enabling the Animator, so a
-        // release during the 0.2s rise reconnects to the still-active lay/Idle clip seamlessly.
-        for (int i = 0; i < _riseBones.Count; i++)
-        {
-            var bone = _riseBones[i];
-            if (bone != null && i < _riseFromPos.Count && i < _riseFromRot.Count)
-                bone.SetPositionAndRotation(_riseFromPos[i], _riseFromRot[i]);
-        }
         _rising = false;
-        _riseBones.Clear();
-        _riseFromPos.Clear();
-        _riseFromRot.Clear();
-        var rig = _riseRig;
         _riseRig = null;
-        _riseCam = null;
-        _riseLayout = null;
         _riseGrabBone = null;
         if (activeInstance == this) activeInstance = null;
-        if (rig != null) rig.enabled = true;
     }
 
     void OnDestroy()
@@ -2379,12 +2345,7 @@ public class PetRagdollController : MonoBehaviour
             _fixedDeltaChanged = false;
         }
         _rising = false;
-        _riseBones.Clear();
-        _riseFromPos.Clear();
-        _riseFromRot.Clear();
         _riseRig = null;
-        _riseCam = null;
-        _riseLayout = null;
         _riseGrabBone = null;
         _bodies.Clear();
         _colliders.Clear();

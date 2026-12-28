@@ -245,6 +245,16 @@ public sealed class PetTaskbarLay : MonoBehaviour
         CacheParameters();
     }
 
+    /// <summary>
+    /// Called by PetRagdollController when a drag starts from a taskbar-lay pose: exit the lay
+    /// state in this same frame so the Animator plays its natural lay -> Idle stand-up blend and
+    /// the camera's roll / seat offset ease back to zero, instead of snapping the view away.
+    /// </summary>
+    public void ReleaseLayForDrag()
+    {
+        if (laid) SetLaid(false);
+    }
+
     void OnDisable()
     {
         SetLaid(false);

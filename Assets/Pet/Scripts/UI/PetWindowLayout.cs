@@ -77,15 +77,13 @@ public class PetWindowLayout : MonoBehaviour
     // The three pads cover everything drawn outside the logical pet rectangle while no panel is
     // open: the right-click menu beside the head (about 105 px past the pet's right edge), the
     // toast under the feet / above the head (378 px wide), the reach gesture and the lying poses,
-    // whose silhouette is wider than the standing rectangle.
+    // whose silhouette is wider than the standing rectangle. The bottom/top pads are also large
+    // enough to hold a ragdoll-dragged leg or arm swung past the standing rectangle, so the feet
+    // and hands are never clipped by the host window edge while dragging (a fixed, generous pad
+    // avoids the visible swapchain rebuild that a mid-drag window resize would otherwise cause).
     private const float HostPadX = 200f;
-    private const float HostPadTop = 120f;
-    private const float HostPadBottom = 100f;
-    // Extra bottom room while an active-ragdoll drag is running: a grabbed leg/foot swings
-    // well below the standing rectangle and the compact host's fixed bottom pad otherwise clips
-    // the feet off at the window edge. Added only during the drag so the idle host stays tight.
-    private float ragdollDragPadBottom;
-    private float ragdollDragPadTop;
+    private const float HostPadTop = 220f;
+    private const float HostPadBottom = 260f;
     // Room reserved beside / above an open panel: panel gap (26) + margin (8) + pop overshoot.
     private const float PanelHostGap = 26f;
     private const float PanelHostExtra = 40f;
@@ -230,30 +228,10 @@ public class PetWindowLayout : MonoBehaviour
     /// </summary>
     public void ResetPoseForRagdoll()
     {
-        // Ease back to upright instead of snapping the taskbar-lay tilt/seat away in one frame.
-        // The ragdoll's upright settle rights the skeleton over ~0.2s, so the camera roll and
-        // seat offset ride the same exponential ease (StepPoseOffset) and the whole pick-up
-        // reads as one smooth "righting" motion rather than a teleport to standing.
+        poseOffset = 0f;
         poseOffsetTarget = 0f;
+        poseRoll = 0f;
         poseRollTarget = 0f;
-        ApplyView();
-    }
-
-    /// <summary>
-    /// Extra host padding (desktop px) reserved while an active-ragdoll drag is in flight, so
-    /// limbs swung beyond the standing rectangle are not clipped by the compact host window edge.
-    /// bottom/top are absolute extra room; pass 0 on both to restore the tight idle host. The
-    /// caller (PetRagdollController) keeps them proportional to petSize so zoom stays correct.
-    /// </summary>
-    public void SetRagdollDragPadding(float bottomPadPx, float topPadPx)
-    {
-        bool changed = Mathf.Abs(ragdollDragPadBottom - bottomPadPx) > 0.5f ||
-                       Mathf.Abs(ragdollDragPadTop - topPadPx) > 0.5f;
-        if (!changed) return;
-        ragdollDragPadBottom = bottomPadPx;
-        ragdollDragPadTop = topPadPx;
-        if (!configured) return;
-        SyncHost();
         ApplyView();
     }
 
@@ -931,9 +909,9 @@ public class PetWindowLayout : MonoBehaviour
     private Rect DesiredHostRect()
     {
         float left = petOrigin.x - HostPadX;
-        float top = petOrigin.y - HostPadTop - ragdollDragPadTop;
+        float top = petOrigin.y - HostPadTop;
         float right = petOrigin.x + petSize.x + HostPadX;
-        float bottom = petOrigin.y + petSize.y + HostPadBottom + ragdollDragPadBottom;
+        float bottom = petOrigin.y + petSize.y + HostPadBottom;
         if (expanded)
         {
             float scale = UiScale();

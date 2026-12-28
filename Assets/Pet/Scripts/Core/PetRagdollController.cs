@@ -320,6 +320,19 @@ public class PetRagdollController : MonoBehaviour
     private float _lookYaw;
     private float _lookPitch;
 
+    // Upright settle: picking the pet up from a lying/seated pose re-seats the skeleton onto the
+    // upright physics snapshot, then eases it up over a short window so the torso rights itself
+    // and the limbs swing up instead of teleporting from prone to standing in one frame.
+    private bool _uprightSettle;
+    private float _uprightSettleElapsed;
+    private Quaternion _uprightFromHipsRot;
+    private Vector3 _uprightFromHipsPos;
+    private readonly List<Transform> _uprightBones = new List<Transform>();
+    private readonly List<Vector3> _uprightFromPos = new List<Vector3>();
+    private readonly List<Quaternion> _uprightFromRot = new List<Quaternion>();
+    private const float UprightSettleTime = 0.22f;
+    private const float UprightSettleMinAngle = 5f;
+
     // Anatomical world axes captured at drag start; joint limits and the sagittal gait use them.
     private Vector3 _lateralAxis = Vector3.right;
     private Vector3 _bodyUpAxis = Vector3.up;
@@ -529,6 +542,13 @@ public class PetRagdollController : MonoBehaviour
         _lookYaw = 0f;
         _lookPitch = 0f;
         _lookDirWorld = Vector3.zero;
+        _uprightSettle = false;
+        _uprightSettleElapsed = 0f;
+        _uprightFromHipsRot = Quaternion.identity;
+        _uprightFromHipsPos = Vector3.zero;
+        _uprightBones.Clear();
+        _uprightFromPos.Clear();
+        _uprightFromRot.Clear();
         _headBone = null;
         _neckBone = null;
         _leftEyeBone = null;
@@ -584,6 +604,16 @@ public class PetRagdollController : MonoBehaviour
         _prevFixedDelta = Time.fixedDeltaTime;
         Time.fixedDeltaTime = FixedStep;
         _fixedDeltaChanged = true;
+
+        // A grabbed leg/arm swings past the standing rectangle while dragging; grow the compact
+        // host's bottom/top pads so the feet/hands are not clipped by the window edge. Kept
+        // proportional to petSize so it stays correct after zoom.
+        if (_layout != null)
+        {
+            float padBottom = _layout.PetSize.y * 0.45f;
+            float padTop = _layout.PetSize.y * 0.30f;
+            _layout.SetRagdollDragPadding(padBottom, padTop);
+        }
 
         LastStatus = "拖动中：" + PetBodyPartUtil.DisplayName(part) + "（" +
                      PetBodyPartUtil.AsciiName(part) + " · " + _partBoneLabel + "）";
@@ -860,7 +890,14 @@ public class PetRagdollController : MonoBehaviour
         // (the bones belong to the Idle recovery then), and after the drag ends so that
         // AvatarMouseTracking's normal head/eye tracking works again.
         if (!_active || _recovering || _headBone == null) return;
-        _headBone.rotation = Quaternion.LookRotation(_faceForwardAxis, Vector3.up);
+        // Face the camera directly (true screen-facing). The anatomical _faceForwardAxis is
+        // only a horizontal estimate (lateral x body-up) and drifts a few degrees whenever the
+        // model was slightly side-turned or the camera was rolled at grab time - the user sees
+        // the eyes land a little off. LookRotation projects onto the horizontal plane, so the
+        // head stays level while the face lines up exactly with the monitor.
+        Vector3 face = _cam != null ? -_cam.transform.forward : _faceForwardAxis;
+        if (face.sqrMagnitude < 1e-8f) face = _faceForwardAxis;
+        _headBone.rotation = Quaternion.LookRotation(face, Vector3.up);
         if (_leftEyeBone != null) _leftEyeBone.localRotation = Quaternion.identity;
         if (_rightEyeBone != null) _rightEyeBone.localRotation = Quaternion.identity;
     }
@@ -936,7 +973,29 @@ public class PetRagdollController : MonoBehaviour
         // controls how quickly script re-seats the pelvis onto the snapshot orientation.
         if (_hipsRb.constraints != RigidbodyConstraints.FreezeRotation)
             _hipsRb.constraints = RigidbodyConstraints.FreezeRotation;
-        if (lockAmount > 0.001f)
+
+        // Upright settle: while the body rights itself from a prone pick-up, drive the hips (and
+        // through them the rigid torso) from the prone pose toward the upright snapshot with a
+        // smooth ease. This runs ahead of the normal upright lock so the two never fight.
+        if (_uprightSettle)
+        {
+            _uprightSettleElapsed += FixedStep;
+            float u = Mathf.Clamp01(_uprightSettleElapsed / UprightSettleTime);
+            float t = u * u * (3f - 2f * u); // smoothstep
+            Quaternion rot = Quaternion.Slerp(_uprightFromHipsRot, _desiredHipsRot, t);
+            Vector3 pos = Vector3.Lerp(_uprightFromHipsPos, _hipsRb.position, t);
+            if (!float.IsNaN(rot.x) && !float.IsNaN(rot.y) && !float.IsNaN(rot.z) && !float.IsNaN(rot.w))
+                _hipsRb.rotation = rot;
+            _hipsRb.angularVelocity = Vector3.zero;
+            if (u >= 1f)
+            {
+                _uprightSettle = false;
+                _uprightBones.Clear();
+                _uprightFromPos.Clear();
+                _uprightFromRot.Clear();
+            }
+        }
+        else if (lockAmount > 0.001f)
         {
             Quaternion nextRot = Quaternion.Slerp(_hipsRb.rotation, _desiredHipsRot, lockAmount);
             if (!float.IsNaN(nextRot.x) && !float.IsNaN(nextRot.y) && !float.IsNaN(nextRot.z) && !float.IsNaN(nextRot.w))
@@ -1041,14 +1100,19 @@ public class PetRagdollController : MonoBehaviour
         float speedNorm = speedH / unit;
         _dbgSpeedNorm = speedNorm;
         // Measure the real thigh swing (signed around the lateral axis; negative = flexion).
-        Transform dbgLU = _rig.GetBoneTransform(HumanBodyBones.LeftUpperLeg);
-        Transform dbgLL = _rig.GetBoneTransform(HumanBodyBones.LeftLowerLeg);
-        if (dbgLU != null && dbgLL != null)
+        // Diagnostic-only: skipped unless the debug overlay is on, so the 100 Hz solver loop
+        // pays nothing for the two bone lookups + SignedAngle when the user has the HUD off.
+        if (PetRagdollSettings.ShowDebugOverlay)
         {
-            Vector3 dbgTh = (dbgLL.position - dbgLU.position).normalized;
-            float dbgAng = Vector3.SignedAngle(-_bodyUpAxis, dbgTh, _lateralAxis);
-            if (dbgAng < _dbgThighMin) _dbgThighMin = dbgAng;
-            if (dbgAng > _dbgThighMax) _dbgThighMax = dbgAng;
+            Transform dbgLU = _rig.GetBoneTransform(HumanBodyBones.LeftUpperLeg);
+            Transform dbgLL = _rig.GetBoneTransform(HumanBodyBones.LeftLowerLeg);
+            if (dbgLU != null && dbgLL != null)
+            {
+                Vector3 dbgTh = (dbgLL.position - dbgLU.position).normalized;
+                float dbgAng = Vector3.SignedAngle(-_bodyUpAxis, dbgTh, _lateralAxis);
+                if (dbgAng < _dbgThighMin) _dbgThighMin = dbgAng;
+                if (dbgAng > _dbgThighMax) _dbgThighMax = dbgAng;
+            }
         }
         bool stepping = _poseUpright && speedNorm > 0.12f && strength > 0.01f;
         if (stepping)
@@ -1544,6 +1608,24 @@ public class PetRagdollController : MonoBehaviour
             oldPos.Add(t.position);
             oldRot.Add(t.rotation);
         }
+        // Remember the prone pose and the hips so the upright physics snapshot can be eased back
+        // up over a short window (see UprightSettle) instead of snapping prone -> standing.
+        if (angle >= UprightSettleMinAngle)
+        {
+            _uprightSettle = true;
+            _uprightSettleElapsed = 0f;
+            _uprightFromHipsRot = hips.rotation;
+            _uprightFromHipsPos = hips.position;
+            _uprightBones.Clear();
+            _uprightFromPos.Clear();
+            _uprightFromRot.Clear();
+            for (int i = 0; i < transforms.Count; i++)
+            {
+                _uprightBones.Add(transforms[i]);
+                _uprightFromPos.Add(oldPos[i]);
+                _uprightFromRot.Add(oldRot[i]);
+            }
+        }
         // Pivot around the grabbed surface point so the limb the user is holding stays exactly
         // under the cursor while the rest of the body swings upright around it.
         Vector3 pivot = grabPoint;
@@ -1553,7 +1635,8 @@ public class PetRagdollController : MonoBehaviour
             if (t == null) continue;
             t.SetPositionAndRotation(pivot + delta * (oldPos[i] - pivot), delta * oldRot[i]);
         }
-        Debug.Log("[RagdollDrag] upright align delta=" + angle.ToString("0.0") + "deg bones=" + transforms.Count);
+        Debug.Log("[RagdollDrag] upright align delta=" + angle.ToString("0.0") + "deg bones=" + transforms.Count +
+                  " settle=" + (_uprightSettle ? "on" : "off"));
         return grabPoint;
     }
 
@@ -1860,6 +1943,35 @@ public class PetRagdollController : MonoBehaviour
         _desiredHipsRot = _rootTargetRot;
         _startHipsPos = _hipsRb.position;
         _lastGrabError = 0f;
+
+        // Re-seat the freshly-built physics onto the prone pose so the drag opens with the body
+        // still lying down, then let FixedUpdate ease it upright over UprightSettleTime. The
+        // rigid torso chain follows the hips and the compliant limbs swing up through their PD
+        // joints, which reads as a natural "righting" motion instead of a one-frame teleport.
+        if (_uprightSettle && _uprightBones.Count > 0)
+        {
+            for (int i = 0; i < _uprightBones.Count; i++)
+            {
+                var bone = _uprightBones[i];
+                if (bone == null) continue;
+                var rb = bone.GetComponent<Rigidbody>();
+                if (rb == null) continue;
+                rb.position = _uprightFromPos[i];
+                rb.rotation = _uprightFromRot[i];
+                rb.velocity = Vector3.zero;
+                rb.angularVelocity = Vector3.zero;
+            }
+            // The hips rb was re-seated above; sync the cached references so the root follower
+            // and upright assist start from the prone pose, not the upright snapshot.
+            if (_hipsRb != null)
+            {
+                _hipsRb.position = _uprightFromHipsPos;
+                _hipsRb.rotation = _uprightFromHipsRot;
+                _hipsRb.velocity = Vector3.zero;
+                _hipsRb.angularVelocity = Vector3.zero;
+            }
+            _startHipsPos = _hipsRb != null ? _hipsRb.position : _startHipsPos;
+        }
         return true;
     }
 
@@ -2216,9 +2328,24 @@ public class PetRagdollController : MonoBehaviour
         _rightEyeBone = null;
         _lookYaw = 0f;
         _lookPitch = 0f;
+        _uprightSettle = false;
+        _uprightSettleElapsed = 0f;
+        _uprightFromHipsRot = Quaternion.identity;
+        _uprightFromHipsPos = Vector3.zero;
+        _uprightBones.Clear();
+        _uprightFromPos.Clear();
+        _uprightFromRot.Clear();
         _partBoneLabel = "";
         _lastGrabError = 0f;
         _tiltDeg = 0f;
+
+        // Restore the tight idle host once the drag physics is torn down (every cleanup path
+        // funnels through here, so the extra drag padding can never leak into idle).
+        if (_layout != null)
+        {
+            _layout.SetRagdollDragPadding(0f, 0f);
+            _layout = null;
+        }
     }
 
     // ---- debug overlay --------------------------------------------------------------------

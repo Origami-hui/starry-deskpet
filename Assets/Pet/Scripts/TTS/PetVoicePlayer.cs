@@ -70,10 +70,9 @@ public class PetVoicePlayer : MonoBehaviour
         config = cfg;
         if (cfg == null) return;
         provider = string.IsNullOrEmpty(cfg.tts.provider) ? "deepseek" : cfg.tts.provider;
-        // The settings panel exposes only 输出方式 (provider); a stale tts.enabled=false in an
-        // older config used to silence speech with no UI way to re-enable it. Provider is the
-        // single authoritative switch: "off" disables speech, anything else enables it.
-        enabled = provider != "off";
+        // 语音输出由设置面板的独立开关控制；关闭时立即中止正在进行的合成或播放。
+        enabled = cfg.tts.enabled && provider != "off";
+        if (!enabled) Cancel();
         localBaseUrl = string.IsNullOrEmpty(cfg.tts.localBaseUrl) ? "http://127.0.0.1:8765" : cfg.tts.localBaseUrl;
         deepseekVoice = string.IsNullOrEmpty(cfg.tts.voice) ? "stella" : cfg.tts.voice;
         ttsApiKey = cfg.tts.apiKey;

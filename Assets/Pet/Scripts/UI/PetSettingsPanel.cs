@@ -60,7 +60,9 @@ public class PetSettingsPanel : MonoBehaviour
     private Text modeLabel;             // AI 模式: 闲聊 / 智能体
     private Button modeCycleBtn;        // 智能体模式开关（DSH 专属）
     private Button speakUpEditBtn;      // 主动搭话设置按钮（DSH 专属）
-    private Text ttsProviderLabel;      // volcengine / deepseek / local-voxd / off
+    private PetToggle ttsToggle;        // 语音输出总开关（默认开）
+    private readonly List<GameObject> ttsDetailRows = new List<GameObject>();
+    private Text ttsProviderLabel;      // volcengine / deepseek / local-voxd
     private Text ttsEmotionLabel;       // 情感语气: 关闭 / 轻柔 / 自然 / 明显
     private Text ttsRateLabel;          // 语速: 稍慢 / 标准 / 稍快
     private Text asrLabel;              // speech recognition: 云端 2.0 / whisper
@@ -373,8 +375,18 @@ public class PetSettingsPanel : MonoBehaviour
         SubTitle(bodyContent, "语音输出");
         var cardTts = GroupCard(bodyContent);
 
-        // 语音输出：火山云端 (surfcore voice-cloud 同款) / DeepSeek / 本地 TTS / 关闭。
+        // 总开关：关闭后隐藏下面所有语音输出配置，也不再朗读回复。
+        var ttsToggleRow = Line(cardTts, "启用语音输出");
+        var ttsToggleSpacer = new GameObject("Spacer", typeof(RectTransform));
+        ttsToggleSpacer.transform.SetParent(ttsToggleRow, false);
+        PetUIFactory.FlexibleWidth(ttsToggleSpacer, 1f);
+        var ttsToggleWrap = PetUIFactory.KeepHeight(ttsToggleRow, 24f, 42f);
+        ttsToggle = PetUIFactory.Toggle(ttsToggleWrap, cfg.tts == null || cfg.tts.enabled, OnTtsToggle);
+        HintOn(ttsToggleWrap, "关闭后不再朗读回复，相关的语音输出配置也会暂时收起；默认开启。");
+
+        // 语音输出引擎：火山云端 (surfcore voice-cloud 同款) / DeepSeek / 本地 TTS。
         var ttsRow = Line(cardTts, "输出方式");
+        ttsDetailRows.Add(ttsRow.gameObject);
         ttsProviderLabel = PetUIFactory.Label(ttsRow, TtsLabel(cfg), 12, PetUIFactory.TextMain,
             TextAnchor.MiddleLeft, false);
         PetUIFactory.FlexibleWidth(ttsProviderLabel.gameObject);
@@ -391,6 +403,9 @@ public class PetSettingsPanel : MonoBehaviour
         ttsFieldA = TtsInputLine(cardTts, "AppID", "", out ttsLabelA);
         ttsFieldB = TtsInputLine(cardTts, "Access Key", "", out ttsLabelB);
         ttsFieldC = TtsInputLine(cardTts, "音色 ID", "", out ttsLabelC);
+        ttsDetailRows.Add(ttsFieldA.transform.parent.gameObject);
+        ttsDetailRows.Add(ttsFieldB.transform.parent.gameObject);
+        ttsDetailRows.Add(ttsFieldC.transform.parent.gameObject);
         // AppID / Access Key / 语音 Key are credentials: mask them with an eye toggle.
         // The third row is reused for 音色 ID / 服务地址, which is not a secret.
         PetSecretInput.Attach(ttsFieldA);
@@ -399,12 +414,14 @@ public class PetSettingsPanel : MonoBehaviour
 
         // P0 expressiveness: feed set_emotion mood into TTS and tune strength / speaking rate.
         var ttsEmoRow = Line(cardTts, "情感语气");
+        ttsDetailRows.Add(ttsEmoRow.gameObject);
         ttsEmotionLabel = PetUIFactory.Label(ttsEmoRow, TtsEmotionLabel(cfg), 12, PetUIFactory.TextMain,
             TextAnchor.MiddleLeft, false);
         PetUIFactory.FlexibleWidth(ttsEmotionLabel.gameObject);
         var ttsEmoCycle = PetUIFactory.GhostBtn(ttsEmoRow, "切换", CycleTtsEmotion, 12);
         PetUIFactory.FixedWidth(ttsEmoCycle.gameObject, 52f);
         var ttsRateRow = Line(cardTts, "语速");
+        ttsDetailRows.Add(ttsRateRow.gameObject);
         ttsRateLabel = PetUIFactory.Label(ttsRateRow, TtsRateLabel(cfg), 12, PetUIFactory.TextMain,
             TextAnchor.MiddleLeft, false);
         PetUIFactory.FlexibleWidth(ttsRateLabel.gameObject);
@@ -1115,7 +1132,12 @@ public class PetSettingsPanel : MonoBehaviour
     {
         if (config == null) return;
         var t = config.tts ?? (config.tts = new TTSConfig());
-        string p = string.IsNullOrEmpty(t.provider) ? "volcengine" : t.provider;
+        bool on = t.enabled;
+        if (ttsToggle != null) ttsToggle.Set(on, false);
+        for (int i = 0; i < ttsDetailRows.Count; i++)
+            if (ttsDetailRows[i] != null) ttsDetailRows[i].SetActive(on);
+        if (!on) return;
+        string p = string.IsNullOrEmpty(t.provider) || t.provider == "off" ? "volcengine" : t.provider;
         if (ttsProviderLabel != null) ttsProviderLabel.text = TtsLabel(config);
         if (ttsEmotionLabel != null) ttsEmotionLabel.text = TtsEmotionLabel(t);
         if (ttsRateLabel != null) ttsRateLabel.text = TtsRateLabel(t);
@@ -2036,10 +2058,9 @@ public class PetSettingsPanel : MonoBehaviour
     private static string TtsLabel(PetConfig cfg)
     {
         string p = cfg != null && cfg.tts != null ? cfg.tts.provider : "volcengine";
-        if (cfg != null && cfg.tts != null && !cfg.tts.enabled) return "关闭";
         if (p == "volcengine") return "云端 (火山)";
         if (p == "local-voxd") return "本地 TTS";
-        if (p == "off") return "关闭";
+        if (p == "off") return "云端 (火山)"; // legacy config normalized on load
         return "DeepSeek";
     }
 
@@ -2178,16 +2199,31 @@ public class PetSettingsPanel : MonoBehaviour
             : "语音识别已切到火山云端（失败会自动回退本地）");
     }
 
+    private void OnTtsToggle(bool on)
+    {
+        if (config == null) return;
+        if (config.tts == null) config.tts = new TTSConfig();
+        // Preserve whatever the user typed in the currently visible engine row before hiding it.
+        SaveTtsFields(string.IsNullOrEmpty(config.tts.provider) || config.tts.provider == "off"
+            ? "volcengine" : config.tts.provider);
+        config.tts.enabled = on;
+        config.Save();
+        RefreshTtsFields();
+        var player = FindObjectOfType<PetVoicePlayer>();
+        if (player != null) player.Configure(config);
+        Notify(on ? "语音输出已开启" : "语音输出已关闭");
+    }
+
     private void CycleTtsProvider()
     {
         if (config.tts == null) config.tts = new TTSConfig();
-        string p = string.IsNullOrEmpty(config.tts.provider) ? "volcengine" : config.tts.provider;
+        string p = string.IsNullOrEmpty(config.tts.provider) || config.tts.provider == "off"
+            ? "volcengine" : config.tts.provider;
         string next = p == "volcengine" ? "deepseek"
-            : (p == "deepseek" ? "local-voxd" : (p == "local-voxd" ? "off" : "volcengine"));
+            : (p == "deepseek" ? "local-voxd" : "volcengine");
         // Keep the values of the engine we are leaving before re-labelling the rows.
         SaveTtsFields(p);
         config.tts.provider = next;
-        config.tts.enabled = next != "off";
         config.Save();
         RefreshTtsFields();
         // Apply to the live player immediately (no need to press 保存 for the audible choice).
@@ -2352,7 +2388,8 @@ public class PetSettingsPanel : MonoBehaviour
 
     private void TestTts()
     {
-        SaveTtsFields(config.tts != null ? config.tts.provider : "volcengine");
+        if (config.tts == null || !config.tts.enabled) return;
+        SaveTtsFields(config.tts.provider);
         config.Save();
         var player = FindObjectOfType<PetVoicePlayer>();
         if (player == null) return;

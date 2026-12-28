@@ -525,12 +525,15 @@ public class PetConfig
         }
         harness.backendOrder = clean;
         bool motionChanged = NormalizeMotionLibrary();
-        // 语音输出的历史 enabled 字段与「输出方式」重复，而设置面板只有后者：一旦旧配置里
-        // enabled=false，界面仍显示「云端 (火山)」却永远不朗读，且没有任何开关能改回来。
-        // 以 provider 为唯一开关来源，Normalize 时同步该字段。
+        // 语音输出由 tts.enabled 单独控制（默认 true）；旧配置用 provider=="off" 表示关闭，
+        // 这里迁移成 enabled=false 并恢复引擎名，这样重新打开开关时仍沿用原来的引擎设置。
         if (tts == null) { tts = new TTSConfig(); changed = true; }
-        bool wantTts = !string.IsNullOrEmpty(tts.provider) && tts.provider != "off";
-        if (tts.enabled != wantTts) { tts.enabled = wantTts; changed = true; }
+        if (tts.provider == "off")
+        {
+            tts.provider = "volcengine";
+            tts.enabled = false;
+            changed = true;
+        }
         return changed || motionChanged || wechatChanged || speakUpChanged || contextChanged || skillsChanged || ragdollAdded;
     }
 

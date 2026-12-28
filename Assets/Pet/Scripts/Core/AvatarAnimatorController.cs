@@ -343,7 +343,12 @@ public class AvatarAnimatorController : MonoBehaviour
     /// </summary>
     public void SetDraggingExternal(bool value)
     {
-        if (BlockDraggingOverride || MenuActions.IsMovementBlocked()) value = false;
+        // During a ragdoll drag (including the pre-physics prone rise) the ragdoll owns the pose
+        // and the Animator is used only for its lay -> Idle stand-up blend. Forcing isDragging
+        // false here prevents the normal Drag clip from overriding that blend with its tilted
+        // carried pose, which previously left BuildRagdoll snapping the skeleton upright by ~60deg.
+        if (PetRagdollController.Active || BlockDraggingOverride || MenuActions.IsMovementBlocked())
+            value = false;
         externalDragging = value;
         if (isDragging != value) SetDragging(value);
     }

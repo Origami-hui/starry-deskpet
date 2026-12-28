@@ -599,6 +599,12 @@ public class PetRagdollController : MonoBehaviour
             // already includes _rising, so PetTaskbarLay stays hands-off afterwards).
             var lay = FindObjectOfType<PetTaskbarLay>();
             if (lay != null) lay.ReleaseLayForDrag();
+            // Clear the normal Drag clip this same frame (PetWindowBootstrap re-arms it every
+            // frame, but AvatarAnimatorController.SetDraggingExternal now filters it out while
+            // PetRagdollController.Active). Otherwise the tilted carried pose can flash for a
+            // frame before the lay -> Idle stand-up blend takes over.
+            var ac = FindObjectOfType<AvatarAnimatorController>();
+            if (ac != null) ac.SetDraggingExternal(false);
             Debug.Log("[RagdollDrag] animator rise start delta=" + riseAngle.ToString("0.0") + "deg");
             return true;
         }

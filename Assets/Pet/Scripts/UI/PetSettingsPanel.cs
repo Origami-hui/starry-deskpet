@@ -442,6 +442,7 @@ public class PetSettingsPanel : MonoBehaviour
         var modelRow = Line(cardPet, "桌宠模型");
         modelLabel = PetUIFactory.Label(modelRow, CurrentModelName(), 12, PetUIFactory.TextDim, TextAnchor.MiddleLeft, false);
         PetUIFactory.FlexibleWidth(modelLabel.gameObject);
+        RefreshModelLabel();
         var importBtn = PetUIFactory.GhostBtn(modelRow, "导入…", ImportModel, 12);
         PetUIFactory.FixedWidth(importBtn.gameObject, 56f);
 
@@ -1242,7 +1243,7 @@ public class PetSettingsPanel : MonoBehaviour
             handTrackingToggle.Set(config.interaction == null || config.interaction.handTracking, false);
         if (fullscreenHideToggle != null) fullscreenHideToggle.Set(config.HideOnFullscreenApp, false);
         if (autoStartToggle != null) autoStartToggle.Set(config.autoStart, false);
-        if (modelLabel != null) modelLabel.text = CurrentModelName();
+        RefreshModelLabel();
         RefreshPathLabels();
         if (config.asr == null) config.asr = new AsrConfig();
         if (config.wechat == null) config.wechat = new WeChatConfig();
@@ -1351,8 +1352,41 @@ public class PetSettingsPanel : MonoBehaviour
         var loader = FindObjectOfType<VRMLoader>();
         var model = loader != null ? loader.GetCurrentModel() : null;
         if (model == null) return "内置模型";
+
+        // The loaded GameObject's name comes from the VRM metadata (often just "VRM" or a
+        // generic title), not the file the user actually picked. Show the selected file's
+        // name so the row identifies the VRM on disk.
+        string path = SaveLoadHandler.Instance != null
+            ? SaveLoadHandler.Instance.data.selectedModelPath
+            : null;
+        if (!string.IsNullOrEmpty(path))
+        {
+            try
+            {
+                string fileName = Path.GetFileName(path);
+                if (fileName.EndsWith(".opt.vrm", StringComparison.OrdinalIgnoreCase))
+                    fileName = fileName.Substring(0, fileName.Length - ".opt.vrm".Length) + ".vrm";
+                if (!string.IsNullOrWhiteSpace(fileName)) return fileName;
+            }
+            catch { }
+        }
+
         string name = model.name.Replace("(Clone)", "").Trim();
         return string.IsNullOrEmpty(name) ? "内置模型" : name;
+    }
+
+    /// <summary>Show the selected model's file name (single line with ellipsis), with the
+    /// full path available on hover.</summary>
+    private void RefreshModelLabel()
+    {
+        if (modelLabel == null) return;
+        string name = CurrentModelName();
+        modelLabel.horizontalOverflow = HorizontalWrapMode.Overflow;
+        modelLabel.text = Ellipsize(modelLabel, name);
+        string path = SaveLoadHandler.Instance != null
+            ? SaveLoadHandler.Instance.data.selectedModelPath
+            : null;
+        HintOn(modelLabel, !string.IsNullOrEmpty(path) ? path : name);
     }
 
     // ---- 开发者选项：动作调试 -------------------------------------------
@@ -1514,6 +1548,7 @@ public class PetSettingsPanel : MonoBehaviour
     private void RefreshPathLabels()
     {
         if (config == null) return;
+        RefreshModelLabel();
         if (outputDirLabel != null) BindPathLabel(outputDirLabel, OutputDirLabel(config));
         if (chatArchiveLabel != null) BindPathLabel(chatArchiveLabel, ChatArchiveDirLabel(config));
     }
@@ -1724,8 +1759,15 @@ public class PetSettingsPanel : MonoBehaviour
 
     private IEnumerator RefreshModelLabelLater()
     {
-        yield return new WaitForSecondsRealtime(2.5f);
-        if (modelLabel != null) modelLabel.text = CurrentModelName();
+        // VRM import is async and a large model can take longer than 2.5s; keep refreshing
+        // briefly so the row settles on the new file name once loading finishes.
+        float waited = 0f;
+        while (waited < 12f)
+        {
+            yield return new WaitForSecondsRealtime(0.5f);
+            waited += 0.5f;
+            RefreshModelLabel();
+        }
     }
 
     private static string BrainLabel(PetConfig cfg)

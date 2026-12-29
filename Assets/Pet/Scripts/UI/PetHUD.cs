@@ -727,7 +727,16 @@ public class PetHUD : MonoBehaviour
                     Vector2 ahost0 = layoutS.HostPosition;
                     float pxToWorld = 2f * camS.orthographicSize / Mathf.Max(1, camS.pixelHeight);
                     Vector3 camUpA = camS.transform.up;
+                    Vector3 camRightA = camS.transform.right;
                     float baseElev = Vector3.Angle(upHand.position - upUa.position, camUpA);
+                    // Horizontal hand offset from the shoulder on the screen (+ = screen right).
+                    // A left arm raised on its own side must keep this offset on the same side as
+                    // at rest (never crossing the shoulder line / the head to the other side).
+                    float baseSideDx = Vector3.Dot(upHand.position - upUa.position, camRightA) / pxToWorld;
+                    float minSideDx = baseSideDx;
+                    float baseArmAng = Mathf.Atan2(Vector3.Dot(upHand.position - upUa.position, camRightA),
+                        -Vector3.Dot(upHand.position - upUa.position, camUpA)) * Mathf.Rad2Deg;
+                    float lastArmAng = baseArmAng;
                     float baseHang = Vector3.Dot(upHand.position - upHips.position, camUpA) / pxToWorld;
                     float aT = 0f, aDur = 1.2f, aWorstPx = 0f, aMaxAim = 0f, aMinElev = 999f, aHang = -999f;
                     float aTilt = 0f;
@@ -748,6 +757,10 @@ public class PetHUD : MonoBehaviour
                         aTilt = Mathf.Max(aTilt, Quaternion.Angle(aHips0, upHips.rotation));
                         float elev = Vector3.Angle(upHand.position - upUa.position, camUpA);
                         if (elev < aMinElev) aMinElev = elev;
+                        float sideDx = Vector3.Dot(upHand.position - upUa.position, camRightA) / pxToWorld;
+                        if (sideDx < minSideDx) minSideDx = sideDx;
+                        lastArmAng = Mathf.Atan2(Vector3.Dot(upHand.position - upUa.position, camRightA),
+                            -Vector3.Dot(upHand.position - upUa.position, camUpA)) * Mathf.Rad2Deg;
                         float hang = Vector3.Dot(upHand.position - upHips.position, camUpA) / pxToWorld;
                         if (hang > aHang) aHang = hang;
                         yield return null;
@@ -758,10 +771,47 @@ public class PetHUD : MonoBehaviour
                               " maxAimDelta=" + aMaxAim.ToString("0.0") + "deg" +
                               " elev=" + baseElev.ToString("0.0") + "->" + aMinElev.ToString("0.0") + "deg" +
                               " handAboveHips=" + baseHang.ToString("0") + "->" + aHang.ToString("0") + "px" +
+                              " armSideDx=" + baseSideDx.ToString("0") + "->min" + minSideDx.ToString("0") + "px" +
+                              " armAbsAng=" + baseArmAng.ToString("0") + "->" + lastArmAng.ToString("0") + "deg" +
                               " hipTilt=" + aTilt.ToString("0.0") + "deg" +
                               " animatorEnabled=" + rigS.enabled + " stateIdle=" +
                               rigS.GetCurrentAnimatorStateInfo(0).IsName("Idle") + " leftovers=" +
                               rigS.GetComponentsInChildren<Rigidbody>(true).Length);
+                }
+            }
+        }
+        // Scenario 5: the drag handle stops calling Tick mid-drag (lost release event, handle
+        // disabled, exception in another script). The controller's stall watchdog must end the
+        // drag by itself, restore the Idle pose and re-enable the Animator instead of leaving
+        // the pet frozen in its hanging ragdoll pose.
+        yield return new WaitForSeconds(0.4f);
+        Transform stHand = rigS.GetBoneTransform(HumanBodyBones.LeftHand);
+        if (stHand != null)
+        {
+            Vector3 stp = camS.WorldToScreenPoint(stHand.position);
+            Vector2 scur = new Vector2(stp.x, stp.y);
+            PetBodyPart stPart; Transform stBone; Vector3 stWorld;
+            if (PetHitTest.TryHitPart(camS, rigS, scur, out stPart, out stBone, out stWorld))
+            {
+                string stErr = "";
+                bool stBegan = ctrlS.Begin(rigS, camS, layoutS, stPart, stBone, stWorld, scur, out stErr);
+                if (stBegan)
+                {
+                    float stT = 0f;
+                    while (stT < 0.4f)
+                    {
+                        stT += Time.deltaTime;
+                        ctrlS.Tick(scur);
+                        yield return null;
+                    }
+                    // Simulate the handle dying mid-gesture: no more Tick from here on.
+                    yield return new WaitForSecondsRealtime(2.4f);
+                    Debug.Log("[SelfTestRagdoll] stall began=" + stBegan + " activeAfter=" + ctrlS.IsActive +
+                              " recovering=" + ctrlS.Recovering + " animatorEnabled=" + rigS.enabled +
+                              " stateIdle=" + rigS.GetCurrentAnimatorStateInfo(0).IsName("Idle") +
+                              " leftovers=" + rigS.GetComponentsInChildren<Rigidbody>(true).Length);
+                    if (ctrlS.IsActive || ctrlS.Recovering) ctrlS.Abort();
+                    yield return new WaitForSeconds(0.3f);
                 }
             }
         }

@@ -780,38 +780,48 @@ public class PetHUD : MonoBehaviour
                 }
             }
         }
-        // Scenario 5: the drag handle stops calling Tick mid-drag (lost release event, handle
-        // disabled, exception in another script). The controller's stall watchdog must end the
-        // drag by itself, restore the Idle pose and re-enable the Animator instead of leaving
-        // the pet frozen in its hanging ragdoll pose.
+        // Scenario 5: fast shake drag (large per-frame cursor jumps, direction reversals). The
+        // grabbed point must stay locked to the pointer and the controller must keep running
+        // (no instability abort / frozen pose) at any cursor speed, then return to Idle.
         yield return new WaitForSeconds(0.4f);
-        Transform stHand = rigS.GetBoneTransform(HumanBodyBones.LeftHand);
-        if (stHand != null)
+        Transform shHand = rigS.GetBoneTransform(HumanBodyBones.LeftHand);
+        if (shHand != null && upHips != null)
         {
-            Vector3 stp = camS.WorldToScreenPoint(stHand.position);
-            Vector2 scur = new Vector2(stp.x, stp.y);
-            PetBodyPart stPart; Transform stBone; Vector3 stWorld;
-            if (PetHitTest.TryHitPart(camS, rigS, scur, out stPart, out stBone, out stWorld))
+            Vector3 ssp = camS.WorldToScreenPoint(shHand.position);
+            Vector2 scurBase = new Vector2(ssp.x, ssp.y);
+            PetBodyPart shPart; Transform shBone; Vector3 shWorld;
+            if (PetHitTest.TryHitPart(camS, rigS, scurBase, out shPart, out shBone, out shWorld))
             {
-                string stErr = "";
-                bool stBegan = ctrlS.Begin(rigS, camS, layoutS, stPart, stBone, stWorld, scur, out stErr);
-                if (stBegan)
+                string shErr = "";
+                bool shBegan = ctrlS.Begin(rigS, camS, layoutS, shPart, shBone, shWorld, scurBase, out shErr);
+                if (shBegan)
                 {
-                    float stT = 0f;
-                    while (stT < 0.4f)
+                    Vector2 shost0 = layoutS.HostPosition;
+                    float spxToWorld = 2f * camS.orthographicSize / Mathf.Max(1, camS.pixelHeight);
+                    float shT = 0f, shDur = 1.2f, shWorst = 0f, shMaxHipDx = 0f;
+                    bool shAborted = false;
+                    while (shT < shDur)
                     {
-                        stT += Time.deltaTime;
-                        ctrlS.Tick(scur);
+                        shT += Time.deltaTime;
+                        Vector2 shOff = new Vector2(150f * Mathf.Sin(shT * 31f),
+                                                    95f * Mathf.Sin(shT * 17f + 0.7f));
+                        Vector2 shostD = layoutS.HostPosition - shost0;
+                        Vector2 sscreen = scurBase + shOff - new Vector2(shostD.x, -shostD.y);
+                        ctrlS.Tick(sscreen);
+                        if (!ctrlS.IsActive) { shAborted = true; break; }
+                        shWorst = Mathf.Max(shWorst, ctrlS.LastGrabError);
+                        shMaxHipDx = Mathf.Max(shMaxHipDx,
+                            Vector3.Distance(upHips.position, shHand.position) / Mathf.Max(1e-6f, spxToWorld));
                         yield return null;
                     }
-                    // Simulate the handle dying mid-gesture: no more Tick from here on.
-                    yield return new WaitForSecondsRealtime(2.4f);
-                    Debug.Log("[SelfTestRagdoll] stall began=" + stBegan + " activeAfter=" + ctrlS.IsActive +
-                              " recovering=" + ctrlS.Recovering + " animatorEnabled=" + rigS.enabled +
-                              " stateIdle=" + rigS.GetCurrentAnimatorStateInfo(0).IsName("Idle") +
-                              " leftovers=" + rigS.GetComponentsInChildren<Rigidbody>(true).Length);
-                    if (ctrlS.IsActive || ctrlS.Recovering) ctrlS.Abort();
-                    yield return new WaitForSeconds(0.3f);
+                    if (ctrlS.IsActive) ctrlS.End();
+                    yield return new WaitForSecondsRealtime(Mathf.Max(0.1f, PetRagdollSettings.RecoverTime) + 0.15f);
+                    Debug.Log("[SelfTestRagdoll] shake worstGrabErr=" + (shWorst / Mathf.Max(1e-6f, spxToWorld)).ToString("0.0") + "px" +
+                              " aborted=" + shAborted +
+                              " maxHandHipDist=" + shMaxHipDx.ToString("0") + "px" +
+                              " animatorEnabled=" + rigS.enabled + " stateIdle=" +
+                              rigS.GetCurrentAnimatorStateInfo(0).IsName("Idle") + " leftovers=" +
+                              rigS.GetComponentsInChildren<Rigidbody>(true).Length);
                 }
             }
         }

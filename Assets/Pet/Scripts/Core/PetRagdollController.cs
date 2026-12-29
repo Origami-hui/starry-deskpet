@@ -242,14 +242,13 @@ public class PetRagdollController : MonoBehaviour
     private PetWindowLayout _layout;
     private Rigidbody _hipsRb;
     private Rigidbody _grabRb;
-    // Hard grab anchor: a kinematic body parked at the cursor world target, position-locked
-    // to the grabbed point on _grabRb. A locked joint holds the grabbed point under the
-    // pointer far more accurately than a force-limited spring (which the limb's own joint
-    // drives could pull off the cursor by several pixels).
-    private Rigidbody _grabAnchor;
-    private ConfigurableJoint _grabAnchorJoint;
     private Vector3 _grabLocalPoint;
     private float _grabPlaneDepth;
+    // World point under the pointer for the current frame. Tick computes it once from the
+    // camera pose of the frame (before panning the window) and the cursor pixel; panning the
+    // host window by the pointer delta moves the camera with it, so this world point stays
+    // under the pointer for the whole frame regardless of how fast the cursor moves.
+    private Vector3 _targetWorld;
     private Vector3 _rootOffset;
     // Screen-plane reach state (built on the anatomical limit framework)
     private Vector3 _rootOffset0;
@@ -271,7 +270,6 @@ public class PetRagdollController : MonoBehaviour
     private float _torsoPitch;
     private Quaternion _rootTargetRot;
     private Quaternion _desiredHipsRot;
-    private Vector3 _startHipsPos;
     private float _prevFixedDelta;
     private bool _fixedDeltaChanged;
     private float _totalMass;
@@ -358,13 +356,6 @@ public class PetRagdollController : MonoBehaviour
     private bool _recovering;
     private float _recoverElapsed;
     private float _recoverDuration;
-    // Self-healing watchdogs (unscaled seconds). The handle calls Tick every frame while the
-    // pointer drag is alive; if it ever stops (lost release event, stray state, exception in
-    // another script) the drag must not leave the Animator suspended in a frozen mid-air pose.
-    private float _tickWatch;
-    private float _recoverWatch;
-    private float _riseWatch;
-    private const float TickStallTimeout = 1.5f;
     private readonly List<Transform> _recoverTransforms = new List<Transform>();
     private readonly List<Quaternion> _recoverFromRot = new List<Quaternion>();
     private readonly List<Quaternion> _recoverToRot = new List<Quaternion>();
@@ -581,11 +572,7 @@ public class PetRagdollController : MonoBehaviour
         _armAimDeltaDeg = 0f;
         _armElbowDeltaDeg = 0f;
         _maxGrabError = 0f;
-        _grabAnchor = null;
-        _grabAnchorJoint = null;
-        _tickWatch = 0f;
-        _recoverWatch = 0f;
-        _riseWatch = 0f;
+        _targetWorld = Vector3.zero;
         _pullAmp = 0f;
         _holdAmp = 0f;
         _pullDir = Vector2.zero;
@@ -710,8 +697,6 @@ public class PetRagdollController : MonoBehaviour
         if (_riseElapsed < RiseTime) return;
 
         _rising = false;
-        _riseWatch = 0f;
-        _tickWatch = 0f;
         var rig = _riseRig;
         var part = _risePart;
         var grabBone = _riseGrabBone;
@@ -751,15 +736,11 @@ public class PetRagdollController : MonoBehaviour
         LastStatus = summary;
 
         var rig = _rig;
-        _tickWatch = 0f;
 
         // Snapshot the final physics pose while the Animator is still suspended, clean up the
         // temporary physics, then sample the Idle start pose once and blend the bones back to
         // it over RecoverTime. The Animator stays disabled during the blend so nothing snaps.
         // Eyes/head first: the drag gaze offset must not leak into the Idle start pose sample.
-        // The whole handover runs inside try/catch: any exception here used to leave the
-        // Animator disabled (or `_recovering` unset) with the skeleton frozen in the ragdoll
-        // pose - the "stuck hanging in mid-air" bug. On failure the rig is restored immediately.
         try
         {
             RestoreGaze();
@@ -788,7 +769,6 @@ public class PetRagdollController : MonoBehaviour
                 RestorePose(_recoverFromRot, _recoverFromPos);
                 _recovering = true;
                 _recoverElapsed = 0f;
-                _recoverWatch = 0f;
                 _recoverDuration = recover;
                 float poseDelta = MaxPoseDelta();
                 Debug.Log("[RagdollDrag] end " + summary + " exploded=" + _exploded +
@@ -838,8 +818,6 @@ public class PetRagdollController : MonoBehaviour
         catch (System.Exception ex) { Debug.LogException(ex); }
         var rig = _rig;
         _recovering = true;   // take the full FinishRecovery path
-        _riseWatch = 0f;
-        _tickWatch = 0f;
         try { FinishRecovery(true); }
         catch (System.Exception ex) { Debug.LogException(ex); }
         _recovering = false;
@@ -866,7 +844,6 @@ public class PetRagdollController : MonoBehaviour
     private void CancelRise()
     {
         _rising = false;
-        _riseWatch = 0f;
         _riseRig = null;
         _riseGrabBone = null;
         if (activeInstance == this) activeInstance = null;
@@ -890,41 +867,12 @@ public class PetRagdollController : MonoBehaviour
 
     void Update()
     {
-        float realDt = Mathf.Min(0.1f, Mathf.Max(0f, Time.unscaledDeltaTime));
-        if (_rising)
-        {
-            _riseWatch += realDt;
-            UpdateRise();
-            if (_rising && _riseWatch > RiseTime + 1.2f)
-            {
-                Debug.LogWarning("[RagdollDrag] rise watchdog: cancelling stuck rise after " +
-                                 _riseWatch.ToString("0.00") + "s");
-                var riseRig = _riseRig;
-                CancelRise();
-                if (riseRig != null) riseRig.enabled = true;
-            }
-            return;
-        }
-        if (_active && !_recovering)
-        {
-            // The drag handle ticks every frame while the pointer gesture is alive. If Tick stops
-            // arriving (release event lost, handle disabled mid-gesture, exception elsewhere),
-            // end the drag ourselves instead of leaving the pet suspended in its ragdoll pose.
-            _tickWatch += realDt;
-            if (_tickWatch > TickStallTimeout)
-            {
-                Debug.LogWarning("[RagdollDrag] drag watchdog: no Tick for " + _tickWatch.ToString("0.00") +
-                                 "s -> ending drag");
-                try { End(); }
-                catch (System.Exception ex) { Debug.LogException(ex); ForceReleaseRig(); }
-                return;
-            }
-        }
+        if (_rising) { UpdateRise(); return; }
         if (!_recovering) return;
-        _recoverWatch += realDt;
+        float dt = Mathf.Min(0.1f, Mathf.Max(0f, Time.unscaledDeltaTime));
         try
         {
-            _recoverElapsed += realDt;
+            _recoverElapsed += dt;
             float u = _recoverDuration > 0.0001f ? Mathf.Clamp01(_recoverElapsed / _recoverDuration) : 1f;
             float t = Mathf.SmoothStep(0f, 1f, u);
             for (int i = 0; i < _recoverTransforms.Count; i++)
@@ -936,26 +884,12 @@ public class PetRagdollController : MonoBehaviour
                 if (i < _recoverFromPos.Count && i < _recoverToPos.Count)
                     tr.localPosition = Vector3.Lerp(_recoverFromPos[i], _recoverToPos[i], t);
             }
-            if (u >= 1f)
-            {
-                FinishRecovery(false);
-                return;
-            }
+            if (u >= 1f) FinishRecovery(false);
         }
         catch (System.Exception ex)
         {
             Debug.LogException(ex);
-            Debug.LogWarning("[RagdollDrag] recovery blend failed -> forcing Idle restore");
             ForceReleaseRig();
-            return;
-        }
-        // Hard failsafe: the blend must always complete in bounded real time even if the time
-        // base or the transform list misbehaves.
-        if (_recoverWatch > _recoverDuration + 1.0f)
-        {
-            Debug.LogWarning("[RagdollDrag] recovery watchdog: blend exceeded " +
-                             _recoverWatch.ToString("0.00") + "s -> finishing immediately");
-            FinishRecovery(true);
         }
     }
 
@@ -1021,8 +955,6 @@ public class PetRagdollController : MonoBehaviour
         if (!_recovering)
         {
             _active = false;
-            _tickWatch = 0f;
-            _recoverWatch = 0f;
             if (activeInstance == this) activeInstance = null;
             ClearRecoverPose();
             _rig = null;
@@ -1031,8 +963,6 @@ public class PetRagdollController : MonoBehaviour
             return;
         }
         _recovering = false;
-        _tickWatch = 0f;
-        _recoverWatch = 0f;
         if (immediate) RestorePose(_recoverToRot, _recoverToPos);
         var rig = _rig;
         if (rig != null)
@@ -1071,7 +1001,6 @@ public class PetRagdollController : MonoBehaviour
     /// </summary>
     public void Tick(Vector2 cursorPx)
     {
-        _tickWatch = 0f;
         if (_rising)
         {
             // While the Animator stands the body up (before physics exists), keep the GRABBED
@@ -1083,6 +1012,7 @@ public class PetRagdollController : MonoBehaviour
             // and leaves anchorShift ~= 0 when the ragdoll takes over.
             _lastCursor = cursorPx;
             Vector3 anchorWorld = ComputeWorldTarget(cursorPx);
+            if (!IsFinite(anchorWorld)) anchorWorld = _targetWorld;
             Vector2 anchorDesk;
             Vector3 grabNow = Vector3.zero;
             bool haveGrab = false;
@@ -1107,20 +1037,31 @@ public class PetRagdollController : MonoBehaviour
                 // Guard against a wild single-frame pose glitch; normal stand-up drift is < 10 px.
                 float cap = Mathf.Max(40f, _layout.PetSize.y * 0.25f);
                 if (riseDd.magnitude > cap) riseDd = riseDd.normalized * cap;
-                if (riseDd.sqrMagnitude > 1e-6f) _layout.MovePetBy(riseDd);
+                if (riseDd.sqrMagnitude > 1e-6f)
+                {
+                    _layout.MovePetBy(riseDd);
+                    // The window just moved under the pointer: express the cursor pixel in the
+                    // new window basis (x shifts opposite the pan, y-up pixel follows a downward pan).
+                    _lastCursor = new Vector2(cursorPx.x - riseDd.x, cursorPx.y + riseDd.y);
+                }
                 _lastCursorDesktop = anchorDesk;
                 _hasLastCursorDesktop = true;
             }
+            _targetWorld = anchorWorld;
             return;
         }
         if (!_active || _recovering) return;
         if (_cam == null) { Debug.LogWarning("[RagdollDrag] camera lost during drag, aborting"); Abort(); return; }
-        _lastCursor = cursorPx;
         if (_hipsRb == null || _grabRb == null) return;
 
         float dt = Mathf.Min(0.05f, Mathf.Max(0.001f, Time.unscaledDeltaTime));
 
+        // World point under the pointer right now (camera of this frame, cursor pixel read from
+        // the OS). This is the single target the physics pins the grabbed point to this frame.
         Vector3 targetNow = ComputeWorldTarget(cursorPx);
+        if (!IsFinite(targetNow)) targetNow = _targetWorld;
+        _targetWorld = targetNow;
+
         Vector2 dd = Vector2.zero;
         if (_layout != null)
         {
@@ -1142,38 +1083,41 @@ public class PetRagdollController : MonoBehaviour
                 _hasLastCursorDesktop = true;
             }
         }
+        // Moving the window (and camera) by dd keeps targetNow under the pointer. The cursor's
+        // pixel inside the freshly moved window is cursorPx shifted by -dd (x) and +dd.y (y-up),
+        // so _lastCursor must be rebased the same way; passing the pre-pan pixel to the new
+        // camera would aim a full per-frame cursor delta ahead of the real pointer.
+        _lastCursor = new Vector2(cursorPx.x - dd.x, cursorPx.y + dd.y);
+
         // Cursor travel in stage-world units (desktop Y is down): drives the drag-walk gait and
         // the upward foot-lift knee bend.
         Vector3 travelWorld = new Vector3(dd.x * _worldPerPixel, -dd.y * _worldPerPixel, 0f);
         if (float.IsNaN(travelWorld.x) || float.IsNaN(travelWorld.y)) travelWorld = Vector3.zero;
         _dragTravelWorld += travelWorld;
-        // Keep the kinematic grab anchor on the freshly moved cursor target in the same frame
-        // as the window pan, so the hand does not trail the pointer by a physics step.
-        if (_grabAnchor != null)
-        {
-            Vector3 tNow = ComputeWorldTarget(cursorPx);
-            if (!float.IsNaN(tNow.x) && !float.IsNaN(tNow.y) && !float.IsNaN(tNow.z))
-                _grabAnchor.position = tNow;
-        }
 
         // Pointer travel speed in stage-world units: drives the alternating drag-walk gait.
         float vk = 1f - Mathf.Exp(-dt / 0.06f);
         _stageVel = Vector3.Lerp(_stageVel, travelWorld / dt, vk);
 
-        // Runaway safety: if the solver ever blows up, end cleanly instead of leaving the pet
-        // frozen mid-air.
+        // Runaway safety: only the pose relative to the held point can blow up; the world
+        // position legitimately travels with the cursor while the camera pans.
         if (!_exploded)
         {
-            float sq = _hipsRb.position.sqrMagnitude;
-            float disp = Vector3.Distance(_hipsRb.position, _startHipsPos);
-            if (float.IsNaN(disp) || disp > 4f * Mathf.Max(0.5f, _ruler * 8f) || sq > 400f)
+            Vector3 rel = _hipsRb.position - targetNow;
+            float limit = Mathf.Max(0.5f, _ruler * 10f);
+            if (!IsFinite(rel) || rel.sqrMagnitude > limit * limit)
             {
                 _exploded = true;
-                Debug.LogWarning("[RagdollDrag] instability detected, aborting drag. disp=" + disp +
-                                 " pos=" + _hipsRb.position);
+                Debug.LogWarning("[RagdollDrag] instability detected, aborting drag. rel=" + rel);
                 End();
             }
         }
+    }
+
+    private static bool IsFinite(Vector3 v)
+    {
+        return !float.IsNaN(v.x) && !float.IsNaN(v.y) && !float.IsNaN(v.z) &&
+               !float.IsInfinity(v.x) && !float.IsInfinity(v.y) && !float.IsInfinity(v.z);
     }
 
     /// <summary>
@@ -1229,10 +1173,31 @@ public class PetRagdollController : MonoBehaviour
         UpdateWalkAndPose(FixedStep);
         ApplyJointSettings();
 
-        Vector3 target = ComputeWorldTarget(_lastCursor);
+        Vector3 target = _targetWorld;
+        if (!IsFinite(target)) target = ComputeWorldTarget(_lastCursor);
         Vector3 grabPoint = _grabRb.position + _grabRb.rotation * _grabLocalPoint;
+
+        // Pin the grabbed surface point under the pointer by rigidly translating the whole
+        // puppet in physics space - the simulation runs in the cursor-following frame. Every
+        // body moves by the same vector, so the internal joints stay satisfied and nothing
+        // fights the anatomical limits or the joint drives; the held point lands on the cursor
+        // every physics step at any cursor speed. (The old force-limited spring lagged behind
+        // fast drags, and the later kinematic lock joint over-constrained the chain: when the
+        // aimed pose hit a joint limit the solver saturated and the pet froze in a hanging
+        // pose. A rigid common-mode shift has neither failure mode.)
+        Vector3 pin = target - grabPoint;
+        if (IsFinite(pin) && pin.sqrMagnitude > 1e-12f)
+        {
+            for (int i = 0; i < _bodies.Count; i++)
+            {
+                var rb = _bodies[i].rb;
+                if (rb != null) rb.position += pin;
+            }
+            grabPoint = target;
+        }
         _lastGrabError = Vector3.Distance(target, grabPoint);
         if (_lastGrabError > _maxGrabError) _maxGrabError = _lastGrabError;
+        _lastGrabAccel = 0f;
 
         float gScale = PetRagdollSettings.GravityScale;
         if (gScale > 0.0001f)
@@ -1249,29 +1214,10 @@ public class PetRagdollController : MonoBehaviour
             _hipsRb.AddForce(-g * _totalMass, ForceMode.Force);
         }
 
-        // 1) Grabbed body: when the kinematic cursor anchor exists it holds the grabbed point
-        //    directly (position-locked joint, exact follow). The spring below is only the
-        //    fallback for a failed joint.
-        if (_grabAnchorJoint == null)
-        {
-            float gk = PetRagdollSettings.GrabSpring;
-            float gc = PetRagdollSettings.GrabDamping;
-            Vector3 grabVel = _grabRb.GetPointVelocity(grabPoint);
-            Vector3 aGrab = (target - grabPoint) * gk - grabVel * gc;
-            float maxGrabAccel = (_part == PetBodyPart.Chest || _part == PetBodyPart.Waist) ? 28f : GrabMaxAccel;
-            aGrab = Vector3.ClampMagnitude(aGrab, maxGrabAccel);
-            _lastGrabAccel = aGrab.magnitude;
-            _grabRb.AddForce(aGrab * _grabRb.mass, ForceMode.Force);
-        }
-        else
-        {
-            _lastGrabAccel = 0f;
-            if (_grabAnchor != null && (_grabAnchor.position - target).sqrMagnitude > 1e-12f)
-                _grabAnchor.position = target;
-        }
-
-        // 2) Root follower: brings the hips to cursor + initial grab offset with critical
-        //    damping, so the whole body follows the cursor (and lifts when the cursor lifts).
+        // Root follower: places the hips at cursor + the grabbed-point offset so the body hangs
+        // behind / below the held limb. With the pin above removing any common-mode error this
+        // is purely an internal pose target (soft spring, clamped force), so it can never fight
+        // the grabbed point or jam the solver.
         float rk = PetRagdollSettings.RootSpring * _forceScale;
         if (rk > 0.01f)
         {
@@ -1728,7 +1674,7 @@ public class PetRagdollController : MonoBehaviour
     private Vector3 ComputeLookDirection()
     {
         if (_headBone == null) return Vector3.zero;
-        Vector3 toCursor = ComputeWorldTarget(_lastCursor) - _headBone.position;
+        Vector3 toCursor = _targetWorld - _headBone.position;
         float sp = Mathf.Sqrt(_stageVel.x * _stageVel.x + _stageVel.y * _stageVel.y);
         float k = Mathf.Clamp01((sp / Mathf.Max(0.05f, _ruler) - 0.06f) / 0.40f);
         if (k > 0.001f && sp > 1e-4f)
@@ -2060,6 +2006,7 @@ public class PetRagdollController : MonoBehaviour
             hipsT.position += anchorShift;
         }
         grabWorldPoint = anchorNow;
+        _targetWorld = anchorNow;
         _ruler = Mathf.Max(0.05f, Vector3.Distance(headT.position, hipsT.position));
         Transform lfT = _rig.GetBoneTransform(HumanBodyBones.LeftFoot);
         Transform rfT = _rig.GetBoneTransform(HumanBodyBones.RightFoot);
@@ -2286,11 +2233,10 @@ public class PetRagdollController : MonoBehaviour
 
         _grabPlaneDepth = grabDepth;
         _grabLocalPoint = _grabRb.transform.InverseTransformPoint(grabWorldPoint);
-        Vector3 target0 = ComputeWorldTarget(cursorPx);
+        Vector3 target0 = _targetWorld;
         _rootOffset = _hipsRb.position - target0;
         _rootOffset0 = _rootOffset;
         _rootOffsetReachNow = _rootOffset0;
-        AttachGrabAnchor(target0);
         // Screen-plane shoulder geometry for the grabbed arm: lets the body hang behind the
         // held hand with the straight arm pointing along the drag direction.
         bool armGrabPre = part == PetBodyPart.LeftArm || part == PetBodyPart.LeftHand ||
@@ -2344,48 +2290,9 @@ public class PetRagdollController : MonoBehaviour
         }
         _rootTargetRot = _hipsRb.rotation;
         _desiredHipsRot = _rootTargetRot;
-        _startHipsPos = _hipsRb.position;
         _lastGrabError = 0f;
         _maxGrabError = 0f;
         return true;
-    }
-
-    /// <summary>
-    /// Kinematic anchor + locked ConfigurableJoint: holds the grabbed surface point on
-    /// <see cref="_grabRb"/> at the cursor world target with solver precision. A spring could
-    /// be pulled several pixels off the cursor by the limb's own anatomical joint drives, which
-    /// reads as the hand slightly missing the pointer.
-    /// </summary>
-    private void AttachGrabAnchor(Vector3 worldTarget)
-    {
-        if (_grabRb == null) return;
-        var go = new GameObject("RagGrabAnchor");
-        _tempObjects.Add(go);
-        go.transform.position = worldTarget;
-        var ab = go.AddComponent<Rigidbody>();
-        ab.isKinematic = true;
-        ab.useGravity = false;
-        ab.interpolation = RigidbodyInterpolation.None;
-        _grabAnchor = ab;
-        var j = go.AddComponent<ConfigurableJoint>();
-        _tempComponents.Add(j);
-        j.connectedBody = _grabRb;
-        j.autoConfigureConnectedAnchor = false;
-        // The anchor body sits exactly on the target; the connected anchor is the grabbed
-        // point in the grabbed bone's local frame. Position locked, rotation free so the limb
-        // can still pivot naturally around the held point.
-        j.anchor = Vector3.zero;
-        j.connectedAnchor = _grabLocalPoint;
-        j.xMotion = ConfigurableJointMotion.Locked;
-        j.yMotion = ConfigurableJointMotion.Locked;
-        j.zMotion = ConfigurableJointMotion.Locked;
-        j.angularXMotion = ConfigurableJointMotion.Free;
-        j.angularYMotion = ConfigurableJointMotion.Free;
-        j.angularZMotion = ConfigurableJointMotion.Free;
-        j.enableCollision = false;
-        j.enablePreprocessing = false;
-        j.projectionMode = JointProjectionMode.None;
-        _grabAnchorJoint = j;
     }
 
     /// <summary>
@@ -2671,15 +2578,6 @@ public class PetRagdollController : MonoBehaviour
 
     private void CleanupRagdoll(bool immediate = true)
     {
-        // Detach the cursor anchor first so the grabbed body can be destroyed without leaving
-        // a joint pointing at a dead Rigidbody.
-        if (_grabAnchorJoint != null)
-        {
-            _grabAnchorJoint.connectedBody = null;
-            if (immediate) DestroyImmediate(_grabAnchorJoint); else Destroy(_grabAnchorJoint);
-            _grabAnchorJoint = null;
-        }
-        _grabAnchor = null;
         // Destroy joints synchronously before their rigidbodies, otherwise Unity defers the
         // rigidbody removal, refuses it while the joint exists and leaves orphan rigidbodies.
         for (int i = 0; i < _bodies.Count; i++)
@@ -2751,11 +2649,7 @@ public class PetRagdollController : MonoBehaviour
         _armAimDeltaDeg = 0f;
         _armElbowDeltaDeg = 0f;
         _maxGrabError = 0f;
-        _grabAnchor = null;
-        _grabAnchorJoint = null;
-        _tickWatch = 0f;
-        _recoverWatch = 0f;
-        _riseWatch = 0f;
+        _targetWorld = Vector3.zero;
         _pullAmp = 0f;
         _holdAmp = 0f;
         _pullDir = Vector2.zero;

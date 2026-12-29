@@ -197,8 +197,8 @@ public static class PetRagdollSettings
 ///  - Neck/head joints stay limited and stiff and aim at the cursor, while the eye bones are
 ///    posed in LateUpdate to keep looking at the cursor during the whole drag.
 ///
-/// Cursor follow: the scene model stays at its world spot while the camera + host window pan
-/// with the pointer (PetOrigin moves by the cursor's desktop delta). In physics space the
+/// Cursor follow: the scene model and the camera stay at their world spot while the host window
+/// moves with the pointer (PetOrigin moves by the cursor's desktop delta). In physics space the
 /// cursor target is therefore stationary; the body settles onto it without spring lag.
 /// </summary>
 public class PetRagdollController : MonoBehaviour
@@ -245,9 +245,9 @@ public class PetRagdollController : MonoBehaviour
     private Vector3 _grabLocalPoint;
     private float _grabPlaneDepth;
     // World point under the pointer for the current frame. Tick computes it once from the
-    // camera pose of the frame (before panning the window) and the cursor pixel; panning the
-    // host window by the pointer delta moves the camera with it, so this world point stays
-    // under the pointer for the whole frame regardless of how fast the cursor moves.
+    // (static) drag camera and the cursor pixel. The camera does not move while dragging: the
+    // host window is carried with the pointer, so the pixel<->world mapping stays fixed and a
+    // world point held under the cursor pixel is stationary in world space for the whole drag.
     private Vector3 _targetWorld;
     private Vector3 _rootOffset;
     // Screen-plane reach state (built on the anatomical limit framework)
@@ -1052,6 +1052,7 @@ public class PetRagdollController : MonoBehaviour
         }
         if (!_active || _recovering) return;
         if (_cam == null) { Debug.LogWarning("[RagdollDrag] camera lost during drag, aborting"); Abort(); return; }
+        _lastCursor = cursorPx;
         if (_hipsRb == null || _grabRb == null) return;
 
         float dt = Mathf.Min(0.05f, Mathf.Max(0.001f, Time.unscaledDeltaTime));
@@ -1083,12 +1084,6 @@ public class PetRagdollController : MonoBehaviour
                 _hasLastCursorDesktop = true;
             }
         }
-        // Moving the window (and camera) by dd keeps targetNow under the pointer. The cursor's
-        // pixel inside the freshly moved window is cursorPx shifted by -dd (x) and +dd.y (y-up),
-        // so _lastCursor must be rebased the same way; passing the pre-pan pixel to the new
-        // camera would aim a full per-frame cursor delta ahead of the real pointer.
-        _lastCursor = new Vector2(cursorPx.x - dd.x, cursorPx.y + dd.y);
-
         // Cursor travel in stage-world units (desktop Y is down): drives the drag-walk gait and
         // the upward foot-lift knee bend.
         Vector3 travelWorld = new Vector3(dd.x * _worldPerPixel, -dd.y * _worldPerPixel, 0f);
@@ -1099,8 +1094,7 @@ public class PetRagdollController : MonoBehaviour
         float vk = 1f - Mathf.Exp(-dt / 0.06f);
         _stageVel = Vector3.Lerp(_stageVel, travelWorld / dt, vk);
 
-        // Runaway safety: only the pose relative to the held point can blow up; the world
-        // position legitimately travels with the cursor while the camera pans.
+        // Runaway safety: only the pose relative to the held point can blow up.
         if (!_exploded)
         {
             Vector3 rel = _hipsRb.position - targetNow;
@@ -1177,23 +1171,42 @@ public class PetRagdollController : MonoBehaviour
         if (!IsFinite(target)) target = ComputeWorldTarget(_lastCursor);
         Vector3 grabPoint = _grabRb.position + _grabRb.rotation * _grabLocalPoint;
 
-        // Pin the grabbed surface point under the pointer by rigidly translating the whole
-        // puppet in physics space - the simulation runs in the cursor-following frame. Every
-        // body moves by the same vector, so the internal joints stay satisfied and nothing
-        // fights the anatomical limits or the joint drives; the held point lands on the cursor
-        // every physics step at any cursor speed. (The old force-limited spring lagged behind
-        // fast drags, and the later kinematic lock joint over-constrained the chain: when the
-        // aimed pose hit a joint limit the solver saturated and the pet froze in a hanging
-        // pose. A rigid common-mode shift has neither failure mode.)
+        // Hold the grabbed surface point on the cursor target with an exact common-mode
+        // position + velocity projection applied to the whole puppet.
+        //
+        // Position: every body moves by the same vector, so internal joints, anatomical limits
+        // and joint drives are untouched (no constraint is added to the solver, so it can never
+        // saturate and freeze the pose the way the old kinematic lock joint did) and the held
+        // point lands on the cursor every physics step at any cursor speed.
+        //
+        // Velocity: a pure position reset leaves the held point's velocity alone. Gravity and
+        // the joint drives then keep accelerating it, the next step teleports the whole puppet
+        // back again, and the grabbed body's velocity runs away against its drag -> the whole
+        // body convulsed. Removing the held point's own velocity (GetPointVelocity includes the
+        // angular term) from every body's linear velocity cancels that exactly: the held point
+        // comes to rest while every relative velocity between bodies stays identical (the same
+        // vector is subtracted from all of them).
         Vector3 pin = target - grabPoint;
-        if (IsFinite(pin) && pin.sqrMagnitude > 1e-12f)
+        if (IsFinite(pin))
         {
-            for (int i = 0; i < _bodies.Count; i++)
+            if (pin.sqrMagnitude > 1e-12f)
             {
-                var rb = _bodies[i].rb;
-                if (rb != null) rb.position += pin;
+                for (int i = 0; i < _bodies.Count; i++)
+                {
+                    var rb = _bodies[i].rb;
+                    if (rb != null) rb.position += pin;
+                }
+                grabPoint = target;
             }
-            grabPoint = target;
+            Vector3 vGrab = _grabRb.GetPointVelocity(grabPoint);
+            if (IsFinite(vGrab) && vGrab.sqrMagnitude > 1e-12f)
+            {
+                for (int i = 0; i < _bodies.Count; i++)
+                {
+                    var rb = _bodies[i].rb;
+                    if (rb != null) rb.velocity -= vGrab;
+                }
+            }
         }
         _lastGrabError = Vector3.Distance(target, grabPoint);
         if (_lastGrabError > _maxGrabError) _maxGrabError = _lastGrabError;

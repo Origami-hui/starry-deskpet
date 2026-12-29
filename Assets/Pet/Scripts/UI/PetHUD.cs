@@ -704,6 +704,70 @@ public class PetHUD : MonoBehaviour
                 }
             }
         }
+        // Scenario 4: hand drag with the "手部追踪" reach IK switched OFF. The drag ragdoll must
+        // still raise the grabbed arm toward the pointer on its own side (the reach IK only
+        // handles passive proximity reaching, not grabbing).
+        yield return new WaitForSeconds(0.4f);
+        var reachS = rigS.GetComponent<PetReachIK>();
+        bool savedReach = reachS != null && reachS.enableReach;
+        if (reachS != null) reachS.enableReach = false;
+        Transform rhHand = rigS.GetBoneTransform(HumanBodyBones.RightHand);
+        if (rhHand != null)
+        {
+            Vector3 hp = camS.WorldToScreenPoint(rhHand.position);
+            Vector2 hcur = new Vector2(hp.x, hp.y);
+            PetBodyPart rpart; Transform rbone; Vector3 rworld;
+            if (PetHitTest.TryHitPart(camS, rigS, hcur, out rpart, out rbone, out rworld))
+            {
+                string rerr = "";
+                bool rbeg = ctrlS.Begin(rigS, camS, layoutS, rpart, rbone, rworld, hcur, out rerr);
+                Debug.Log("[SelfTestRagdoll] noIK hit part=" + PetBodyPartUtil.AsciiName(rpart) +
+                          " bone=" + (rbone != null ? rbone.name : "null") + " begin=" + rbeg + " err=" + rerr);
+                if (rbeg)
+                {
+                    Vector2 rhost0 = layoutS.HostPosition;
+                    var rHips = rigS.GetBoneTransform(HumanBodyBones.Hips);
+                    var rShoulder = rigS.GetBoneTransform(HumanBodyBones.RightUpperArm);
+                    float rT = 0f, rDur = 0.9f, rWorst = 0f, rAboveStart = 0f, rAboveMax = -999f;
+                    float rSideMax = -999f, rSideMin = 999f;
+                    Transform rHead = rigS.GetBoneTransform(HumanBodyBones.Head);
+                    while (rT < rDur)
+                    {
+                        rT += Time.deltaTime;
+                        Vector2 roff = new Vector2(55f * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(rT / 0.85f)),
+                                                   -140f * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(rT / 0.85f)));
+                        Vector2 rhostD = layoutS.HostPosition - rhost0;
+                        // roff is desktop Y-down; client cursor is Y-up, so the desktop up
+                        // travel (-roff.y) maps to +client y and host travel cancels it.
+                        Vector2 rscreen = hcur + new Vector2(roff.x - rhostD.x, -roff.y + rhostD.y);
+                        ctrlS.Tick(rscreen);
+                        rWorst = Mathf.Max(rWorst, ctrlS.LastGrabError);
+                        if (rHips != null && rShoulder != null)
+                        {
+                            float rr = Mathf.Max(0.05f, Vector3.Distance(rHips.position,
+                                rHead != null ? rHead.position : rHips.position + Vector3.up));
+                            float above = (rhHand.position.y - rShoulder.position.y) / rr;
+                            if (rT < 0.05f) rAboveStart = above;
+                            rAboveMax = Mathf.Max(rAboveMax, above);
+                            Vector3 hs = camS.WorldToScreenPoint(rhHand.position);
+                            Vector3 ss = camS.WorldToScreenPoint(rShoulder.position);
+                            float sideDx = (hs.x - ss.x) / Mathf.Max(1f, rr * 120f);
+                            rSideMax = Mathf.Max(rSideMax, sideDx);
+                            rSideMin = Mathf.Min(rSideMin, sideDx);
+                        }
+                        yield return null;
+                    }
+                    Debug.Log("[SelfTestRagdoll] noIK arm err=" + rWorst.ToString("0.000") + "m" +
+                              " handAboveShoulder=" + rAboveStart.ToString("0.00") + "->" + rAboveMax.ToString("0.00") +
+                              " handSideDx=" + rSideMin.ToString("0.00") + ".." + rSideMax.ToString("0.00") +
+                              " pose=" + RagdollPoseDiag(rigS, "noikend") + " arm=" + ctrlS.DiagnoseArm() +
+                              " status=" + PetRagdollController.LastStatus);
+                    ctrlS.End();
+                    yield return new WaitForSecondsRealtime(Mathf.Max(0.1f, PetRagdollSettings.RecoverTime) + 0.15f);
+                }
+            }
+        }
+        if (reachS != null) reachS.enableReach = savedReach;
         yield return new WaitForSeconds(0.2f);
         Application.Quit(0);
     }

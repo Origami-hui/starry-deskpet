@@ -178,7 +178,16 @@ public class HarnessRegistry
     {
         foreach (var b in backends)
         {
-            try { b.Shutdown(); } catch (Exception e) { Debug.LogWarning("[Harness] shutdown " + b.Id + ": " + e.Message); }
+            try
+            {
+                // Backends are MonoBehaviours reused across ApplyConfig rebuilds. Detach this
+                // registry's handler before shutting down: otherwise a new HarnessRegistry adds
+                // a second OnBackendEvent subscriber to the same DshBackend, and every event
+                // (traces, ProactiveTurnDoneEvent) is delivered twice -> duplicate WeChat pushes.
+                b.OnEvent -= OnBackendEvent;
+                b.Shutdown();
+            }
+            catch (Exception e) { Debug.LogWarning("[Harness] shutdown " + b.Id + ": " + e.Message); }
         }
     }
 

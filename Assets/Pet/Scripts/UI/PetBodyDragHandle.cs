@@ -191,40 +191,11 @@ public class PetBodyDragHandle : MonoBehaviour, IBeginDragHandler, IDragHandler,
 
         if (ragdollDragging)
         {
-            // The ragdoll can end on its own mid-gesture (instability abort, build failure,
-            // edge pin). Hand the rest of the still-held drag to the normal window carry
-            // instead of leaving the handled gesture pointing at a dead controller, which
-            // used to freeze the pet in mid-air until the mouse was released.
-            if (ragdoll == null || !ragdoll.Busy)
-            {
-                ragdollDragging = false;
-                RagdollPart = PetBodyPart.None;
-                lastCursor = win != null ? win.cursorPosition : Vector2.zero;
-                dragTarget = PetOrigin;
-                dragStartPos = PetOrigin;
-                dragVel = Vector2.zero;
-                return;
-            }
+            if (ragdoll == null) { EndDragging(); return; }
             Camera cam = Camera.main;
             if (cam == null) cam = FindObjectOfType<Camera>();
             Vector2 cursorPx = cam != null ? AvatarMouseTracking.ScreenCursor(cam) : (Vector2)Input.mousePosition;
-            try
-            {
-                ragdoll.Tick(cursorPx);
-            }
-            catch (System.Exception ex)
-            {
-                Debug.LogException(ex);
-                Debug.LogWarning("[RagdollDrag] tick failed, falling back to window carry");
-                ragdoll.Abort();
-                ragdollDragging = false;
-                RagdollPart = PetBodyPart.None;
-                lastCursor = win != null ? win.cursorPosition : Vector2.zero;
-                dragTarget = PetOrigin;
-                dragStartPos = PetOrigin;
-                dragVel = Vector2.zero;
-                return;
-            }
+            ragdoll.Tick(cursorPx);
             // Once the drag is owned by the ragdoll the cursor can outrun the compact host
             // window, so do not rely on the UI release event alone: poll the OS button state.
             if (Time.unscaledTime - ragdollStartTime > 0.05f && !LeftButtonHeld())

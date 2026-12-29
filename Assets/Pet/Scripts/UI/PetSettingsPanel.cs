@@ -63,8 +63,6 @@ public class PetSettingsPanel : MonoBehaviour
     private PetToggle ttsToggle;        // 语音输出总开关（默认开）
     private readonly List<GameObject> ttsDetailRows = new List<GameObject>();
     private Text ttsProviderLabel;      // volcengine / deepseek / local-voxd
-    private Text ttsEmotionLabel;       // 情感语气: 关闭 / 轻柔 / 自然 / 明显
-    private Text ttsRateLabel;          // 语速: 稍慢 / 标准 / 稍快
     private Text asrLabel;              // speech recognition: 云端 2.0 / whisper
     private InputField asrApiField;     // 流式语音识别 2.0 API Key
     private Text promptSummary;         // "内置默认" / "已自定义 · 168 字"
@@ -91,6 +89,7 @@ public class PetSettingsPanel : MonoBehaviour
     private Text modelLabel;
     private Text outputDirLabel;        // 产出文件路径（图片/SVG/导出）
     private Text chatArchiveLabel;      // 对话存档路径（chats.json 所在目录）
+    private float pathLabelWidth;       // last laid-out label width (drives one-line ellipsis)
     private Button outputChangeBtn;     // 更改产出目录（迁移中禁用）
     private Button chatArchiveChangeBtn;// 更改对话存档目录（迁移中禁用）
     private Task<PetOutputPaths.DirMigrationResult> outputMoveTask;
@@ -412,21 +411,7 @@ public class PetSettingsPanel : MonoBehaviour
         PetSecretInput.Attach(ttsFieldB);
         PetSecretInput.Attach(ttsFieldC);
 
-        // P0 expressiveness: feed set_emotion mood into TTS and tune strength / speaking rate.
-        var ttsEmoRow = Line(cardTts, "情感语气");
-        ttsDetailRows.Add(ttsEmoRow.gameObject);
-        ttsEmotionLabel = PetUIFactory.Label(ttsEmoRow, TtsEmotionLabel(cfg), 12, PetUIFactory.TextMain,
-            TextAnchor.MiddleLeft, false);
-        PetUIFactory.FlexibleWidth(ttsEmotionLabel.gameObject);
-        var ttsEmoCycle = PetUIFactory.GhostBtn(ttsEmoRow, "切换", CycleTtsEmotion, 12);
-        PetUIFactory.FixedWidth(ttsEmoCycle.gameObject, 52f);
-        var ttsRateRow = Line(cardTts, "语速");
-        ttsDetailRows.Add(ttsRateRow.gameObject);
-        ttsRateLabel = PetUIFactory.Label(ttsRateRow, TtsRateLabel(cfg), 12, PetUIFactory.TextMain,
-            TextAnchor.MiddleLeft, false);
-        PetUIFactory.FlexibleWidth(ttsRateLabel.gameObject);
-        var ttsRateCycle = PetUIFactory.GhostBtn(ttsRateRow, "切换", CycleTtsRate, 12);
-        PetUIFactory.FixedWidth(ttsRateCycle.gameObject, 52f);
+        // 情感语气与语速保持代码里的默认设定，不再在面板里提供切换行。
         RefreshTtsFields();
 
         // ---- 远程聊天（微信） ----------------------------------------------
@@ -471,8 +456,8 @@ public class PetSettingsPanel : MonoBehaviour
         var outputRow = Line(cardPet, "产出文件路径");
         outputDirLabel = PetUIFactory.Label(outputRow, OutputDirLabel(cfg), 11,
             PetUIFactory.TextDim, TextAnchor.MiddleLeft, false);
-        outputDirLabel.horizontalOverflow = HorizontalWrapMode.Wrap;
         PetUIFactory.FlexibleWidth(outputDirLabel.gameObject);
+        BindPathLabel(outputDirLabel, OutputDirLabel(cfg));
         outputChangeBtn = PetUIFactory.GhostBtn(outputRow, "更改", ChooseOutputDir, 11);
         PetUIFactory.FixedWidth(outputChangeBtn.gameObject, 46f);
         HintOn(outputChangeBtn, "更改后会把原目录中已有的产出文件迁移到新目录，在后台进行。");
@@ -483,8 +468,8 @@ public class PetSettingsPanel : MonoBehaviour
         var chatArchiveRow = Line(cardPet, "对话存档路径");
         chatArchiveLabel = PetUIFactory.Label(chatArchiveRow, ChatArchiveDirLabel(cfg), 11,
             PetUIFactory.TextDim, TextAnchor.MiddleLeft, false);
-        chatArchiveLabel.horizontalOverflow = HorizontalWrapMode.Wrap;
         PetUIFactory.FlexibleWidth(chatArchiveLabel.gameObject);
+        BindPathLabel(chatArchiveLabel, ChatArchiveDirLabel(cfg));
         chatArchiveChangeBtn = PetUIFactory.GhostBtn(chatArchiveRow, "更改", ChooseChatArchiveDir, 11);
         PetUIFactory.FixedWidth(chatArchiveChangeBtn.gameObject, 46f);
         HintOn(chatArchiveChangeBtn, "更改后会把原目录中已有的对话存档迁移到新目录，在后台进行。");
@@ -771,14 +756,10 @@ public class PetSettingsPanel : MonoBehaviour
         OneLineEllipsis(asrLabel);
         OneLineEllipsis(asrDiagLabel);
         OneLineEllipsis(ttsProviderLabel);
-        OneLineEllipsis(ttsEmotionLabel);
-        OneLineEllipsis(ttsRateLabel);
         OneLineEllipsis(wechatStateLabel);
         OneLineEllipsis(promptSummary);
         OneLineEllipsis(memorySummary);
         OneLineEllipsis(modelLabel);
-        OneLineEllipsis(outputDirLabel);
-        OneLineEllipsis(chatArchiveLabel);
         OneLineEllipsis(devClipLabel);
         OneLineEllipsis(speakUpSummary);
         OneLineEllipsis(dshRuntimeLabel);
@@ -916,6 +897,19 @@ public class PetSettingsPanel : MonoBehaviour
                 diagTimer = 0.5f;
                 RefreshAsrDiag();
                 RefreshWeChatState();
+            }
+        }
+
+        // One-line ellipsis needs the final laid-out label width; while the panel is hidden
+        // (width 0) the full text is kept and trimmed on the first visible frame.
+        if (IsVisible && (outputDirLabel != null || chatArchiveLabel != null))
+        {
+            float w = outputDirLabel != null ? outputDirLabel.rectTransform.rect.width
+                    : chatArchiveLabel.rectTransform.rect.width;
+            if (w > 8f && Mathf.Abs(w - pathLabelWidth) > 0.5f)
+            {
+                pathLabelWidth = w;
+                RefreshPathLabels();
             }
         }
 
@@ -1058,6 +1052,8 @@ public class PetSettingsPanel : MonoBehaviour
         if (speakUpEditor != null) speakUpEditor.HideNow();
         SyncFieldsFromConfig();
         Canvas.ForceUpdateCanvases();
+        pathLabelWidth = 0f;            // recompute the ellipsis against the laid-out width
+        RefreshPathLabels();
         FitHeightNow(true);
         if (tr != null) tr.Open();
         else root.localScale = Vector3.one;
@@ -1139,8 +1135,6 @@ public class PetSettingsPanel : MonoBehaviour
         if (!on) return;
         string p = string.IsNullOrEmpty(t.provider) || t.provider == "off" ? "volcengine" : t.provider;
         if (ttsProviderLabel != null) ttsProviderLabel.text = TtsLabel(config);
-        if (ttsEmotionLabel != null) ttsEmotionLabel.text = TtsEmotionLabel(t);
-        if (ttsRateLabel != null) ttsRateLabel.text = TtsRateLabel(t);
 
         ShowRow(ttsFieldA, true); ShowRow(ttsFieldB, true); ShowRow(ttsFieldC, true);
         if (p == "volcengine")
@@ -1249,8 +1243,7 @@ public class PetSettingsPanel : MonoBehaviour
         if (fullscreenHideToggle != null) fullscreenHideToggle.Set(config.HideOnFullscreenApp, false);
         if (autoStartToggle != null) autoStartToggle.Set(config.autoStart, false);
         if (modelLabel != null) modelLabel.text = CurrentModelName();
-        if (outputDirLabel != null) outputDirLabel.text = OutputDirLabel(config);
-        if (chatArchiveLabel != null) chatArchiveLabel.text = ChatArchiveDirLabel(config);
+        RefreshPathLabels();
         if (config.asr == null) config.asr = new AsrConfig();
         if (config.wechat == null) config.wechat = new WeChatConfig();
         if (wechatToggle != null) wechatToggle.Set(config.wechat.enabled, false);
@@ -1518,6 +1511,55 @@ public class PetSettingsPanel : MonoBehaviour
         return string.IsNullOrEmpty(dir) ? "未设置" : dir;
     }
 
+    private void RefreshPathLabels()
+    {
+        if (config == null) return;
+        if (outputDirLabel != null) BindPathLabel(outputDirLabel, OutputDirLabel(config));
+        if (chatArchiveLabel != null) BindPathLabel(chatArchiveLabel, ChatArchiveDirLabel(config));
+    }
+
+    /// <summary>
+    /// Path value label: always one line, trimmed with a trailing "…" to its laid-out width;
+    /// hovering it shows the complete path in the native tooltip.
+    /// </summary>
+    private static void BindPathLabel(Text label, string full)
+    {
+        if (label == null) return;
+        full = full ?? "";
+        label.raycastTarget = true;
+        label.horizontalOverflow = HorizontalWrapMode.Overflow;
+        label.verticalOverflow = VerticalWrapMode.Truncate;
+        var hover = label.GetComponent<PetHintHover>();
+        if (hover == null) hover = label.gameObject.AddComponent<PetHintHover>();
+        if (hover.text != full) hover.Bind(full);
+        string shown = Ellipsize(label, full);
+        if (label.text != shown) label.text = shown;
+    }
+
+    private static string Ellipsize(Text label, string full)
+    {
+        if (string.IsNullOrEmpty(full)) return "";
+        float width = label.rectTransform.rect.width;
+        if (width < 8f) return full;          // not laid out yet; refreshed once visible
+        width -= 1f;
+        var gen = label.cachedTextGeneratorForLayout;
+        if (gen == null) return full;
+        var settings = label.GetGenerationSettings(Vector2.zero);
+        float ppu = Mathf.Max(0.01f, label.pixelsPerUnit);
+        if (gen.GetPreferredWidth(full, settings) / ppu <= width) return full;
+        const string tail = "…";
+        if (gen.GetPreferredWidth(tail, settings) / ppu > width) return "";
+        int lo = 0, hi = full.Length;
+        while (lo < hi)
+        {
+            int mid = (lo + hi + 1) >> 1;
+            string cand = full.Substring(0, mid) + tail;
+            if (gen.GetPreferredWidth(cand, settings) / ppu <= width) lo = mid;
+            else hi = mid - 1;
+        }
+        return full.Substring(0, lo) + tail;
+    }
+
     private void RefreshPathButtons()
     {
         bool busy = outputMoveTask != null || chatMoveTask != null;
@@ -1553,7 +1595,7 @@ public class PetSettingsPanel : MonoBehaviour
         config.Save();
         string target = PetOutputPaths.ResolveDir(config);
         PetOutputPaths.Ensure(target);
-        if (outputDirLabel != null) outputDirLabel.text = OutputDirLabel(config);
+        RefreshPathLabels();
         // Keep the live chat controller on the same folder so the persona hint points at the
         // new location immediately; the old files move in the background.
         if (chat != null && chat.config != null) chat.config.outputDir = config.outputDir;
@@ -1607,7 +1649,7 @@ public class PetSettingsPanel : MonoBehaviour
         string target = PetChatArchive.ResolveDir(config);
         try { Directory.CreateDirectory(target); } catch { }
         if (chat != null && chat.config != null) chat.config.chatDir = config.chatDir;
-        if (chatArchiveLabel != null) chatArchiveLabel.text = ChatArchiveDirLabel(config);
+        RefreshPathLabels();
         chatMoveTarget = target;
         // Old folder stays active until the worker switches it under the ChatStore lock, so
         // messages saved during the move land in the archive instead of a fresh empty file.
@@ -1647,7 +1689,7 @@ public class PetSettingsPanel : MonoBehaviour
                 if (r.failed > 0) msg += "，" + r.failed + " 个失败";
                 Notify(msg);
             }
-            if (outputDirLabel != null) outputDirLabel.text = OutputDirLabel(config);
+            RefreshPathLabels();
             RefreshPathButtons();
         }
 
@@ -1675,7 +1717,7 @@ public class PetSettingsPanel : MonoBehaviour
                 Notify("对话存档迁移失败：" + (string.IsNullOrEmpty(r.error) ? "未知错误" : r.error));
             }
             chatMovePrevDir = null;
-            if (chatArchiveLabel != null) chatArchiveLabel.text = ChatArchiveDirLabel(config);
+            RefreshPathLabels();
             RefreshPathButtons();
         }
     }
@@ -2064,29 +2106,6 @@ public class PetSettingsPanel : MonoBehaviour
         return "DeepSeek";
     }
 
-    private static string TtsEmotionLabel(PetConfig cfg)
-    {
-        return TtsEmotionLabel(cfg != null ? cfg.tts : null);
-    }
-
-    private static string TtsEmotionLabel(TTSConfig t)
-    {
-        if (t == null || !t.emotionStyle) return "关闭";
-        int s = Mathf.Clamp(t.emotionStrength <= 0 ? 2 : t.emotionStrength, 1, 3);
-        return s <= 1 ? "轻柔" : (s >= 3 ? "明显" : "自然");
-    }
-
-    private static string TtsRateLabel(PetConfig cfg)
-    {
-        return TtsRateLabel(cfg != null ? cfg.tts : null);
-    }
-
-    private static string TtsRateLabel(TTSConfig t)
-    {
-        int s = t != null ? Mathf.Clamp(t.speechRateStep, -1, 1) : 0;
-        return s < 0 ? "稍慢" : (s > 0 ? "稍快" : "标准");
-    }
-
     private static string AsrLabel(PetConfig cfg)
     {
         string p = cfg != null && cfg.asr != null ? cfg.asr.provider : "volcengine";
@@ -2229,38 +2248,6 @@ public class PetSettingsPanel : MonoBehaviour
         // Apply to the live player immediately (no need to press 保存 for the audible choice).
         var player = FindObjectOfType<PetVoicePlayer>();
         if (player != null) player.Configure(config);
-    }
-
-    /// <summary>Cycle voice emotion: 自然 -> 明显 -> 关闭 -> 轻柔 -> 自然 ...</summary>
-    private void CycleTtsEmotion()
-    {
-        if (config == null) return;
-        if (config.tts == null) config.tts = new TTSConfig();
-        SaveTtsFields(string.IsNullOrEmpty(config.tts.provider) ? "volcengine" : config.tts.provider);
-        int cur = config.tts.emotionStyle ? Mathf.Clamp(config.tts.emotionStrength <= 0 ? 2 : config.tts.emotionStrength, 1, 3) : 0;
-        cur = (cur + 1) % 4;
-        config.tts.emotionStyle = cur != 0;
-        config.tts.emotionStrength = cur == 0 ? 2 : cur;
-        config.Save();
-        RefreshTtsFields();
-        var player = FindObjectOfType<PetVoicePlayer>();
-        if (player != null) player.Configure(config);
-        Notify("语音情感：" + TtsEmotionLabel(config));
-    }
-
-    /// <summary>Cycle speaking rate: 稍慢 -> 标准 -> 稍快.</summary>
-    private void CycleTtsRate()
-    {
-        if (config == null) return;
-        if (config.tts == null) config.tts = new TTSConfig();
-        SaveTtsFields(string.IsNullOrEmpty(config.tts.provider) ? "volcengine" : config.tts.provider);
-        int cur = Mathf.Clamp(config.tts.speechRateStep, -1, 1);
-        config.tts.speechRateStep = cur >= 1 ? -1 : cur + 1;
-        config.Save();
-        RefreshTtsFields();
-        var player = FindObjectOfType<PetVoicePlayer>();
-        if (player != null) player.Configure(config);
-        Notify("语音语速：" + TtsRateLabel(config));
     }
 
     // ---- 远程聊天（微信） ------------------------------------------------

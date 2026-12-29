@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using UnityEngine;
 using UniVRM10;
+using VRM;
 using Kirurobo;
 
 [Serializable]
@@ -36,6 +37,8 @@ public class AvatarMouseTracking : MonoBehaviour
              "reaches its up/down extremes closer to the character, which is what makes a nod read " +
              "as a nod instead of a barely visible tilt.")]
     [Range(0.3f, 1.5f)] public float pitchSpanScale = 0.85f;
+    // Legacy serialized fields kept for template/save compatibility: independent eye gaze is
+    // now disabled on every model, and PetEyeGazeLock keeps the pupils fixed to the head.
     [Range(0f, 90f)] public float eyeYawLimit = 12f, eyePitchLimit = 12f;
     [Range(1f, 20f)] public float eyeSmoothness = 10f;
     // Blend matches the reference project: the head does most of the turning and the chest
@@ -60,7 +63,6 @@ public class AvatarMouseTracking : MonoBehaviour
 
     Transform headBone, hipsBone, spineBone, chestBone, upperChestBone;
     Transform leftEyeBone, rightEyeBone, headDriver, spineDriver;
-    Transform leftEyeDriver, rightEyeDriver, eyeCenter, vrmLookAtTarget;
 
     Quaternion headInitRot, spineInitRot;
     float spineTrackingWeight;
@@ -130,11 +132,6 @@ public class AvatarMouseTracking : MonoBehaviour
     EmotionMotionPlayer emotionMotion;
     float nextEmotionLookupAt;
     bool motionSuppressed;
-    // Eye rest rotations, restored when tracking is dropped so un-animated eye bones do not
-    // keep the last tracked pose.
-    Quaternion leftEyeRestRot, rightEyeRestRot;
-    bool hasEyeRest;
-
     /// <summary>True while a reply mood motion is driving the avatar; tracking stays parked.</summary>
     bool IsEmotionMotionPlaying()
     {
@@ -148,20 +145,13 @@ public class AvatarMouseTracking : MonoBehaviour
         return emotionMotion.IsPlaying;
     }
 
-    /// <summary>Drop eased state and put the eyes back to their rest pose.</summary>
+    /// <summary>Drop eased state so tracking resumes from rest.</summary>
     void ResetTrackingState()
     {
         smoothYaw = smoothPitch = 0f;
         lastYaw = lastPitch = lastHeadVsChest = 0f;
         spineTrackingWeight = 0f;
         rangeResting = false;
-        if (hasEyeRest)
-        {
-            if (leftEyeDriver != null) leftEyeDriver.localRotation = leftEyeRestRot;
-            if (rightEyeDriver != null) rightEyeDriver.localRotation = rightEyeRestRot;
-            if (leftEyeBone != null) leftEyeBone.localRotation = leftEyeRestRot;
-            if (rightEyeBone != null) rightEyeBone.localRotation = rightEyeRestRot;
-        }
     }
 
     Vector3 MousePos
@@ -417,40 +407,16 @@ public class AvatarMouseTracking : MonoBehaviour
 
     void InitEye()
     {
-        leftEyeBone = animator.GetBoneTransform(HumanBodyBones.LeftEye);
-        rightEyeBone = animator.GetBoneTransform(HumanBodyBones.RightEye);
-
-        // VRM10's look-at runs in LateUpdate and rewrites the head bone from the yaw/pitch it
-        // derives for the target, overwriting whatever DoHead just applied (and its own range
-        // is baked into the asset, which made head following vanish). Bones are driven
-        // directly instead.
+        // Eye bones are only read here (for the face elevation measurement). Their rotations
+        // are owned by PetEyeGazeLock, which fixes them at the model's rest angle so the pupils
+        // follow the head only. Keep VRM look-at drivers silent as well.
+        PetEyeGazeLock.FindEyeBones(animator, out leftEyeBone, out rightEyeBone);
         if (vrm10 != null) vrm10.LookAtTarget = null;
-
-        if (!leftEyeBone || !rightEyeBone)
+        var vrm0LookAt = GetComponentInChildren<VRMLookAtHead>(true) ?? GetComponentInParent<VRMLookAtHead>();
+        if (vrm0LookAt != null)
         {
-            foreach (var t in animator.GetComponentsInChildren<Transform>())
-            {
-                var n = t.name.ToLower();
-                if (!leftEyeBone && (n.Contains("lefteye") || n.Contains("eye.l"))) leftEyeBone = t;
-                else if (!rightEyeBone && (n.Contains("righteye") || n.Contains("eye.r"))) rightEyeBone = t;
-            }
-        }
-        if (leftEyeBone && rightEyeBone)
-        {
-            eyeCenter = new GameObject("EyeCenter").transform;
-            eyeCenter.SetParent(leftEyeBone.parent, false);
-            eyeCenter.position = (leftEyeBone.position + rightEyeBone.position) * 0.5f;
-            leftEyeDriver = new GameObject("LeftEyeDriver").transform;
-            leftEyeDriver.SetParent(leftEyeBone.parent, false);
-            leftEyeDriver.localPosition = leftEyeBone.localPosition;
-            leftEyeDriver.localRotation = leftEyeBone.localRotation;
-            rightEyeDriver = new GameObject("RightEyeDriver").transform;
-            rightEyeDriver.SetParent(rightEyeBone.parent, false);
-            rightEyeDriver.localPosition = rightEyeBone.localPosition;
-            rightEyeDriver.localRotation = rightEyeBone.localRotation;
-            leftEyeRestRot = leftEyeBone.localRotation;
-            rightEyeRestRot = rightEyeBone.localRotation;
-            hasEyeRest = true;
+            vrm0LookAt.Target = null;
+            vrm0LookAt.enabled = false;
         }
     }
 
@@ -520,7 +486,6 @@ public class AvatarMouseTracking : MonoBehaviour
 
         if (IsAllowed("Head")) DoHead();
         DoSpine();
-        if (IsAllowed("Eye")) DoEye();
 
         // Head/eyes finished easing back: park the tracker until the cursor probes near again.
         if (rangeWeight <= 0f && Mathf.Abs(smoothYaw) < 0.05f && Mathf.Abs(smoothPitch) < 0.05f)
@@ -678,18 +643,6 @@ public class AvatarMouseTracking : MonoBehaviour
         return Mathf.Asin(Mathf.Clamp(up, -1f, 1f)) * Mathf.Rad2Deg;
     }
 
-    /// <summary>World point in front of the face that the aim offset points at (for the eyes).</summary>
-    Vector3 AimWorld()
-    {
-        float nx, ny;
-        if (!TryGetAim(out nx, out ny)) return headBone.position;
-        Vector3 towardCamera = (mainCam.transform.position - headBone.position).normalized;
-        return headBone.position
-               + mainCam.transform.right * (-nx * 0.9f)
-               + mainCam.transform.up * (ny * 0.6f)
-               + towardCamera * 1.5f;
-    }
-
     void DoSpine()
     {
         if (!spineBone) return;
@@ -710,36 +663,6 @@ public class AvatarMouseTracking : MonoBehaviour
             chestBone.rotation = Quaternion.Slerp(Quaternion.identity, delta, 0.8f * applied) * chestBone.rotation;
         if (upperChestBone)
             upperChestBone.rotation = Quaternion.Slerp(Quaternion.identity, delta, 0.6f * applied) * upperChestBone.rotation;
-    }
-
-    void DoEye()
-    {
-        var world = AimWorld();
-        if (vrm10 && vrmLookAtTarget)
-        {
-            vrmLookAtTarget.position = world;
-            var par = vrmLookAtTarget.parent ?? transform;
-            Matrix4x4 mtx = Matrix4x4.TRS(par.position, par.rotation, Vector3.one);
-            var (rawYaw, rawPitch) = mtx.CalcYawPitch(world);
-            float yaw = Mathf.Clamp(-rawYaw, -eyeYawLimit, eyeYawLimit);
-            float pitch = Mathf.Clamp(rawPitch, -eyePitchLimit, eyePitchLimit);
-            var currFwd = vrmLookAtTarget.forward;
-            var tgtFwd = Quaternion.Euler(-pitch, yaw, 0f) * Vector3.forward;
-            var smooth = Vector3.Slerp(currFwd, tgtFwd, Time.deltaTime * eyeSmoothness);
-            vrmLookAtTarget.rotation = Quaternion.LookRotation(smooth);
-            return;
-        }
-        if (!leftEyeBone || !rightEyeBone || !eyeCenter) return;
-        eyeCenter.position = (leftEyeBone.position + rightEyeBone.position) * 0.5f;
-        var dir = (world - eyeCenter.position).normalized;
-        var localDir = eyeCenter.parent.InverseTransformDirection(dir);
-        float eyeYaw = Mathf.Clamp(Mathf.Atan2(localDir.x, localDir.z) * Mathf.Rad2Deg, -eyeYawLimit, eyeYawLimit);
-        float eyePitch = Mathf.Clamp(Mathf.Asin(localDir.y) * Mathf.Rad2Deg, -eyePitchLimit, eyePitchLimit);
-        var eyeRot = Quaternion.Euler(-eyePitch, eyeYaw, 0f);
-        leftEyeDriver.localRotation = Quaternion.Slerp(leftEyeDriver.localRotation, eyeRot, Time.deltaTime * eyeSmoothness);
-        rightEyeDriver.localRotation = Quaternion.Slerp(rightEyeDriver.localRotation, eyeRot, Time.deltaTime * eyeSmoothness);
-        leftEyeBone.localRotation = Quaternion.Slerp(leftEyeBone.localRotation, leftEyeDriver.localRotation, eyeBlend);
-        rightEyeBone.localRotation = Quaternion.Slerp(rightEyeBone.localRotation, rightEyeDriver.localRotation, eyeBlend);
     }
 
     /// <summary>Debug helper used by the self test.</summary>
@@ -770,9 +693,5 @@ public class AvatarMouseTracking : MonoBehaviour
     {
         Destroy(headDriver?.gameObject);
         Destroy(spineDriver?.gameObject);
-        Destroy(leftEyeDriver?.gameObject);
-        Destroy(rightEyeDriver?.gameObject);
-        Destroy(eyeCenter?.gameObject);
-        Destroy(vrmLookAtTarget?.gameObject);
     }
 }

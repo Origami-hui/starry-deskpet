@@ -312,10 +312,6 @@ public class PetRagdollController : MonoBehaviour
     // Head/eye cursor look-at while dragging.
     private Transform _headBone;
     private Transform _neckBone;
-    private Transform _leftEyeBone;
-    private Transform _rightEyeBone;
-    private Quaternion _leftEyeRestRot = Quaternion.identity;
-    private Quaternion _rightEyeRestRot = Quaternion.identity;
     private Vector3 _faceForwardAxis = Vector3.forward;
     private Vector3 _pitchAxis = Vector3.right;
     private float _lookYaw;
@@ -372,8 +368,6 @@ public class PetRagdollController : MonoBehaviour
     private const float LeanFullSpeed = 1.25f;    // horizontal speed (ruler lengths/s) for full lean
     private const float LookYawLimitDeg = 55f;    // total head yaw toward the cursor (neck + head)
     private const float LookPitchLimitDeg = 30f;  // total head pitch toward the cursor
-    private const float EyeYawLimitDeg = 14f;
-    private const float EyePitchLimitDeg = 12f;
 
     /// <summary>Lazily attach the controller to the object that owns the Animator.</summary>
     public static PetRagdollController Ensure(Animator rig)
@@ -573,10 +567,6 @@ public class PetRagdollController : MonoBehaviour
         _lookDirWorld = Vector3.zero;
         _headBone = null;
         _neckBone = null;
-        _leftEyeBone = null;
-        _rightEyeBone = null;
-        _leftEyeRestRot = Quaternion.identity;
-        _rightEyeRestRot = Quaternion.identity;
         _faceForwardAxis = Vector3.forward;
         _pitchAxis = Vector3.right;
         float camH = cam.pixelHeight > 0 ? cam.pixelHeight : Mathf.Max(1, Screen.height);
@@ -726,8 +716,6 @@ public class PetRagdollController : MonoBehaviour
         // Snapshot the final physics pose while the Animator is still suspended, clean up the
         // temporary physics, then sample the Idle start pose once and blend the bones back to
         // it over RecoverTime. The Animator stays disabled during the blend so nothing snaps.
-        // Eyes/head first: the drag gaze offset must not leak into the Idle start pose sample.
-        RestoreGaze();
         BuildRecoverTransforms(rig);
         CapturePose(_recoverFromRot, _recoverFromPos);
         CleanupRagdoll(true);
@@ -1014,10 +1002,9 @@ public class PetRagdollController : MonoBehaviour
     }
 
     /// <summary>
-    /// Eye residual gaze: the neck joint physically turns the head toward the cursor in the
-    /// solver step; the eye bones (no Rigidbody, visual only) take the remaining angle within
-    /// their small limits. Runs in LateUpdate so it always reflects the final physics pose.
-    /// RestoreGaze puts the eyes back before the release blend samples Idle.
+    /// Keeps the visual head level and screen-facing while a ragdoll drag is active. Eye bones
+    /// are children of the head and their local angle is owned by PetEyeGazeLock, so they follow
+    /// the head without any separate gaze rotation or identity reset.
     /// </summary>
     void LateUpdate()
     {
@@ -1026,15 +1013,13 @@ public class PetRagdollController : MonoBehaviour
         // the visual head to a level, screen-facing orientation after physics so the gaze is
         // exact regardless of joint limits or drag direction. Skipped during the release blend
         // (the bones belong to the Idle recovery then), and after the drag ends so that
-        // AvatarMouseTracking's normal head/eye tracking works again.
+        // AvatarMouseTracking's normal head tracking works again.
         if (!_active || _recovering || _headBone == null) return;
         // Use the SAME screen-facing basis as the physics snapshot's levelHead. If these two
         // differ by even a few degrees, this LateUpdate override fights the neck joint's PD
         // target every frame (head rb carries a Rigidbody, so Unity teleports it into the next
         // physics step), and the resulting twist reads as a stiff shrug around the shoulders.
         _headBone.rotation = Quaternion.LookRotation(ScreenFacingDir(), Vector3.up);
-        if (_leftEyeBone != null) _leftEyeBone.localRotation = Quaternion.identity;
-        if (_rightEyeBone != null) _rightEyeBone.localRotation = Quaternion.identity;
     }
 
     /// <summary>Horizontal direction that faces the monitor. Shared by the physics snapshot and
@@ -1047,14 +1032,6 @@ public class PetRagdollController : MonoBehaviour
         if (face.sqrMagnitude < 1e-6f) face = Vector3.ProjectOnPlane(_faceForwardAxis, Vector3.up);
         if (face.sqrMagnitude < 1e-6f) face = Vector3.forward;
         return face.normalized;
-    }
-
-    private void RestoreGaze()
-    {
-        if (_leftEyeBone != null) _leftEyeBone.localRotation = _leftEyeRestRot;
-        if (_rightEyeBone != null) _rightEyeBone.localRotation = _rightEyeRestRot;
-        _lookYaw = 0f;
-        _lookPitch = 0f;
     }
 
     // ---- physics --------------------------------------------------------------------------
@@ -1934,37 +1911,17 @@ public class PetRagdollController : MonoBehaviour
             _legKneeRoom[s] = Mathf.Max(0f, 135f - _legKnee0[s]);
         }
 
-        // Gaze bones: head plus eyes (humanoid first, then a conservative name fallback that
-        // skips AvatarMouseTracking's helper drivers parked at the same spot).
         _headBone = headT;
         _neckBone = _rig.GetBoneTransform(HumanBodyBones.Neck);
-        _leftEyeBone = _rig.GetBoneTransform(HumanBodyBones.LeftEye);
-        _rightEyeBone = _rig.GetBoneTransform(HumanBodyBones.RightEye);
-        if (_leftEyeBone == null || _rightEyeBone == null)
-        {
-            var allBones = _rig.GetComponentsInChildren<Transform>(true);
-            for (int i = 0; i < allBones.Length; i++)
-            {
-                var tb = allBones[i];
-                if (tb == null) continue;
-                string n = tb.name.ToLowerInvariant();
-                if (n.Contains("driver") || n.Contains("center")) continue;
-                if (_leftEyeBone == null && (n.Contains("lefteye") || n.Contains("eye.l"))) _leftEyeBone = tb;
-                else if (_rightEyeBone == null && (n.Contains("righteye") || n.Contains("eye.r"))) _rightEyeBone = tb;
-            }
-        }
-        // The Idle/Drag animation and AvatarMouseTracking can leave the head turned or tilted
+        // The Idle animation and AvatarMouseTracking can leave the head turned or tilted
         // at the exact frame the user grabs the pet. Begin() disables the Animator, so that
         // pose is frozen into the snapshot joint rotations as the drag's rest pose: the neck's
         // small angular limits then cannot bring the head back to level, no matter what the
-        // neck target is set to. Neutralise head + eyes BEFORE AddBody snapshots the pose so
-        // the whole ragdoll starts with a straight, screen-facing level gaze.
+        // neck target is set to. Neutralise the head BEFORE AddBody snapshots the pose so
+        // the whole ragdoll starts with a straight, screen-facing level gaze. Eye bones keep
+        // their model rest angle via PetEyeGazeLock.
         Quaternion levelHead = Quaternion.LookRotation(ScreenFacingDir(), Vector3.up);
         headT.rotation = levelHead;
-        if (_leftEyeBone != null) _leftEyeBone.localRotation = Quaternion.identity;
-        if (_rightEyeBone != null) _rightEyeBone.localRotation = Quaternion.identity;
-        _leftEyeRestRot = Quaternion.identity;
-        _rightEyeRestRot = Quaternion.identity;
 
         // Order matters: parent before child. baseDrive = anatomy stiffness factor; all joint
         // springs are multiplied by body inertia inside ApplyJointSettings.
@@ -2498,8 +2455,6 @@ public class PetRagdollController : MonoBehaviour
         _torsoPitch = 0f;
         _headBone = null;
         _neckBone = null;
-        _leftEyeBone = null;
-        _rightEyeBone = null;
         _lookYaw = 0f;
         _lookPitch = 0f;
         _partBoneLabel = "";

@@ -355,6 +355,7 @@ public class VRMLoader : MonoBehaviour
         EnableSkinnedMeshRenderers(currentModel);
         PrepareAnimator(currentModel);
         InjectComponentsFromPrefab(GetTemplateSource(), currentModel);
+        EnsureEyeGazeLock(currentModel);
         Debug.Log("[VRMLoader] finalize done: current='" + currentModel.name + "'#" + currentModel.GetInstanceID() +
                   " modelChildren=[" + ChildNames(customModelOutput) + "]");
         PetVisualTweaks.SetTarget(currentModel.transform.parent != null ? currentModel.transform.parent : currentModel.transform);
@@ -519,6 +520,7 @@ public class VRMLoader : MonoBehaviour
             if (host.GetComponent(type) != null) continue;
             InjectOne(templateComp, type, host, animator);
         }
+        EnsureEyeGazeLock(model);
     }
 
     /// <summary>
@@ -715,6 +717,24 @@ public class VRMLoader : MonoBehaviour
             var lay = host.AddComponent<PetTaskbarLay>();
             lay.SetAnimator(animator);
         }
+    }
+
+    /// <summary>
+    /// Attaches the model-agnostic eye lock to every avatar (baked or imported VRM0/VRM1),
+    /// so each model captures and keeps its own eye rest angle and pupils follow the head only.
+    /// </summary>
+    private static void EnsureEyeGazeLock(GameObject model)
+    {
+        if (model == null) return;
+        var host = ResolveAvatarHost(model, out var animator);
+        if (host == null) return;
+        var eyeLock = host.GetComponent<PetEyeGazeLock>();
+        if (eyeLock == null)
+        {
+            eyeLock = host.AddComponent<PetEyeGazeLock>();
+            eyeLock.SetAnimator(animator);
+        }
+        eyeLock.Bind();
     }
 
     private void CopyComponentValues(Component source, Component destination)

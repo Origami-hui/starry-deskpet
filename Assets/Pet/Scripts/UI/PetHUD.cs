@@ -704,6 +704,67 @@ public class PetHUD : MonoBehaviour
                 }
             }
         }
+        // Scenario 4: lift by the LEFT HAND straight up. The grabbed point must stay under the
+        // cursor (small grab error), the arm must swing overhead and the body must hang below
+        // the held hand.
+        yield return new WaitForSeconds(0.5f);
+        Transform upHand = rigS.GetBoneTransform(HumanBodyBones.LeftHand);
+        Transform upUa = rigS.GetBoneTransform(HumanBodyBones.LeftUpperArm);
+        Transform upHips = rigS.GetBoneTransform(HumanBodyBones.Hips);
+        if (upHand != null && upUa != null && upHips != null)
+        {
+            Vector3 usp = camS.WorldToScreenPoint(upHand.position);
+            Vector2 ucur = new Vector2(usp.x, usp.y);
+            PetBodyPart apart; Transform abone; Vector3 aworld;
+            if (PetHitTest.TryHitPart(camS, rigS, ucur, out apart, out abone, out aworld))
+            {
+                string aerr = "";
+                bool abegan = ctrlS.Begin(rigS, camS, layoutS, apart, abone, aworld, ucur, out aerr);
+                Debug.Log("[SelfTestRagdoll] armhit part=" + PetBodyPartUtil.AsciiName(apart) + " bone=" +
+                          (abone != null ? abone.name : "null") + " begin=" + abegan + " err=" + aerr);
+                if (abegan)
+                {
+                    Vector2 ahost0 = layoutS.HostPosition;
+                    float pxToWorld = 2f * camS.orthographicSize / Mathf.Max(1, camS.pixelHeight);
+                    Vector3 camUpA = camS.transform.up;
+                    float baseElev = Vector3.Angle(upHand.position - upUa.position, camUpA);
+                    float baseHang = Vector3.Dot(upHand.position - upHips.position, camUpA) / pxToWorld;
+                    float aT = 0f, aDur = 1.2f, aWorstPx = 0f, aMaxAim = 0f, aMinElev = 999f, aHang = -999f;
+                    float aTilt = 0f;
+                    Quaternion aHips0 = upHips.rotation;
+                    while (aT < aDur)
+                    {
+                        aT += Time.deltaTime;
+                        Vector2 aoff;
+                        if (aT < 0.75f)
+                            aoff = new Vector2(0f, 150f * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(aT / 0.65f)));
+                        else
+                            aoff = new Vector2(0f, 150f);
+                        Vector2 ahostD = layoutS.HostPosition - ahost0;
+                        Vector2 ascreen = ucur + aoff - new Vector2(ahostD.x, -ahostD.y);
+                        ctrlS.Tick(ascreen);
+                        aWorstPx = Mathf.Max(aWorstPx, ctrlS.LastGrabError / Mathf.Max(1e-6f, pxToWorld));
+                        aMaxAim = Mathf.Max(aMaxAim, Mathf.Abs(ctrlS.ArmAimDeltaDeg));
+                        aTilt = Mathf.Max(aTilt, Quaternion.Angle(aHips0, upHips.rotation));
+                        float elev = Vector3.Angle(upHand.position - upUa.position, camUpA);
+                        if (elev < aMinElev) aMinElev = elev;
+                        float hang = Vector3.Dot(upHand.position - upHips.position, camUpA) / pxToWorld;
+                        if (hang > aHang) aHang = hang;
+                        yield return null;
+                    }
+                    ctrlS.End();
+                    yield return new WaitForSecondsRealtime(Mathf.Max(0.1f, PetRagdollSettings.RecoverTime) + 0.15f);
+                    Debug.Log("[SelfTestRagdoll] armup worstGrabErr=" + aWorstPx.ToString("0.0") + "px" +
+                              " maxAimDelta=" + aMaxAim.ToString("0.0") + "deg" +
+                              " elev=" + baseElev.ToString("0.0") + "->" + aMinElev.ToString("0.0") + "deg" +
+                              " handAboveHips=" + baseHang.ToString("0") + "->" + aHang.ToString("0") + "px" +
+                              " hipTilt=" + aTilt.ToString("0.0") + "deg" +
+                              " animatorEnabled=" + rigS.enabled + " stateIdle=" +
+                              rigS.GetCurrentAnimatorStateInfo(0).IsName("Idle") + " leftovers=" +
+                              rigS.GetComponentsInChildren<Rigidbody>(true).Length);
+                }
+            }
+        }
         yield return new WaitForSeconds(0.2f);
         Application.Quit(0);
     }

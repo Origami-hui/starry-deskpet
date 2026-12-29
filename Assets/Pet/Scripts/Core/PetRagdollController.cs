@@ -205,6 +205,8 @@ public class PetRagdollController : MonoBehaviour
 {
     public static bool Active { get { return activeInstance != null && (activeInstance._active || activeInstance._rising); } }
     public static PetRagdollController ActiveInstance { get { return activeInstance; } }
+    /// <summary>True while the ragdoll owns the drag gesture (rising or physics active).</summary>
+    public bool Busy { get { return _active || _rising; } }
     /// <summary>One-line status for the developer settings card (last drag or current grab).</summary>
     public static string LastStatus = "未拖动（开启后按住角色任意部位拖动）";
     private static PetRagdollController activeInstance;
@@ -240,18 +242,28 @@ public class PetRagdollController : MonoBehaviour
     private PetWindowLayout _layout;
     private Rigidbody _hipsRb;
     private Rigidbody _grabRb;
+    // Hard grab anchor: a kinematic body parked at the cursor world target, position-locked
+    // to the grabbed point on _grabRb. A locked joint holds the grabbed point under the
+    // pointer far more accurately than a force-limited spring (which the limb's own joint
+    // drives could pull off the cursor by several pixels).
+    private Rigidbody _grabAnchor;
+    private ConfigurableJoint _grabAnchorJoint;
     private Vector3 _grabLocalPoint;
     private float _grabPlaneDepth;
     private Vector3 _rootOffset;
-    // v15: screen-plane reach state (built on the v8 anatomical limit framework)
+    // Screen-plane reach state (built on the anatomical limit framework)
     private Vector3 _rootOffset0;
     private Vector3 _rootOffsetReachNow;
-    private Vector2 _armRestDir2;
-    private Vector2 _armVec0_2;         // shoulder -> grab point at drag start (screen plane)
-    private float _armLen2;
+    private Vector2 _armRestDir2;       // shoulder -> grab point at drag start (screen plane)
+    private float _armRestAng;          // angle of _armRestDir2 (0 = straight down, + = screen right)
+    private float _armReach;            // full shoulder -> grab chain length (straight arm)
+    private Vector3 _armShoulderToGrabW; // shoulder -> grab point at drag start (world, 3D)
+    private float _armAim;              // 0..1 ease of the arm reach pose
+    private float _armAimAng;           // smoothed shoulder swing from rest (deg, screen plane)
     private float _grabArmElbowFlex0;   // snapshot elbow flexion of the grabbed arm (deg)
     private float _armAimDeltaDeg;      // last driven shoulder delta from rest (deg)
     private float _armElbowDeltaDeg;    // last driven elbow delta from snapshot (deg)
+    private float _maxGrabError;        // worst grab-point error of the current drag (world m)
     private float _pullAmp;
     private float _holdAmp;
     private Vector2 _pullDir;
@@ -489,9 +501,13 @@ public class PetRagdollController : MonoBehaviour
         Transform grabBone, Vector3 grabWorldPoint, Vector2 cursorPx, out string error)
     {
         error = "";
-        if (activeInstance != null && activeInstance != this && (activeInstance._active || activeInstance._rising))
+        // Also cancel an in-flight release blend: otherwise its per-frame pose blend would
+        // keep writing the skeleton on top of the new ragdoll (and a second End() would
+        // overwrite the recovery snapshot), leaving the model locked in a frozen pose.
+        if (activeInstance != null && activeInstance != this &&
+            (activeInstance._active || activeInstance._rising || activeInstance._recovering))
             activeInstance.Abort();
-        if (_active || _rising) Abort();
+        if (_active || _rising || _recovering) Abort();
         if (rig == null || cam == null) { error = "缺少 Animator 或相机"; return false; }
         if (!rig.isHuman)
         {
@@ -541,11 +557,17 @@ public class PetRagdollController : MonoBehaviour
         _rootOffset0 = Vector3.zero;
         _rootOffsetReachNow = Vector3.zero;
         _armRestDir2 = Vector2.down;
-        _armVec0_2 = Vector2.zero;
-        _armLen2 = 0f;
+        _armRestAng = 0f;
+        _armReach = 0f;
+        _armShoulderToGrabW = Vector3.zero;
+        _armAim = 0f;
+        _armAimAng = 0f;
         _grabArmElbowFlex0 = 0f;
         _armAimDeltaDeg = 0f;
         _armElbowDeltaDeg = 0f;
+        _maxGrabError = 0f;
+        _grabAnchor = null;
+        _grabAnchorJoint = null;
         _pullAmp = 0f;
         _holdAmp = 0f;
         _pullDir = Vector2.zero;
@@ -698,6 +720,10 @@ public class PetRagdollController : MonoBehaviour
         if (_recovering) { FinishRecovery(true); return; }
         float duration = Mathf.Max(0f, Time.unscaledTime - _startTime);
         float travel = _layout != null ? Vector2.Distance(_layout.PetOrigin, _startPetOrigin) : 0f;
+        // Capture diagnostics before CleanupRagdoll resets the per-drag fields.
+        float grabErrPx = _maxGrabError / Mathf.Max(1e-6f, _worldPerPixel);
+        float armAimDeg = _armAimDeltaDeg;
+        float armElbowDeg = _armElbowDeltaDeg;
         string summary = "上次：" + PetBodyPartUtil.DisplayName(_part) + "（" +
                          PetBodyPartUtil.AsciiName(_part) + " · " + _partBoneLabel + "）· " +
                          duration.ToString("0.0") + "s · 窗口位移 " + Mathf.RoundToInt(travel) + "px";
@@ -738,12 +764,16 @@ public class PetRagdollController : MonoBehaviour
             _recoverDuration = recover;
             float poseDelta = MaxPoseDelta();
             Debug.Log("[RagdollDrag] end " + summary + " exploded=" + _exploded +
-                      " recover=" + recover.ToString("0.00") + "s poseDelta=" + poseDelta.ToString("0.0") + "deg");
+                      " recover=" + recover.ToString("0.00") + "s poseDelta=" + poseDelta.ToString("0.0") +
+                      "deg grabErr=" + grabErrPx.ToString("0.0") + "px armAim=" + armAimDeg.ToString("0.0") +
+                      "deg armElbow=" + armElbowDeg.ToString("0.0") + "deg");
         }
         else
         {
             FinishRecovery(true);
             Debug.Log("[RagdollDrag] end " + summary + " exploded=" + _exploded + " recover=instant");
+            Debug.Log("[RagdollDrag] endDiag grabErr=" + grabErrPx.ToString("0.0") + "px armAim=" +
+                      armAimDeg.ToString("0.0") + "deg armElbow=" + armElbowDeg.ToString("0.0") + "deg");
         }
     }
 
@@ -942,6 +972,7 @@ public class PetRagdollController : MonoBehaviour
             return;
         }
         if (!_active || _recovering) return;
+        if (_cam == null) { Debug.LogWarning("[RagdollDrag] camera lost during drag, aborting"); Abort(); return; }
         _lastCursor = cursorPx;
         if (_hipsRb == null || _grabRb == null) return;
 
@@ -974,6 +1005,14 @@ public class PetRagdollController : MonoBehaviour
         Vector3 travelWorld = new Vector3(dd.x * _worldPerPixel, -dd.y * _worldPerPixel, 0f);
         if (float.IsNaN(travelWorld.x) || float.IsNaN(travelWorld.y)) travelWorld = Vector3.zero;
         _dragTravelWorld += travelWorld;
+        // Keep the kinematic grab anchor on the freshly moved cursor target in the same frame
+        // as the window pan, so the hand does not trail the pointer by a physics step.
+        if (_grabAnchor != null)
+        {
+            Vector3 tNow = ComputeWorldTarget(cursorPx);
+            if (!float.IsNaN(tNow.x) && !float.IsNaN(tNow.y) && !float.IsNaN(tNow.z))
+                _grabAnchor.position = tNow;
+        }
 
         // Pointer travel speed in stage-world units: drives the alternating drag-walk gait.
         float vk = 1f - Mathf.Exp(-dt / 0.06f);
@@ -1051,6 +1090,7 @@ public class PetRagdollController : MonoBehaviour
         Vector3 target = ComputeWorldTarget(_lastCursor);
         Vector3 grabPoint = _grabRb.position + _grabRb.rotation * _grabLocalPoint;
         _lastGrabError = Vector3.Distance(target, grabPoint);
+        if (_lastGrabError > _maxGrabError) _maxGrabError = _lastGrabError;
 
         float gScale = PetRagdollSettings.GravityScale;
         if (gScale > 0.0001f)
@@ -1067,16 +1107,26 @@ public class PetRagdollController : MonoBehaviour
             _hipsRb.AddForce(-g * _totalMass, ForceMode.Force);
         }
 
-        // 1) Grabbed body: mass-scaled spring, acceleration-clamped, applied at its centre of
-        //    mass so light limbs are pulled instead of torqued around their own small inertia.
-        float gk = PetRagdollSettings.GrabSpring;
-        float gc = PetRagdollSettings.GrabDamping;
-        Vector3 grabVel = _grabRb.GetPointVelocity(grabPoint);
-        Vector3 aGrab = (target - grabPoint) * gk - grabVel * gc;
-        float maxGrabAccel = (_part == PetBodyPart.Chest || _part == PetBodyPart.Waist) ? 28f : GrabMaxAccel;
-        aGrab = Vector3.ClampMagnitude(aGrab, maxGrabAccel);
-        _lastGrabAccel = aGrab.magnitude;
-        _grabRb.AddForce(aGrab * _grabRb.mass, ForceMode.Force);
+        // 1) Grabbed body: when the kinematic cursor anchor exists it holds the grabbed point
+        //    directly (position-locked joint, exact follow). The spring below is only the
+        //    fallback for a failed joint.
+        if (_grabAnchorJoint == null)
+        {
+            float gk = PetRagdollSettings.GrabSpring;
+            float gc = PetRagdollSettings.GrabDamping;
+            Vector3 grabVel = _grabRb.GetPointVelocity(grabPoint);
+            Vector3 aGrab = (target - grabPoint) * gk - grabVel * gc;
+            float maxGrabAccel = (_part == PetBodyPart.Chest || _part == PetBodyPart.Waist) ? 28f : GrabMaxAccel;
+            aGrab = Vector3.ClampMagnitude(aGrab, maxGrabAccel);
+            _lastGrabAccel = aGrab.magnitude;
+            _grabRb.AddForce(aGrab * _grabRb.mass, ForceMode.Force);
+        }
+        else
+        {
+            _lastGrabAccel = 0f;
+            if (_grabAnchor != null && (_grabAnchor.position - target).sqrMagnitude > 1e-12f)
+                _grabAnchor.position = target;
+        }
 
         // 2) Root follower: brings the hips to cursor + initial grab offset with critical
         //    damping, so the whole body follows the cursor (and lifts when the cursor lifts).
@@ -1172,10 +1222,10 @@ public class PetRagdollController : MonoBehaviour
             float armBoost = 0f;
             if ((_part == PetBodyPart.LeftArm || _part == PetBodyPart.LeftHand) &&
                 (b.type == HumanBodyBones.LeftUpperArm || b.type == HumanBodyBones.LeftLowerArm))
-                armBoost = _pullAmp;
+                armBoost = _armAim;
             else if ((_part == PetBodyPart.RightArm || _part == PetBodyPart.RightHand) &&
                      (b.type == HumanBodyBones.RightUpperArm || b.type == HumanBodyBones.RightLowerArm))
-                armBoost = _pullAmp;
+                armBoost = _armAim;
             float stiffen = Mathf.Max(Mathf.Max(_walkBlend * 0.62f, bendBoost * 0.70f), armBoost * 0.65f);
             float factor = b.baseDrive * b.grabMul * Mathf.Lerp(b.relaxFactor, 1f, stiffen);
             // The lifted leg must reach its knee-up target quickly even with the user's low
@@ -1287,12 +1337,14 @@ public class PetRagdollController : MonoBehaviour
         // reaches the pointer at normal drag speeds; PullHoldAmp keeps the pose when pausing.
         float sp = Mathf.Sqrt(_stageVel.x * _stageVel.x + _stageVel.y * _stageVel.y);
         float targetAmp = Mathf.Clamp01((speedNorm - 0.04f) / PullFullSpeed);
-        if (_poseUpright && sp > 1e-4f && targetAmp > 0.05f)
+        // Track the drag direction even on slow moves: the grabbed arm aims along it, so
+        // waiting for a faster threshold used to leave the arm stuck in its previous pose.
+        if (_poseUpright && sp > 1e-4f && speedNorm > 0.02f)
         {
             Vector2 d = new Vector2(_stageVel.x, _stageVel.y) / sp;
             _pullDir = _pullDir.sqrMagnitude < 1e-6f
                 ? d : Vector2.Lerp(_pullDir, d, 1f - Mathf.Exp(-dt * 12f)).normalized;
-            _holdAmp = Mathf.Max(targetAmp, PullHoldAmp);
+            if (targetAmp > 0.05f) _holdAmp = Mathf.Max(targetAmp, PullHoldAmp);
         }
         _pullAmp = Mathf.MoveTowards(_pullAmp, _poseUpright ? _holdAmp : 0f, dt * 10f);
 
@@ -1368,59 +1420,71 @@ public class PetRagdollController : MonoBehaviour
             }
         }
 
-        // Grabbed arm reaches toward the drag travel direction: the hand is pinned to the cursor
-        // by the 1:1 window follow, so the arm is aimed along the pointer's current movement
-        // in the screen plane. The shoulder uses its full anatomical arc (outward abduction up
-        // to ~165 deg so the arm can spread out / go overhead; inward adduction only ~35 deg
-        // across the body), the elbow straightens to a slight natural bend, and the root target
-        // is placed so the straight arm reaches the cursor with the body hanging under the hand.
+        // Grabbed arm: the arm reaches toward the DRAG direction in the screen plane (so lifting
+        // the pointer overhead raises the arm over the head, sideways drags spread it out),
+        // clamped to the anatomical shoulder range. The grabbed point itself is hard-locked to
+        // the cursor by the ragdoll anchor, and the root target places the shoulder at
+        // (cursor - armDir * reach): the whole body therefore hangs behind/below the held hand
+        // and the straight arm points at the pointer.
         if (grabLeftArm || grabRightArm)
         {
             _kneeBendDeg = 0f; _hipsDrop = 0f; _hipFlexNow = 0f; _kneeFlexNow = 0f;
-            if (_pullAmp > 0.001f)
-            {
-                Vector2 rest2 = _armRestDir2.sqrMagnitude > 1e-6f ? _armRestDir2.normalized : Vector2.down;
-                float restAng = Mathf.Atan2(rest2.x, -rest2.y) * Mathf.Rad2Deg;
-                float wantAng = Mathf.Atan2(_pullDir.x, -_pullDir.y) * Mathf.Rad2Deg;
-                // Positive screen-plane rotation swings a hanging arm toward screen-right, so
-                // the right arm abducts with + and the left arm with -.
-                float delta = Mathf.DeltaAngle(restAng, wantAng);
-                float minDelta = grabLeftArm ? -GrabArmAbductMaxDeg : -GrabArmAdductMaxDeg;
-                float maxDelta = grabLeftArm ? GrabArmAdductMaxDeg : GrabArmAbductMaxDeg;
-                delta = Mathf.Clamp(delta, minDelta, maxDelta);
-                // Normalise against the pause-hold amplitude so a held reach keeps the full
-                // anatomical angle instead of stopping at 85% of it.
-                float aimK = Mathf.Clamp01(_pullAmp / PullHoldAmp);
-                float relDeg = delta * aimK;
-                HumanBodyBones upArm = grabLeftArm ? HumanBodyBones.LeftUpperArm : HumanBodyBones.RightUpperArm;
-                // Screen-plane only (no _lateralAxis depth twist): +angle reaches right,
-                // +_leanRoll cancels the pelvis roll so the arm lands on the drag direction.
-                SetJointWorldDelta(upArm, Quaternion.AngleAxis(relDeg + _leanRoll, _leanAxis));
+            _armAim = Mathf.MoveTowards(_armAim, _poseUpright ? 1f : 0f, dt * 5f);
+            Vector2 restDir2 = _armRestDir2.sqrMagnitude > 1e-6f ? _armRestDir2.normalized : Vector2.down;
+            Vector2 dir2 = _pullDir.sqrMagnitude > 1e-6f ? _pullDir.normalized : restDir2;
+            float wantAng = Mathf.Atan2(dir2.x, -dir2.y) * Mathf.Rad2Deg;
+            float restAng = _armRestAng;
+            // Angle of the drag direction relative to the resting arm direction (0 = hanging
+            // down, + = toward screen right, +-180 = straight overhead).
+            float delta = Mathf.DeltaAngle(restAng, wantAng);
+            // Anatomical shoulder range relative to the resting direction: outward abduction up
+            // to 165 deg (spread / overhead), inward adduction only 35 deg across the body.
+            // The left arm mirrors the right. Choose the NEAREST reachable direction on the
+            // circle, so an up-right drag with the left hand lands overhead on the arm's own
+            // side instead of folding across the body.
+            float minDelta = grabLeftArm ? -GrabArmAbductMaxDeg : -GrabArmAdductMaxDeg;
+            float maxDelta = grabLeftArm ? GrabArmAdductMaxDeg : GrabArmAbductMaxDeg;
+            delta = ClampNearestArc(delta, minDelta, maxDelta);
 
-                // Elbow: straighten toward a slight natural bend so the arm actually reaches
-                // along the aim (the snapshot Idle pose may carry a bent elbow), clamped to the
-                // same anatomical room the elbow joint limit uses.
-                float flexDelta = Mathf.Clamp(GrabArmElbowRestDeg - _grabArmElbowFlex0,
-                                              -(140f - _grabArmElbowFlex0), _grabArmElbowFlex0 + 12f) * aimK;
-                HumanBodyBones lowArm = grabLeftArm ? HumanBodyBones.LeftLowerArm : HumanBodyBones.RightLowerArm;
-                SetJointWorldDelta(lowArm, Quaternion.AngleAxis(-flexDelta, _lateralAxis));
-                _armAimDeltaDeg = relDeg;
-                _armElbowDeltaDeg = flexDelta;
+            // Smooth the swing; 480 deg/s keeps a hand flick responsive while the transition
+            // around the shoulder arc still reads as a natural raise instead of a snap.
+            _armAimAng = Mathf.MoveTowardsAngle(_armAimAng, delta, dt * 480f);
+            float aimK = _armAim;
+            float relDeg = _armAimAng * aimK;
 
-                // Root trail: shoulder target = cursor - armDir * armLen, i.e. rootOffset0 plus
-                // (armVec0 - armDir * armLen). The body therefore hangs directly beneath the held
-                // hand with the arm fully extended toward the pointer, so overhead and sideways
-                // reaches no longer fold or clamp the arm.
-                float rad = (restAng + delta) * Mathf.Deg2Rad;
-                Vector2 armDir = new Vector2(Mathf.Sin(rad), -Mathf.Cos(rad));
-                Vector2 trail = (_armVec0_2 - armDir * _armLen2) * aimK;
-                _rootOffsetReachNow = _rootOffset0 + new Vector3(trail.x, trail.y, 0f);
-            }
-            else
-            {
-                _armAimDeltaDeg = 0f;
-                _armElbowDeltaDeg = 0f;
-            }
+            HumanBodyBones upArm = grabLeftArm ? HumanBodyBones.LeftUpperArm : HumanBodyBones.RightUpperArm;
+            // Screen-plane rotation about the view/forward axis; +relDeg swings a hanging arm
+            // toward screen right (SetJointWorldDelta's inverse convention), and +_leanRoll
+            // cancels the pelvis lean so the world-space arm direction matches the drag dir.
+            SetJointWorldDelta(upArm, Quaternion.AngleAxis(relDeg + _leanRoll, _leanAxis));
+
+            // Elbow: straighten toward a slight natural bend so the arm actually reaches along
+            // the aim (the snapshot pose may carry a bent elbow), clamped to the elbow's own
+            // anatomical limit room.
+            float flexDelta = Mathf.Clamp(GrabArmElbowRestDeg - _grabArmElbowFlex0,
+                                          -(140f - _grabArmElbowFlex0), _grabArmElbowFlex0 + 12f) * aimK;
+            HumanBodyBones lowArm = grabLeftArm ? HumanBodyBones.LeftLowerArm : HumanBodyBones.RightLowerArm;
+            SetJointWorldDelta(lowArm, Quaternion.AngleAxis(-flexDelta, _lateralAxis));
+            _armAimDeltaDeg = relDeg;
+            _armElbowDeltaDeg = flexDelta;
+
+            // Root trail: shoulder target = cursor - armDir * reach, i.e.
+            // rootOffset = (hips0 - shoulder0) - armDir * reach. The body therefore hangs
+            // behind the held hand along the drag direction with the arm fully extended.
+            float rad = (restAng + relDeg) * Mathf.Deg2Rad;
+            Vector2 armDir2 = new Vector2(Mathf.Sin(rad), -Mathf.Cos(rad));
+            Vector3 camR = _cam != null ? _cam.transform.right : Vector3.right;
+            Vector3 camU = _cam != null ? _cam.transform.up : Vector3.up;
+            Vector3 armDirW = camR * armDir2.x + camU * armDir2.y;
+            Vector3 reachOff = _rootOffset0 + _armShoulderToGrabW - armDirW * _armReach;
+            _rootOffsetReachNow = Vector3.LerpUnclamped(_rootOffset0, reachOff, aimK);
+        }
+        else
+        {
+            _armAim = 0f;
+            _armAimAng = 0f;
+            _armAimDeltaDeg = 0f;
+            _armElbowDeltaDeg = 0f;
         }
 
         // Leg-lift bend: the grabbed leg raises its knee FORWARD and folds the shin inside the
@@ -1485,10 +1549,15 @@ public class PetRagdollController : MonoBehaviour
             _hipsDrop = 0f;
             _hipFlexNow = 0f;
             _kneeFlexNow = 0f;
-            // Torso grab: small trailing offset + slight lift; limbs hang naturally.
-            Vector3 trailTorso = new Vector3(-_pullDir.x, -_pullDir.y, 0f) * (unit * 0.06f * _pullAmp)
-                               + Vector3.up * (unit * 0.05f * _pullAmp);
-            _rootOffsetReachNow = _rootOffset0 + trailTorso;
+            // Torso grab: small trailing offset + slight lift; limbs hang naturally. Arm grabs
+            // keep the reach offset computed above (writing the torso trail here used to wipe
+            // it out every step, so the body never moved under the raised hand).
+            if (!grabLeftArm && !grabRightArm)
+            {
+                Vector3 trailTorso = new Vector3(-_pullDir.x, -_pullDir.y, 0f) * (unit * 0.06f * _pullAmp)
+                                   + Vector3.up * (unit * 0.05f * _pullAmp);
+                _rootOffsetReachNow = _rootOffset0 + trailTorso;
+            }
         }
 
         // Head and eyes stay level facing the screen: cancel the pelvis roll and torso pitch
@@ -1528,6 +1597,25 @@ public class PetRagdollController : MonoBehaviour
     private static Vector2 Screen2(Vector3 v, Vector3 camRight, Vector3 camUp)
     {
         return new Vector2(Vector3.Dot(v, camRight), Vector3.Dot(v, camUp));
+    }
+
+    /// <summary>Clamp an angle (degrees, already wrapped to [-180,180]) into the angular
+    /// interval [lo, hi] using circular distance, so the +-180 seam is transparent.</summary>
+    private static float ClampNearestArc(float a, float lo, float hi)
+    {
+        if (a < lo)
+        {
+            float a2 = a + 360f;
+            if (a2 <= hi) return a2;
+            return (a2 - hi < lo - a) ? hi : lo;
+        }
+        if (a > hi)
+        {
+            float a2 = a - 360f;
+            if (a2 >= lo) return a2;
+            return (a - hi < lo - a2) ? hi : lo;
+        }
+        return a;
     }
 
     private void SetJointWorldDelta(HumanBodyBones type, Quaternion worldDelta)
@@ -2051,8 +2139,9 @@ public class PetRagdollController : MonoBehaviour
         _rootOffset = _hipsRb.position - target0;
         _rootOffset0 = _rootOffset;
         _rootOffsetReachNow = _rootOffset0;
-        // Screen-plane shoulder geometry for the grabbed arm: lets the hips trail opposite the
-        // drag so the arm reaches toward the pointer without a depth/overhead twist.
+        AttachGrabAnchor(target0);
+        // Screen-plane shoulder geometry for the grabbed arm: lets the body hang behind the
+        // held hand with the straight arm pointing along the drag direction.
         bool armGrabPre = part == PetBodyPart.LeftArm || part == PetBodyPart.LeftHand ||
                           part == PetBodyPart.RightArm || part == PetBodyPart.RightHand;
         Vector3 camR = _cam != null ? _cam.transform.right : Vector3.right;
@@ -2064,33 +2153,81 @@ public class PetRagdollController : MonoBehaviour
             var laT = _rig.GetBoneTransform(leftArmPre ? HumanBodyBones.LeftLowerArm : HumanBodyBones.RightLowerArm);
             if (uaT != null && laT != null)
             {
-                Vector2 d2 = Screen2(laT.position - uaT.position, camR, camU);
-                if (d2.sqrMagnitude > 1e-8f) _armRestDir2 = d2.normalized;
-                Vector3 grabPt = _grabRb != null ? _grabRb.worldCenterOfMass : laT.position;
-                _armVec0_2 = Screen2(grabPt - uaT.position, camR, camU);
-                _armLen2 = Mathf.Max(0.05f, _armVec0_2.magnitude);
+                Vector3 grabW = _grabRb.transform.TransformPoint(_grabLocalPoint);
+                Vector3 shToGrab = grabW - uaT.position;
+                _armShoulderToGrabW = shToGrab;
+                Vector2 d2 = Screen2(shToGrab, camR, camU);
+                _armRestDir2 = d2.sqrMagnitude > 1e-8f ? d2.normalized : Vector2.down;
+                _armRestAng = Mathf.Atan2(_armRestDir2.x, -_armRestDir2.y) * Mathf.Rad2Deg;
+                // Full straight chain length shoulder -> grabbed point. Using the bent snapshot
+                // distance instead would cap the reach far below a real arm's extension.
+                bool gripUpper = _grabRb == null || _grabRb.gameObject == uaT.gameObject;
+                float upperLen = Vector3.Distance(uaT.position, laT.position);
+                float lowerLen = Vector3.Distance(laT.position, grabW);
+                _armReach = Mathf.Max(0.03f, gripUpper ? Vector3.Distance(uaT.position, grabW) : upperLen + lowerLen);
                 _grabArmElbowFlex0 = Mathf.Clamp(ElbowFlexAngle(leftArmPre), 0f, 140f);
             }
             else
             {
                 _armRestDir2 = Vector2.down;
-                _armLen2 = _ruler * 0.55f;
-                _armVec0_2 = new Vector2(0f, -_armLen2);
+                _armRestAng = 0f;
+                _armReach = _ruler * 0.55f;
+                _armShoulderToGrabW = new Vector3(0f, -_armReach, 0f);
                 _grabArmElbowFlex0 = 0f;
             }
         }
         else
         {
             _armRestDir2 = Vector2.down;
-            _armLen2 = 0f;
-            _armVec0_2 = Vector2.zero;
+            _armRestAng = 0f;
+            _armReach = 0f;
+            _armShoulderToGrabW = Vector3.zero;
             _grabArmElbowFlex0 = 0f;
         }
         _rootTargetRot = _hipsRb.rotation;
         _desiredHipsRot = _rootTargetRot;
         _startHipsPos = _hipsRb.position;
         _lastGrabError = 0f;
+        _maxGrabError = 0f;
         return true;
+    }
+
+    /// <summary>
+    /// Kinematic anchor + locked ConfigurableJoint: holds the grabbed surface point on
+    /// <see cref="_grabRb"/> at the cursor world target with solver precision. A spring could
+    /// be pulled several pixels off the cursor by the limb's own anatomical joint drives, which
+    /// reads as the hand slightly missing the pointer.
+    /// </summary>
+    private void AttachGrabAnchor(Vector3 worldTarget)
+    {
+        if (_grabRb == null) return;
+        var go = new GameObject("RagGrabAnchor");
+        _tempObjects.Add(go);
+        go.transform.position = worldTarget;
+        var ab = go.AddComponent<Rigidbody>();
+        ab.isKinematic = true;
+        ab.useGravity = false;
+        ab.interpolation = RigidbodyInterpolation.None;
+        _grabAnchor = ab;
+        var j = go.AddComponent<ConfigurableJoint>();
+        _tempComponents.Add(j);
+        j.connectedBody = _grabRb;
+        j.autoConfigureConnectedAnchor = false;
+        // The anchor body sits exactly on the target; the connected anchor is the grabbed
+        // point in the grabbed bone's local frame. Position locked, rotation free so the limb
+        // can still pivot naturally around the held point.
+        j.anchor = Vector3.zero;
+        j.connectedAnchor = _grabLocalPoint;
+        j.xMotion = ConfigurableJointMotion.Locked;
+        j.yMotion = ConfigurableJointMotion.Locked;
+        j.zMotion = ConfigurableJointMotion.Locked;
+        j.angularXMotion = ConfigurableJointMotion.Free;
+        j.angularYMotion = ConfigurableJointMotion.Free;
+        j.angularZMotion = ConfigurableJointMotion.Free;
+        j.enableCollision = false;
+        j.enablePreprocessing = false;
+        j.projectionMode = JointProjectionMode.None;
+        _grabAnchorJoint = j;
     }
 
     /// <summary>
@@ -2229,7 +2366,7 @@ public class PetRagdollController : MonoBehaviour
         rb.useGravity = false;
         rb.drag = 0.4f;
         rb.angularDrag = 5f;
-        rb.interpolation = RigidbodyInterpolation.None;
+        rb.interpolation = RigidbodyInterpolation.Interpolate;
         rb.collisionDetectionMode = CollisionDetectionMode.Discrete;
         // The pelvis must never be spun by joint reactions inside a physics step: without a real
         // constraint the joint solver could rotate it tens of degrees per step and rendering
@@ -2376,6 +2513,15 @@ public class PetRagdollController : MonoBehaviour
 
     private void CleanupRagdoll(bool immediate = true)
     {
+        // Detach the cursor anchor first so the grabbed body can be destroyed without leaving
+        // a joint pointing at a dead Rigidbody.
+        if (_grabAnchorJoint != null)
+        {
+            _grabAnchorJoint.connectedBody = null;
+            if (immediate) DestroyImmediate(_grabAnchorJoint); else Destroy(_grabAnchorJoint);
+            _grabAnchorJoint = null;
+        }
+        _grabAnchor = null;
         // Destroy joints synchronously before their rigidbodies, otherwise Unity defers the
         // rigidbody removal, refuses it while the joint exists and leaves orphan rigidbodies.
         for (int i = 0; i < _bodies.Count; i++)
@@ -2437,11 +2583,17 @@ public class PetRagdollController : MonoBehaviour
         _rootOffset0 = Vector3.zero;
         _rootOffsetReachNow = Vector3.zero;
         _armRestDir2 = Vector2.down;
-        _armVec0_2 = Vector2.zero;
-        _armLen2 = 0f;
+        _armRestAng = 0f;
+        _armReach = 0f;
+        _armShoulderToGrabW = Vector3.zero;
+        _armAim = 0f;
+        _armAimAng = 0f;
         _grabArmElbowFlex0 = 0f;
         _armAimDeltaDeg = 0f;
         _armElbowDeltaDeg = 0f;
+        _maxGrabError = 0f;
+        _grabAnchor = null;
+        _grabAnchorJoint = null;
         _pullAmp = 0f;
         _holdAmp = 0f;
         _pullDir = Vector2.zero;

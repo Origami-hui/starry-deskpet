@@ -91,13 +91,20 @@ public class PetBodyDragHandle : MonoBehaviour, IBeginDragHandler, IDragHandler,
 
         RefreshRig();
 
+        // While the edge-cling clip plays, the visible part of the avatar can be only a narrow
+        // sliver (the 180 px overhang pushes most of the silhouette past the screen edge).
+        // Click-through has already restricted the click to the visible catch area around the
+        // silhouette, so accept it as a normal window drag without requiring a skeleton bone
+        // hit; AvatarHideHandler then cancels the hide on this new drag.
+        bool edgeCatch = AvatarHideHandler.IsEdgeCatching;
+
         // P0 active-ragdoll path. Try the OS cursor first (the EventSystem position can lag on
         // transparent pixels), then the event position as a fallback. If the ragdoll refuses
         // (non-humanoid etc.) the original whole-window carry below still runs unchanged.
         bool ragdollStarted = false;
         Camera cam = Camera.main;
         if (cam == null) cam = FindObjectOfType<Camera>();
-        if (PetRagdollSettings.Enabled && rig != null && cam != null)
+        if (PetRagdollSettings.Enabled && rig != null && cam != null && !edgeCatch)
         {
             Vector2 cursorPx = AvatarMouseTracking.ScreenCursor(cam);
             PetBodyPart part;
@@ -134,7 +141,7 @@ public class PetBodyDragHandle : MonoBehaviour, IBeginDragHandler, IDragHandler,
                 }
             }
         }
-        if (!ragdollStarted && !OnPet(eventData.position)) return;
+        if (!ragdollStarted && !edgeCatch && !OnPet(eventData.position)) return;
 
         lastCursor = win.cursorPosition;
 

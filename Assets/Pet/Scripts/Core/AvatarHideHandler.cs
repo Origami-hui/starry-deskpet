@@ -33,6 +33,14 @@ public class AvatarHideHandler : MonoBehaviour
     // so sub-pixel bound jitter cannot make the character tremble.
     private const float EdgeAlignDeadbandPx = 1.0f;
 
+    // While the cling clip plays, most of the character hangs past the screen edge (the fixed
+    // 180 px overhang leaves only a narrow sliver visible). Skeleton-capsule hit testing misses
+    // clicks on that sliver far too often, so the visible strip gets a small grab tolerance
+    // around the silhouette - enough to reliably start a drag that cancels the hide, still far
+    // narrower than the host window so the desktop stays clickable.
+    private const float EdgeCatchPadPx = 48f;
+    private static AvatarHideHandler instance;
+
     // How far (desktop px) the pet has to be carried AWAY from the edge during a drag before
     // the edge catch arms itself. A drag that starts inside the trigger zone (pet restored
     // from the tray, or launched at a saved edge position) must not re-cling until the user
@@ -85,6 +93,7 @@ public class AvatarHideHandler : MonoBehaviour
 
     void Start()
     {
+        instance = this;
         // This component is injected onto the model by VRMLoader AFTER PetHUD.Start has
         // already called ApplyAlign(config.edgeAlignOffsetPx), so that call missed this
         // instance and the saved fine-tune stayed at the template's 0. Pull it here too.
@@ -102,6 +111,7 @@ public class AvatarHideHandler : MonoBehaviour
 
     void OnDisable()
     {
+        if (instance == this) instance = null;
         PetVisibility.Shown -= OnPetShown;
         ClearHideFlags();
         side = Side.None;
@@ -508,6 +518,30 @@ public class AvatarHideHandler : MonoBehaviour
     /// border and must not become the saved resting spot.
     /// </summary>
     public bool IsEdgeBusy { get { return side != Side.None; } }
+
+    /// <summary>True while any live edge-hide sequence is playing its cling clip.</summary>
+    public static bool IsEdgeCatching { get { return instance != null && instance.side != Side.None; } }
+
+    /// <summary>
+    /// Desktop point (Win32 pixels, Y down) inside the visible grab tolerance around the
+    /// clinging character. Used by click-through and the drag handle so the user can always
+    /// interrupt the hide by grabbing the visible part of the pet, even when the skeleton
+    /// capsules are entirely outside the screen because of the overhang.
+    /// </summary>
+    public static bool IsOverVisibleCatchArea(float desktopX, float desktopY)
+    {
+        var h = instance;
+        if (h == null || h.side == Side.None) return false;
+        var layout = PetWindowLayout.Instance;
+        if (layout == null) return false;
+
+        Rect r;
+        if (!layout.TryGetPetDesktopRect(out r))
+            r = new Rect(layout.PetOrigin.x, layout.PetOrigin.y, layout.PetSize.x, layout.PetSize.y);
+        r = new Rect(r.xMin - EdgeCatchPadPx, r.yMin - EdgeCatchPadPx,
+                     r.width + EdgeCatchPadPx * 2f, r.height + EdgeCatchPadPx * 2f);
+        return r.Contains(new Vector2(desktopX, desktopY));
+    }
 
     /// <summary>
     /// Applies the saved fine-tune offset. Positive pushes towards the active edge, negative

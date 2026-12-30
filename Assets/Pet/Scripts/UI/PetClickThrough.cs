@@ -335,6 +335,16 @@ public class PetClickThrough : MonoBehaviour
         // hit-test mid-drag would hand the button release to the desktop.
         if (PetBodyDragHandle.IsDragActive) return true;
 
+        // During an edge-cling animation most of the avatar hangs off-screen, so the skeleton
+        // hit test can miss the narrow visible sliver. Keep the small visible catch area live
+        // so a click there can start the drag that cancels the hide.
+        if (AvatarHideHandler.IsEdgeCatching)
+        {
+            WinApi.POINT p;
+            if (WinApi.GetCursorPos(out p) && AvatarHideHandler.IsOverVisibleCatchArea(p.x, p.y))
+                return true;
+        }
+
         if (win == null) win = PetWindowBootstrap.Controller;
         if (win == null) win = FindObjectOfType<UniWindowController>();
         if (win == null) return true;      // no geometry knowledge: never fall through

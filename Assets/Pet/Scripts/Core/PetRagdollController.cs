@@ -761,13 +761,22 @@ public class PetRagdollController : MonoBehaviour
     }
 
     /// <summary>Release cancelled during the pre-physics rise: the Animator stayed enabled the
-    /// whole time, so simply drop ownership and let the normal Idle/edge-cling logic resume.</summary>
+    /// whole time, so drop ownership and let the normal Idle/edge-cling logic resume. Explicitly
+    /// restore the Idle state so a quick release (or a model swap) cannot leave the rig stuck
+    /// under the rise's suppressed drag state until the next drag happens to reset it.</summary>
     private void CancelRise()
     {
         _rising = false;
+        var rig = _riseRig;
         _riseRig = null;
         _riseGrabBone = null;
         if (activeInstance == this) activeInstance = null;
+        if (rig != null)
+        {
+            var ac = rig.GetComponent<AvatarAnimatorController>();
+            if (ac == null) ac = FindObjectOfType<AvatarAnimatorController>();
+            if (ac != null) ac.ReturnToIdleAfterRagdoll();
+        }
     }
 
     void OnDestroy()

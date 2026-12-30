@@ -335,6 +335,17 @@ public class VRMLoader : MonoBehaviour
                   " same=" + (loadedModel != null && loadedModel == componentTemplatePrefab) +
                   " mainModel='" + (mainModel != null ? mainModel.name : "null") + "'" +
                   " modelChildrenbefore=[" + ChildNames(customModelOutput) + "]");
+        // A model switch can happen while a ragdoll drag / post-drag blend is still in flight.
+        // End it BEFORE Destroy()ing the old rig: otherwise the static activeInstance can stay
+        // pointing at a dying controller (or be aborted mid-cleanup), leaving
+        // PetRagdollController.Active true, AvatarAnimatorController frozen and the pet stuck
+        // in a mid-air pose until the next drag happens to reset it.
+        var dragHandle = FindObjectOfType<PetBodyDragHandle>();
+        if (dragHandle != null && (PetBodyDragHandle.IsDragActive || PetRagdollController.Active))
+            dragHandle.CancelDrag();
+        if (PetRagdollController.ActiveInstance != null)
+            PetRagdollController.ActiveInstance.Abort();
+
         DisableMainModel();
         ClearPreviousCustomModel();
 
@@ -409,6 +420,16 @@ public class VRMLoader : MonoBehaviour
         StartCoroutine(DelayedRefreshStats());
 
 
+        // Re-measure the camera from the new avatar's own renderers. The old model's Destroy is
+        // deferred to end of frame, so without this the renderer cache / measured height can
+        // belong to the previous avatar and shrink the pet when the settings panel closes.
+        var layout = PetWindowLayout.Instance;
+        if (layout != null)
+        {
+            layout.ResetPoseForRagdoll();
+            layout.InvalidateModelBounds();
+        }
+
         StartCoroutine(ReleaseRamAndUnloadAssetsCo());
         SettingsHandlerUtility.ReloadAllSettingsHandlers();
     }
@@ -480,6 +501,8 @@ public class VRMLoader : MonoBehaviour
         InjectBakedModelComponents(mainModel);
         PetVisualTweaks.SetTarget(mainModel.transform.parent != null ? mainModel.transform.parent : mainModel.transform);
         PetVisualTweaks.Reapply(); // freshly activated model materials need the current brightness
+        var layout = PetWindowLayout.Instance;
+        if (layout != null) layout.InvalidateModelBounds();
     }
 
     /// <summary>

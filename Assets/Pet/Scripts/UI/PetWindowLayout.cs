@@ -165,6 +165,12 @@ public class PetWindowLayout : MonoBehaviour
     private Transform measuredModel;
     private Vector3 bboxOffset;      // bounds.center - model.position, measured once
     private bool bboxMeasured;
+    // Renderer cache is scoped to the model it was collected for. On a model swap the old
+    // GameObject is Destroy()'d (deferred to end of frame) while the new one is already live,
+    // so a time-only cache can measure the dying avatar - or nothing at all - and lock ortho
+    // at baseOrtho / the old avatar's height, shrinking the character when the panel closes.
+    private Transform petRendererRoot;
+    private float boundsRetryUntil;
     private static readonly bool DebugView = PetLaunchArgs.Has("-viewdiag");
     private float nextViewLog;
 
@@ -219,6 +225,24 @@ public class PetWindowLayout : MonoBehaviour
     {
         get { return poseOffsetTarget; }
         set { poseOffsetTarget = value; }
+    }
+
+    /// <summary>
+    /// Called by VRMLoader right after a model swap (or restoring the baked model). Forces the
+    /// next ApplyView to measure the NEW avatar's height and bounds from its own renderers,
+    /// instead of reusing a cached renderer list / measured height from the previous avatar.
+    /// </summary>
+    public void InvalidateModelBounds()
+    {
+        measuredModel = null;
+        modelUnits = 0f;
+        bboxMeasured = false;
+        bboxOffset = Vector3.zero;
+        petRendererRefreshAt = 0f;
+        petRendererRoot = null;
+        petRenderers.Clear();
+        boundsRetryUntil = 0f;
+        if (configured) ApplyView();
     }
 
     /// <summary>
@@ -636,6 +660,14 @@ public class PetWindowLayout : MonoBehaviour
 
         // Only runs while a pose offset is easing towards its target (a few hundred ms).
         StepPoseOffset();
+        // A freshly imported VRM may not have evaluated its skinned mesh bounds on the very
+        // first frame. Retry the measurement for a short window instead of leaving ortho at
+        // baseOrtho (which visibly shrank the character when the settings panel closed).
+        if (boundsRetryUntil > 0f)
+        {
+            if (Time.unscaledTime >= boundsRetryUntil) boundsRetryUntil = 0f;
+            else ApplyView();
+        }
         if (Time.unscaledTime >= screenCheckAt)
         {
             screenCheckAt = Time.unscaledTime + 2f;
@@ -1139,8 +1171,17 @@ public class PetWindowLayout : MonoBehaviour
             measuredModel = model;
             modelUnits = 0f;
             bboxMeasured = false;
+            petRendererRefreshAt = 0f;
+            petRendererRoot = null;
+            petRenderers.Clear();
         }
-        if (model != null && modelUnits <= 0.01f) modelUnits = MeasureModelHeight();
+        if (model != null && modelUnits <= 0.01f)
+        {
+            modelUnits = MeasureModelHeight(model);
+            // Do not settle for baseOrtho when the new avatar's skinned bounds were not ready
+            // yet: keep retrying each frame for up to 2 s so the character keeps its size.
+            boundsRetryUntil = modelUnits > 0.01f ? 0f : Time.unscaledTime + 2f;
+        }
         float ortho = baseOrtho;
         if (modelUnits > 0.01f)
             ortho = modelUnits * ch / (2f * Mathf.Max(1f, petSize.y) * CharacterFill);
@@ -1163,7 +1204,7 @@ public class PetWindowLayout : MonoBehaviour
             if (!bboxMeasured)
             {
                 Bounds first;
-                if (TryGetPetBounds(out first))
+                if (TryGetPetBounds(out first, model))
                 {
                     bboxOffset = first.center - model.position;
                     bboxMeasured = true;
@@ -1579,6 +1620,20 @@ public class PetWindowLayout : MonoBehaviour
         // the layout would treat the model as missing, drop the measured height and fall back to
         // baseOrtho - which shrank and un-centred the character for the whole drag.
         bool allowRagdollDisabled = PetRagdollController.Active;
+        // During a model swap the outgoing avatar's Destroy is deferred to end of frame, so
+        // both rigs can still be active on the Model layer. Ask VRMLoader which avatar is the
+        // current one first, otherwise FindObjectsOfType can pick the dying avatar and lock the
+        // camera height / bounds offset to the wrong model.
+        var loader = FindObjectOfType<VRMLoader>();
+        var selected = loader != null ? loader.GetCurrentModel() : null;
+        if (selected != null)
+        {
+            var preferred = selected.GetComponentInChildren<Animator>(true);
+            if (preferred != null && preferred.isHuman &&
+                (preferred.isActiveAndEnabled ||
+                 (allowRagdollDisabled && preferred.enabled == false && preferred.gameObject.activeInHierarchy)))
+                return preferred;
+        }
         foreach (var a in FindObjectsOfType<Animator>())
         {
             if (a == null || !a.isHuman) continue;
@@ -1601,7 +1656,7 @@ public class PetWindowLayout : MonoBehaviour
     private float petRendererRefreshAt;
     private static readonly Vector3[] boundsBuffer = new Vector3[8];
 
-    private void RefreshPetRenderers()
+    private void RefreshPetRenderers(Transform modelRoot)
     {
         petRenderers.Clear();
         int mask = LayerMask.GetMask("Model");
@@ -1610,17 +1665,21 @@ public class PetWindowLayout : MonoBehaviour
         {
             if (r == null || !r.enabled || !r.gameObject.activeInHierarchy) continue;
             if (((1 << r.gameObject.layer) & mask) == 0) continue;
+            // When measuring a specific avatar exclude any previous model still pending Destroy.
+            if (modelRoot != null && !r.transform.IsChildOf(modelRoot)) continue;
             petRenderers.Add(r);
         }
     }
 
-    private bool TryGetPetBounds(out Bounds bounds)
+    private bool TryGetPetBounds(out Bounds bounds, Transform modelRoot = null)
     {
         bounds = default(Bounds);
-        if (Time.unscaledTime >= petRendererRefreshAt)
+        if (Time.unscaledTime >= petRendererRefreshAt ||
+            (modelRoot != null && petRendererRoot != modelRoot))
         {
             petRendererRefreshAt = Time.unscaledTime + 1f;
-            RefreshPetRenderers();
+            petRendererRoot = modelRoot;
+            RefreshPetRenderers(modelRoot);
         }
         bool any = false;
         for (int i = 0; i < petRenderers.Count; i++)
@@ -1634,10 +1693,10 @@ public class PetWindowLayout : MonoBehaviour
     }
 
     /// <summary>World-space height of the character, measured once after the model appears.</summary>
-    private float MeasureModelHeight()
+    private float MeasureModelHeight(Transform modelRoot)
     {
         Bounds b;
-        if (!TryGetPetBounds(out b)) return 0f;
+        if (!TryGetPetBounds(out b, modelRoot)) return 0f;
         float h = b.size.y;
         // A bind-pose bounds can be absurd (a stray mesh at 100x); only trust a plausible range.
         return h > 0.05f && h < 100f ? h : 0f;

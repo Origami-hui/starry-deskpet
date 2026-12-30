@@ -143,6 +143,7 @@ public class PetSettingsPanel : MonoBehaviour
 
     void OnDestroy()
     {
+        FlushLiveSave();
         if (DevClipPlayer.Instance != null)
             DevClipPlayer.Instance.StateChanged -= RefreshDevClipButtons;
         if (boundWeChatHost != null) boundWeChatHost.Changed -= RefreshWeChatState;
@@ -280,8 +281,9 @@ public class PetSettingsPanel : MonoBehaviour
         deepThinkingToggle = PetUIFactory.Toggle(thinkWrap, cfg.deepThinking, on =>
         {
             config.deepThinking = on;
+            CommitLive(true);
         });
-        HintOn(thinkWrap, "开启后回复前先进行推理，响应更慢但更准确；保存设置后生效。");
+        HintOn(thinkWrap, "开启后回复前先进行推理，响应更慢但更准确；改动立即生效。");
 
         // 情绪动作：回复带情绪时按情绪播放对应身体动作（Humanoid bundle）。
         bool motionOn = cfg.interaction == null || cfg.interaction.emotionMotion;
@@ -294,6 +296,7 @@ public class PetSettingsPanel : MonoBehaviour
         {
             if (config.interaction == null) config.interaction = new InteractionConfig();
             config.interaction.emotionMotion = on;
+            CommitLive(true);
         });
         HintOn(motionWrap, "开启后根据回复情绪播放对应动作；关闭后仅显示面部表情。");
 
@@ -322,6 +325,7 @@ public class PetSettingsPanel : MonoBehaviour
         voiceToggle = PetUIFactory.Toggle(toggleWrap, cfg.enableVoice, on =>
         {
             config.enableVoice = on;
+            CommitLive(true);
         });
 
         var voiceRow = Line(cardAsr, "语音热键");
@@ -355,6 +359,12 @@ public class PetSettingsPanel : MonoBehaviour
         // 火山「流式语音识别 2.0」只认 API Key（控制台 → 语音技术 → API Key 管理）。
         asrApiField = InputLine(cardAsr, "识别 API Key", "流式语音识别 2.0 的 API Key", true);
         PetSecretInput.Attach(asrApiField);
+        asrApiField.onEndEdit.AddListener(s =>
+        {
+            if (config.asr == null) config.asr = new AsrConfig();
+            config.asr.apiKey = (s ?? "").Trim();
+            CommitLive(true);
+        });
 
         // Which engine actually answered the last clip. This is the answer to "did it really
         // go to the cloud?" — the transcript alone cannot tell cloud from whisper.
@@ -410,6 +420,17 @@ public class PetSettingsPanel : MonoBehaviour
         PetSecretInput.Attach(ttsFieldA);
         PetSecretInput.Attach(ttsFieldB);
         PetSecretInput.Attach(ttsFieldC);
+        // Commit credentials/voice as soon as the user finishes editing a field, no 保存设置 needed.
+        foreach (var field in new[] { ttsFieldA, ttsFieldB, ttsFieldC })
+        {
+            field.onEndEdit.AddListener(_ =>
+            {
+                if (config.tts == null) config.tts = new TTSConfig();
+                SaveTtsFields(string.IsNullOrEmpty(config.tts.provider) || config.tts.provider == "off"
+                    ? "volcengine" : config.tts.provider);
+                CommitLive(true);
+            });
+        }
 
         // 情感语气与语速保持代码里的默认设定，不再在面板里提供切换行。
         RefreshTtsFields();
@@ -486,6 +507,7 @@ public class PetSettingsPanel : MonoBehaviour
         {
             config.sfxEnabled = on;
             PetAudio.Enabled = on;      // immediate, no need to press 保存
+            CommitLive(true);
         });
 
         // Cursor-proximity hand reach (PetReachIK). Head/eye tracking stays on either way.
@@ -499,8 +521,9 @@ public class PetSettingsPanel : MonoBehaviour
             {
                 if (config.interaction == null) config.interaction = new InteractionConfig();
                 config.interaction.handTracking = on;
+                CommitLive(true);
             });
-        HintOn(handWrap, "开启后鼠标靠近胸口时桌宠会伸手跟随；关闭后不伸手（头部与眼神跟随不受影响）。保存设置后生效。");
+        HintOn(handWrap, "开启后鼠标靠近胸口时桌宠会伸手跟随；关闭后不伸手（头部与眼神跟随不受影响）。改动立即生效。");
 
         // Fullscreen apps (games, fullscreen video): the desktop-sized topmost transparent
         // window costs ~45% of a laptop GPU and blocks the game's fast presentation path, so
@@ -514,6 +537,7 @@ public class PetSettingsPanel : MonoBehaviour
         {
             config.HideOnFullscreenApp = on;
             if (PetPerformance.Instance != null) PetPerformance.Instance.SetHideOnFullscreen(on);
+            CommitLive(true);
         });
 
         // Windows sign-in auto-start (HKCU Run). Off by default; writes the registry immediately
@@ -563,8 +587,8 @@ public class PetSettingsPanel : MonoBehaviour
         PetUIFactory.FixedWidth(motionLibBtn.gameObject, 58f);
 
         // ---- P0 拖拽布娃娃（主动布娃娃）调试区 -------------------------------
-        // 开关与参数滑条即时写入 PetRagdollSettings（拖动过程中也能实时调参），
-        // 「保存设置」时随 pet-config.json 的 devRagdoll 持久化。
+        // 开关与参数滑条即时写入 PetRagdollSettings 并自动持久化到 pet-config.json 的 devRagdoll，
+        // 「保存设置」按钮仍可做一次完整应用。
         SubTitle(bodyContent, "拖拽布娃娃（P0 实验）");
         var cardRagdoll = GroupCard(bodyContent);
         if (config.devRagdoll == null) config.devRagdoll = new RagdollConfig();
@@ -577,7 +601,7 @@ public class PetSettingsPanel : MonoBehaviour
         {
             if (config.devRagdoll == null) config.devRagdoll = new RagdollConfig();
             config.devRagdoll.enabled = on;
-            ApplyRagdollLive();
+            CommitLive(true);
         });
         HintOn(rdEnableWrap, "开：按住角色身体任意部位拖动时启用主动布娃娃（识别被抓部位、被抓处最先跟随光标、关节带人体旋转限位、松手平滑过渡回 Idle）。关：回到原来的窗口拖拽。");
 
@@ -590,7 +614,7 @@ public class PetSettingsPanel : MonoBehaviour
         {
             if (config.devRagdoll == null) config.devRagdoll = new RagdollConfig();
             config.devRagdoll.showDebugOverlay = on;
-            ApplyRagdollLive();
+            CommitLive(true);
         });
         HintOn(rdOverlayWrap, "拖动时在光标旁显示当前抓到的部位、骨骼与实时参数。");
 
@@ -621,6 +645,7 @@ public class PetSettingsPanel : MonoBehaviour
             if (config.devRagdoll == null) config.devRagdoll = new RagdollConfig();
             PetRagdollSettings.ResetToDefaults(config.devRagdoll);
             SyncRagdollUiFromConfig();
+            CommitLive(true);
             Notify("布娃娃参数已恢复默认");
         }, 12);
         PetUIFactory.FlexibleWidth(rdResetBtn.gameObject);
@@ -868,10 +893,7 @@ public class PetSettingsPanel : MonoBehaviour
     {
         if (config == null || index < 0 || index >= ContextLimitValues.Length) return;
         config.contextLimitK = ContextLimitValues[index];
-        config.Save();
-        // The controller may hold a different PetConfig instance until 保存设置; mirror the
-        // value so the next Send() uses it immediately without restarting the backends.
-        if (chat != null && chat.config != null) chat.config.contextLimitK = config.contextLimitK;
+        CommitLive(true);
         if (contextLabel != null) contextLabel.text = ContextLimitLabel(config);
         CloseContextPopup();
         PetAudio.Success();
@@ -887,6 +909,7 @@ public class PetSettingsPanel : MonoBehaviour
     void Update()
     {
         PollPathMigrations();
+        if (liveSavePending && Time.unscaledTime >= liveSaveDueAt) FlushLiveSave();
 
         // Poll the last recognition result while the card is open: the hotkey keeps working
         // with the panel on screen, so the user can watch the engine switch live.
@@ -978,6 +1001,7 @@ public class PetSettingsPanel : MonoBehaviour
         config.voiceHotkey = captured.ToString();
         hotkeyLabel.text = KeyLabel(config.voiceHotkey);
         hotkeyLabel.color = PetUIFactory.TextMain;
+        CommitLive(true);
     }
 
     /// <summary>
@@ -1003,6 +1027,7 @@ public class PetSettingsPanel : MonoBehaviour
     /// outgoing panel cannot cancel the incoming one's pending host transition.</summary>
     public void HideWithoutLayout()
     {
+        FlushLiveSave();
         if (promptEditor != null) promptEditor.HideNow();
         if (memoryPanel != null) memoryPanel.HideNow();
         if (dshEditor != null) dshEditor.HideNow();
@@ -1017,6 +1042,7 @@ public class PetSettingsPanel : MonoBehaviour
     public void Show(bool visible)
     {
         if (root == null) return;
+        if (!visible) FlushLiveSave();
         if (!visible) CloseContextPopup();
         if (!visible && apiEditor != null) apiEditor.HideNow();
         if (!visible && wechatPanel != null) wechatPanel.Close();
@@ -1275,7 +1301,7 @@ public class PetSettingsPanel : MonoBehaviour
         var slider = PetUIFactory.Slider(row, min, max, initial, v =>
         {
             setter(v);
-            ApplyRagdollLive();
+            CommitLive(applyConsumers: false);   // live physics params + debounced save
             if (idx < ragdollSliderValues.Count && ragdollSliderValues[idx] != null)
                 ragdollSliderValues[idx].text = v.ToString(ragdollSliderFormats[idx]);
         });
@@ -1285,13 +1311,6 @@ public class PetSettingsPanel : MonoBehaviour
             TextAnchor.MiddleRight, false);
         PetUIFactory.FixedWidth(valueText.gameObject, 44f);
         ragdollSliderValues.Add(valueText);
-    }
-
-    private void ApplyRagdollLive()
-    {
-        if (config == null) return;
-        if (config.devRagdoll == null) config.devRagdoll = new RagdollConfig();
-        PetRagdollSettings.Apply(config.devRagdoll);
     }
 
     private void SyncRagdollUiFromConfig()
@@ -1865,15 +1884,17 @@ public class PetSettingsPanel : MonoBehaviour
     }
 
     /// <summary>
-    /// 保存并关闭: write the edited prose back into the config. 保存设置 still owns the actual
-    /// apply (it re-initialises the harness with the new system prompt), so this only stages it.
+    /// 保存并关闭: write the edited prose back into the config, persist it and rebuild the
+    /// harness when idle so the new persona takes effect without pressing 保存设置.
     /// </summary>
     private void CommitPrompt(string text)
     {
         if (config == null) return;
         config.systemPrompt = string.IsNullOrWhiteSpace(text) ? PetConfig.DefaultSystemPrompt : text.Trim();
         RefreshPromptSummary();
-        Notify("性格设定已更新，保存设置后生效");
+        CommitLive(true);
+        if (chat != null && !chat.IsStreaming) chat.ApplyConfig(config);
+        Notify("性格设定已更新");
     }
 
     /// <summary>把说明文字挂到控件的 hover 提示上（替代行下方的小字）。</summary>
@@ -2107,7 +2128,9 @@ public class PetSettingsPanel : MonoBehaviour
         // starts a fresh DSH session (pet-side chat history stays intact).
         bool providerChanged = oldProvider != config.dshProvider;
         if (providerChanged && config.harness != null) config.harness.sessionId = "";
-        Notify("DSH 配置已更新（" + LlmProviderConfig.DisplayName(config.dshProvider) + "），保存设置后生效" +
+        CommitLive(true);
+        if (chat != null && !chat.IsStreaming) chat.ApplyConfig(config);
+        Notify("DSH 配置已更新（" + LlmProviderConfig.DisplayName(config.dshProvider) + "），已立即生效" +
                (providerChanged ? "；已切换服务商，下次对话将新建 DSH 会话" : ""));
     }
 
@@ -2119,7 +2142,9 @@ public class PetSettingsPanel : MonoBehaviour
         config.harness.pythonPath = pythonPath ?? "";
         if (config.tools == null) config.tools = new ToolsConfig();
         config.tools.states = states != null ? states : new List<ToolRegistry.ToolState>();
-        Notify("工具配置已更新，保存设置并重启AI模式配置后生效");
+        CommitLive(true);
+        if (chat != null && !chat.IsStreaming) chat.ApplyConfig(config);
+        Notify("工具配置已更新，已立即生效");
     }
 
     private void CycleMode()
@@ -2133,7 +2158,7 @@ public class PetSettingsPanel : MonoBehaviour
         }
         bool toAgent = config.interaction.mode != "agent";
         config.interaction.mode = toAgent ? "agent" : "chat";
-        config.Save();
+        CommitLive(true);
         if (chat != null) chat.SetMode(toAgent ? InteractionMode.Agent : InteractionMode.Chat);
         if (modeLabel != null) modeLabel.text = ModeLabel(config);
         Notify(toAgent ? "已切到智能体模式" : "已切到闲聊模式");
@@ -2177,7 +2202,7 @@ public class PetSettingsPanel : MonoBehaviour
         int idx = Array.IndexOf(devices, config.micDevice ?? "");
         idx = (idx + 1) % devices.Length;
         config.micDevice = devices[idx];
-        config.Save();
+        CommitLive(true);
         if (micLabel != null) micLabel.text = MicLabel(config);
         Notify("麦克风已切到：" + devices[idx]);
     }
@@ -2254,6 +2279,7 @@ public class PetSettingsPanel : MonoBehaviour
         config.asr.provider = next;
         // Adopt the field the user typed before the switch so it is not lost.
         if (asrApiField != null) config.asr.apiKey = asrApiField.text.Trim();
+        CommitLive(true);
         if (asrLabel != null) asrLabel.text = AsrLabel(config);
         Notify(next == "whisper"
             ? "语音识别已切到本地 whisper（离线，中文准确度一般）"
@@ -2268,10 +2294,8 @@ public class PetSettingsPanel : MonoBehaviour
         SaveTtsFields(string.IsNullOrEmpty(config.tts.provider) || config.tts.provider == "off"
             ? "volcengine" : config.tts.provider);
         config.tts.enabled = on;
-        config.Save();
+        CommitLive(true);
         RefreshTtsFields();
-        var player = FindObjectOfType<PetVoicePlayer>();
-        if (player != null) player.Configure(config);
         Notify(on ? "语音输出已开启" : "语音输出已关闭");
     }
 
@@ -2285,11 +2309,8 @@ public class PetSettingsPanel : MonoBehaviour
         // Keep the values of the engine we are leaving before re-labelling the rows.
         SaveTtsFields(p);
         config.tts.provider = next;
-        config.Save();
+        CommitLive(true);
         RefreshTtsFields();
-        // Apply to the live player immediately (no need to press 保存 for the audible choice).
-        var player = FindObjectOfType<PetVoicePlayer>();
-        if (player != null) player.Configure(config);
     }
 
     // ---- 远程聊天（微信） ------------------------------------------------
@@ -2305,7 +2326,7 @@ public class PetSettingsPanel : MonoBehaviour
             return;
         }
         config.autoStart = on;
-        config.Save();
+        CommitLive(true);
         Notify(on ? "已开启开机自启动，下次登录 Windows 自动启动" : "已关闭开机自启动");
     }
 
@@ -2322,13 +2343,11 @@ public class PetSettingsPanel : MonoBehaviour
         if (config.wechat == null) config.wechat = new WeChatConfig();
         config.wechat.enabled = on;
         config.Normalize();
-        config.Save();
+        CommitLive(true);
         // 已绑定过微信的用户再次开关不需要重新扫码：后台自动复用已保存的账号重连。
         bool bound = PetWeChatHost.HasStoredBinding() ||
                      (PetWeChatHost.Instance != null && PetWeChatHost.Instance.IsBound);
         RefreshWeChatState();
-        if (PetWeChatHost.Instance != null) PetWeChatHost.Instance.ApplyConfig(config);
-        if (PetWeChatMirror.Instance != null) PetWeChatMirror.Instance.ApplyConfig(config);
         if (on)
         {
             if (bound)
@@ -2454,8 +2473,52 @@ public class PetSettingsPanel : MonoBehaviour
         }
     }
 
+    private bool liveSavePending;
+    private float liveSaveDueAt;
+
+    /// <summary>
+    /// Make every edit in the settings card take effect immediately, without waiting for
+    /// 保存设置. Re-applies the runtime consumers that cache config values and marks the config
+    /// dirty for an atomic save (debounced so dragging a slider doesn't rewrite the file every
+    /// frame). The 保存设置 button stays available as an explicit full apply / confirmation.
+    /// </summary>
+    private void CommitLive(bool immediate = false, bool applyConsumers = true)
+    {
+        if (config == null) return;
+        // Keep the chat controller on this exact instance so live field edits are visible to
+        // the next turn without reconstructing the backends.
+        if (chat != null && !ReferenceEquals(chat.config, config)) chat.config = config;
+        PetRagdollSettings.Apply(config.devRagdoll);
+        if (applyConsumers)
+        {
+            PetAudio.Apply(config);
+            var player = FindObjectOfType<PetVoicePlayer>();
+            if (player != null) player.Configure(config);
+            var emotionPlayer = FindObjectOfType<EmotionMotionPlayer>();
+            if (emotionPlayer != null)
+            {
+                emotionPlayer.Configure(config.interaction == null || config.interaction.emotionMotion,
+                    config.interaction != null ? config.interaction.emotionMotionMaxSeconds : 0f);
+                emotionPlayer.SetLibrary(config.motionLibrary);
+            }
+            if (OnApplied != null) OnApplied.Invoke(config);
+        }
+
+        liveSavePending = true;
+        liveSaveDueAt = Time.unscaledTime + (immediate ? 0f : 0.25f);
+        if (immediate) FlushLiveSave();
+    }
+
+    private void FlushLiveSave()
+    {
+        if (!liveSavePending || config == null) return;
+        liveSavePending = false;
+        config.Save();
+    }
+
     private void Apply()
     {
+        FlushLiveSave();
         // 对话 API 的服务商/模型/Key/地址已收进 PetApiConfigEditor，由弹窗自己保存并镜像
         // 顶层字段；这里只处理主面板上的全局行为开关。
         if (deepThinkingToggle != null) config.deepThinking = deepThinkingToggle.isOn;

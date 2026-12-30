@@ -145,6 +145,20 @@ public class AvatarMouseTracking : MonoBehaviour
         return emotionMotion.IsPlaying;
     }
 
+    static readonly int IntroStateHash = Animator.StringToHash("Intro");
+    /// <summary>
+    /// True while the startup greeting (Intro / ka_idle16_wavehands) owns the avatar, including
+    /// the blend out to Idle. The clip's own head pose faces straight ahead, so no mouse aim
+    /// should be layered on top of it.
+    /// </summary>
+    bool IsIntroPlaying()
+    {
+        if (animator == null) return false;
+        if (animator.GetCurrentAnimatorStateInfo(0).shortNameHash == IntroStateHash) return true;
+        return animator.IsInTransition(0) &&
+               animator.GetNextAnimatorStateInfo(0).shortNameHash == IntroStateHash;
+    }
+
     /// <summary>Drop eased state so tracking resumes from rest.</summary>
     void ResetTrackingState()
     {
@@ -454,9 +468,9 @@ public class AvatarMouseTracking : MonoBehaviour
             motionSuppressed = false;
             return;
         }
-        // A reply mood motion clip owns the whole body while it plays: leave the head/eyes to
-        // the clip (its default animated pose) instead of overlaying mouse aim on top of it.
-        if (!useDebugMouse && IsEmotionMotionPlaying())
+        // A reply mood motion clip or the startup greeting owns the whole body while it plays:
+        // leave the head/eyes to the clip's own forward-facing pose instead of overlaying mouse aim.
+        if (!useDebugMouse && (IsIntroPlaying() || IsEmotionMotionPlaying()))
         {
             if (!motionSuppressed)
             {

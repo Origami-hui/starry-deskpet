@@ -90,6 +90,10 @@ public class PetHUD : MonoBehaviour
 
         chat = GetComponent<ChatController>();
         if (chat == null) chat = gameObject.AddComponent<ChatController>();
+        // Share one PetConfig with the chat controller (and therefore the settings panel,
+        // speak-up agent, voice hotkey, etc.) so any edit made in the settings card reaches
+        // the running backend immediately, instead of waiting for 保存设置 to swap instances.
+        chat.config = config;
 
         // Remote chat over WeChat: hidden IM host sidecar + transcript mirror into chats.json.
         // Created before the panels so the settings card can bind to its Changed event.

@@ -33,6 +33,8 @@ public class PetMotionLibraryEditor : MonoBehaviour
     private const float ListRowH = 26f;
     private const int ListMaxRows = 6;          // taller lists scroll inside the viewport
     private const float BottomZone = 76f;       // reuse row (40..70) + status (6..36)
+    // Minimum card height that still leaves room for one list row above the bottom zone.
+    private const float MinRootH = ListTop + BottomZone + 30f + TitleH + 8f + FooterH + 6f + Inset;
 
     // The keys EmotionMotionPlayer accepts (six canonical + three internal aliases) plus the
     // special "idle" category that edits the auto-rotated idle playlist and the "sitloop"
@@ -71,6 +73,7 @@ public class PetMotionLibraryEditor : MonoBehaviour
     private Button reuseAddBtn;
     private ScrollRect listScroll;
     private PetPanelTransition transition;
+    private float desiredRootH = 360f;
 
     private PetConfig config;
     private MotionLibraryConfig library;
@@ -136,6 +139,8 @@ public class PetMotionLibraryEditor : MonoBehaviour
         PetUIFactory.AnchorBottom(reuseRow, 40f, RowH - 2f);
         reuseLabel = PetUIFactory.Label(reuseRow, "可加入：", 10, PetUIFactory.TextFaint,
             TextAnchor.MiddleLeft, false);
+        reuseLabel.horizontalOverflow = HorizontalWrapMode.Wrap;
+        reuseLabel.verticalOverflow = VerticalWrapMode.Truncate;
         PetUIFactory.FlexibleWidth(reuseLabel.gameObject);
         var cycleReuse = Sized(PetUIFactory.GhostBtn(reuseRow, "换一个", CycleReuse, 10), 26f);
         PetUIFactory.FixedWidth(cycleReuse.gameObject, 52f);
@@ -144,6 +149,8 @@ public class PetMotionLibraryEditor : MonoBehaviour
 
         statusLabel = PetUIFactory.Label(body, "", 10, PetUIFactory.TextDim,
             TextAnchor.MiddleLeft, true);
+        statusLabel.horizontalOverflow = HorizontalWrapMode.Wrap;
+        statusLabel.verticalOverflow = VerticalWrapMode.Truncate;
         PetUIFactory.AnchorBottom((RectTransform)statusLabel.transform, 6f, 30f);
 
         // ---- footer --------------------------------------------------------
@@ -256,7 +263,7 @@ public class PetMotionLibraryEditor : MonoBehaviour
         CloseMoodPopup();
         RefreshAll();
         SetStatus("已就绪", false);
-        FitToParent();
+        ApplyFit();
         if (scrim != null) scrim.gameObject.SetActive(true);
         root.gameObject.SetActive(true);
         root.SetAsLastSibling();
@@ -432,19 +439,28 @@ public class PetMotionLibraryEditor : MonoBehaviour
             }
         }
 
+        Canvas.ForceUpdateCanvases();
         if (listScroll != null) listScroll.verticalNormalizedPosition = 1f;
-        FitToParent();
     }
 
     private void LayoutList(int count)
     {
         // Size the card to its content (capped) instead of leaving a tall empty scroll area.
+        // FitToParent must honour this height: clamping back to the fixed 360f design height
+        // made the list viewport overlap the reuse / status rows when many actions were listed.
         int visible = Mathf.Max(1, Mathf.Min(count, ListMaxRows));
         float listH = visible * ListRowStride + 10f;
-        float bodyH = ListTop + listH + 8f + 30f + 4f + 30f + 4f;
-        root.sizeDelta = new Vector2(root.sizeDelta.x, bodyH + TitleH + 8f + FooterH + 6f + Inset);
-        PetUIFactory.AnchorTop(listRoot, ListTop, listH);
-        listContent.sizeDelta = new Vector2(0f, Mathf.Max(count * ListRowStride + 8f, listH));
+        float bodyH = ListTop + listH + BottomZone;
+        desiredRootH = bodyH + TitleH + 8f + FooterH + 6f + Inset;
+        ApplyFit();
+
+        // If the parent window is too small, cap the viewport to the space actually available
+        // above the bottom zone so the rows never bleed into the reuse / status rows.
+        float actualBodyH = Mathf.Max(0f, root.rect.height - Inset - TitleH - 8f - FooterH - 6f);
+        float viewH = Mathf.Clamp(listH, 0f, Mathf.Max(0f, actualBodyH - ListTop - BottomZone));
+        PetUIFactory.AnchorTop(listRoot, ListTop, viewH);
+        listContent.sizeDelta = new Vector2(0f, Mathf.Max(count * ListRowStride + 8f, viewH));
+        Canvas.ForceUpdateCanvases();
     }
 
     private void CreateRow(int i, string title, UnityEngine.Events.UnityAction onPlay,
@@ -852,7 +868,8 @@ public class PetMotionLibraryEditor : MonoBehaviour
 
         if (reuseLabel != null)
         {
-            reuseLabel.text = ReuseLabelText;
+            Canvas.ForceUpdateCanvases();
+            reuseLabel.text = Ellipsize(reuseLabel, ReuseLabelText);
         }
         if (reuseAddBtn != null) reuseAddBtn.interactable = unassigned.Count > 0;
     }
@@ -900,13 +917,41 @@ public class PetMotionLibraryEditor : MonoBehaviour
 
     private void SetStatus(string msg, bool notify = true)
     {
-        if (statusLabel != null) statusLabel.text = msg ?? "";
+        if (statusLabel != null)
+        {
+            Canvas.ForceUpdateCanvases();
+            statusLabel.text = Ellipsize(statusLabel, msg ?? "");
+        }
         if (notify && OnNotify != null) OnNotify(msg);
     }
 
-    private void FitToParent()
+    /// <summary>Keep single-line status / reuse labels inside their row instead of crossing buttons.</summary>
+    private static string Ellipsize(Text label, string full)
     {
-        PetPopupChrome.FitToParent(root, EditorW, 360f, Inset, 250f, 260f);
+        if (string.IsNullOrEmpty(full)) return "";
+        float width = label.rectTransform.rect.width;
+        if (width < 8f) return full;
+        width -= 1f;
+        var gen = label.cachedTextGeneratorForLayout;
+        if (gen == null) return full;
+        var settings = label.GetGenerationSettings(Vector2.zero);
+        float ppu = Mathf.Max(0.01f, label.pixelsPerUnit);
+        if (gen.GetPreferredWidth(full, settings) / ppu <= width) return full;
+        const string tail = "…";
+        if (gen.GetPreferredWidth(tail, settings) / ppu > width) return "";
+        int lo = 0, hi = full.Length;
+        while (lo < hi)
+        {
+            int mid = (lo + hi + 1) >> 1;
+            if (gen.GetPreferredWidth(full.Substring(0, mid) + tail, settings) / ppu <= width) lo = mid;
+            else hi = mid - 1;
+        }
+        return full.Substring(0, lo) + tail;
+    }
+
+    private void ApplyFit()
+    {
+        PetPopupChrome.FitToParent(root, EditorW, desiredRootH, Inset, 250f, MinRootH);
     }
 
     public void Close()

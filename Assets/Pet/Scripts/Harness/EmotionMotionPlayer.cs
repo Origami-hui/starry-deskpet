@@ -30,8 +30,8 @@ public class EmotionMotionPlayer : MonoBehaviour
     private const string BundleSubfolder = "pet-animations";
     private const float MinVisibleSeconds = 0.45f;
     // Swapping runtimeAnimatorController resets the Animator to the controller's default state
-    // (now "Idle"; it used to be "Intro"). Jumping directly to the target state after the swap
-    // keeps the pose stable when a mood motion starts or ends.
+    // ("Intro" on startup, the greeting animation). Jumping directly to the target state after
+    // the swap keeps the pose stable and prevents the greeting from replaying on a mood motion.
     private static readonly int IdleStateHash = Animator.StringToHash("Idle");
     private static readonly int DanceStateHash = Animator.StringToHash("Custom Dance");
     // Base-action flags/states that own the pose: a chat mood motion must not replace them.

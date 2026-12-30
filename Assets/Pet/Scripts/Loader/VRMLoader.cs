@@ -30,6 +30,7 @@ public class VRMLoader : MonoBehaviour
 
     private GameObject currentModel;
     private bool isLoading = false;
+    private bool introPlayedOnce;
     private const string LegacyModelPathKey = "SavedPathModel";
     private RuntimeGltfInstance currentGltf;
     private AssetBundle currentBundle;
@@ -617,6 +618,17 @@ public class VRMLoader : MonoBehaviour
         if (animatorController != null) animator.runtimeAnimatorController = animatorController;
         animator.applyRootMotion = false;
         animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+
+        // The controller's default state is "Intro" (the startup wavehands greeting). Let it
+        // play on the first avatar only; switching models later must resume Idle directly.
+        if (introPlayedOnce)
+        {
+            int idle = Animator.StringToHash("Idle");
+            animator.Play(idle, 0, 0f);
+            int loco = animator.GetLayerIndex("Locomotion Layer");
+            if (loco > 0 && animator.HasState(loco, idle)) animator.Play(idle, loco, 0f);
+        }
+        introPlayedOnce = true;
     }
 
     private void ClearPreviousCustomModel(bool skipRawImageCleanup = false)

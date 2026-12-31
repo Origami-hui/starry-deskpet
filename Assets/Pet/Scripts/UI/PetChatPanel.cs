@@ -1845,6 +1845,9 @@ public class PetChatPanel
         // While a page is being built (RefreshAll / LoadOlderPage) each bubble would otherwise
         // trigger its own canvas rebuild and fight the scroll position the page preserves.
         if (logScroll == null || deferScroll) return;
+        // Nested ContentSizeFitters (content -> bubble row -> bubble -> text) can otherwise
+        // settle one frame late on a long reply, leaving the last line clipped at the viewport.
+        LayoutRebuilder.ForceRebuildLayoutImmediate(logContent);
         Canvas.ForceUpdateCanvases();
         logScroll.verticalNormalizedPosition = 0f;
     }

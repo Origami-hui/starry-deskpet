@@ -32,8 +32,41 @@ public class PetRichText : Text, IPointerClickHandler, IPointerEnterHandler,
     private readonly List<LinkSpan> links = new List<LinkSpan>();
     private PetUnderlineGraphic underline;
     private bool underlinePending;
+    private static readonly TextGenerator MeasureGenerator = new TextGenerator();
 
     public IReadOnlyList<LinkSpan> Links { get { return links; } }
+
+    /// <summary>
+    /// Unity's Text.preferredHeight uses a pixel-adjusted width and a nominal line height,
+    /// which can be shorter than the real glyph metrics (CJK fallback fonts, lineSpacing > 1).
+    /// Chat labels use verticalOverflow = Overflow, so the last line then spills below the
+    /// rounded bubble plate. Measure the vertices exactly like OnPopulateMesh does and report
+    /// at least the true rendered height, so the bubble's ContentSizeFitter grows to fit it.
+    /// </summary>
+    public override float preferredHeight
+    {
+        get
+        {
+            float nominal = base.preferredHeight;
+            if (string.IsNullOrEmpty(text)) return nominal;
+            float width = rectTransform.rect.size.x;
+            if (width <= 0.5f) return nominal;
+
+            var settings = GetGenerationSettings(new Vector2(width, 0f));
+            if (!MeasureGenerator.Populate(text, settings)) return nominal;
+            IList<UIVertex> verts = MeasureGenerator.verts;
+            if (verts == null || verts.Count < 4) return nominal;
+            float minY = float.MaxValue, maxY = float.MinValue;
+            for (int i = 0; i < verts.Count; i++)
+            {
+                float y = verts[i].position.y;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+            }
+            float rendered = (maxY - minY) / Mathf.Max(1f, pixelsPerUnit);
+            return Mathf.Max(nominal, rendered + 2f);
+        }
+    }
 
     protected override void OnEnable()
     {

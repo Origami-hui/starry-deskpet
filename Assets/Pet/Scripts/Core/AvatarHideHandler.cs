@@ -33,6 +33,14 @@ public class AvatarHideHandler : MonoBehaviour
     // so sub-pixel bound jitter cannot make the character tremble.
     private const float EdgeAlignDeadbandPx = 1.0f;
 
+    // While the cling clip plays, most of the character hangs past the screen edge (the fixed
+    // 180 px overhang leaves only a narrow sliver visible). Skeleton-capsule hit testing misses
+    // clicks on that sliver far too often, so the visible strip gets a small grab tolerance
+    // around the silhouette - enough to reliably start a drag that cancels the hide, still far
+    // narrower than the host window so the desktop stays clickable.
+    private const float EdgeCatchPadPx = 48f;
+    private static AvatarHideHandler instance;
+
     // How far (desktop px) the pet has to be carried AWAY from the edge during a drag before
     // the edge catch arms itself. A drag that starts inside the trigger zone (pet restored
     // from the tray, or launched at a saved edge position) must not re-cling until the user
@@ -47,6 +55,8 @@ public class AvatarHideHandler : MonoBehaviour
 
     private readonly int hideLeftHash = Animator.StringToHash("HideLeft");
     private readonly int hideRightHash = Animator.StringToHash("HideRight");
+    private static readonly int hideLeftStateHash = Animator.StringToHash("Base Layer.Hide Left");
+    private static readonly int hideRightStateHash = Animator.StringToHash("Base Layer.Hide Right");
 
     private Side side = Side.None;          // active cling sequence (window still visible)
     private Side hiddenSide = Side.None;    // side recorded when the window was hidden
@@ -83,6 +93,7 @@ public class AvatarHideHandler : MonoBehaviour
 
     void Start()
     {
+        instance = this;
         // This component is injected onto the model by VRMLoader AFTER PetHUD.Start has
         // already called ApplyAlign(config.edgeAlignOffsetPx), so that call missed this
         // instance and the saved fine-tune stayed at the template's 0. Pull it here too.
@@ -100,6 +111,7 @@ public class AvatarHideHandler : MonoBehaviour
 
     void OnDisable()
     {
+        if (instance == this) instance = null;
         PetVisibility.Shown -= OnPetShown;
         ClearHideFlags();
         side = Side.None;
@@ -126,6 +138,9 @@ public class AvatarHideHandler : MonoBehaviour
 
     void Update()
     {
+        // P0 active-ragdoll drag keeps the edge detection live: carrying the pet to the outer
+        // left/right edge must still cling and hide. StartEdge -> PinAt ends the ragdoll drag
+        // (and finishes its recovery immediately in PinAt) so the Hide Left/Right clip can play.
         if (animator == null || controller == null || dragHandle == null)
         {
             // Runtime-injected avatar components may not exist yet on the first frames; poll
@@ -188,8 +203,7 @@ public class AvatarHideHandler : MonoBehaviour
                     // 85% of the silhouette width keeps the tuned 120 px overhang effective
                     // (the silhouette is ~162 px wide; the old 60% cap clipped it to ~97 px)
                     // while a tiny pet still keeps a visible strip on screen.
-                    float maxOverhang = Mathf.Max(20f, reach.width * 0.85f);
-                    float targetOverhang = Mathf.Clamp(alignOffsetPx, -80f, maxOverhang);
+                    float targetOverhang = ClampedOverhang(layout);
                     float err = gap + targetOverhang;
                     lastGap = gap;
                     if (Mathf.Abs(err) > EdgeAlignDeadbandPx)
@@ -340,10 +354,32 @@ public class AvatarHideHandler : MonoBehaviour
         snapArmed = false;
         dragAtCatch = dragHandle != null && dragHandle.IsDragging;
         side = which;
-        // Apply the fine-tune before sampling the hips so the anchor is captured at the final
-        // resting position (with the offset already baked in).
-        ApplyOffsetToLayout(layout);
+        bool wasRagdoll = dragHandle != null && dragHandle.IsRagdollDragging;
+        if (!wasRagdoll) ApplyOffsetToLayout(layout);
         if (dragHandle != null && dragHandle.IsDragging) dragHandle.PinAt(layout.PetOrigin);
+
+        // PinAt ends the ragdoll drag and snaps the bones back to the narrow Idle pose, while
+        // deltaX was measured on the stretched ragdoll silhouette. Re-seat the Origin against
+        // the Idle silhouette with the SAME overhang the Update() feedback loop targets, so
+        // the push is applied once (not stacked on top of deltaX + alignOffsetPx).
+        if (wasRagdoll)
+        {
+            Rect idle;
+            if (layout.TryGetPetDesktopRect(out idle))
+            {
+                float overhang = ClampedOverhang(layout);
+                float gap = which == Side.Left ? idle.xMin - leftEdge : rightEdge - idle.xMax;
+                float fix = -overhang - gap;
+                Vector2 desiredOrigin = layout.PetOrigin;
+                desiredOrigin.x += which == Side.Left ? fix : -fix;
+                float push = which == Side.Left ? -overhang : overhang;
+                edgeOrigin = desiredOrigin;
+                edgeOrigin.x -= push;
+                edgeBaseValid = true;
+                ApplyOffsetToLayout(layout);
+                if (dragHandle != null && dragHandle.IsDragging) dragHandle.PinAt(layout.PetOrigin);
+            }
+        }
 
         // The anchor is sampled on the first cling frame (Update) rather than here, so the
         // camera has caught up with the reposition above before the hips reading is taken.
@@ -351,6 +387,15 @@ public class AvatarHideHandler : MonoBehaviour
 
         if (animator != null)
         {
+            // PinAt -> EndDragging sets isDragging=false, so even if we force Play(Drag) the
+            // Drag state's isDragging==false transition kicks it back to Idle on the very next
+            // frame - before the Drag -> Hide Left/Right transition can fire. That is why the
+            // ragdoll path kept falling into the 2 s fallback while the narrow Idle pose was
+            // pushed almost entirely off-screen. Jump straight into the Hide state instead:
+            // it is the exact same state/clip the non-ragdoll path transitions into, and its
+            // only exit is HideLeft/HideRight == false, so the bools below keep it playing.
+            if (wasRagdoll)
+                animator.Play(which == Side.Left ? hideLeftStateHash : hideRightStateHash, 0, 0f);
             animator.SetBool(hideLeftHash, which == Side.Left);
             animator.SetBool(hideRightHash, which == Side.Right);
         }
@@ -474,6 +519,30 @@ public class AvatarHideHandler : MonoBehaviour
     /// </summary>
     public bool IsEdgeBusy { get { return side != Side.None; } }
 
+    /// <summary>True while any live edge-hide sequence is playing its cling clip.</summary>
+    public static bool IsEdgeCatching { get { return instance != null && instance.side != Side.None; } }
+
+    /// <summary>
+    /// Desktop point (Win32 pixels, Y down) inside the visible grab tolerance around the
+    /// clinging character. Used by click-through and the drag handle so the user can always
+    /// interrupt the hide by grabbing the visible part of the pet, even when the skeleton
+    /// capsules are entirely outside the screen because of the overhang.
+    /// </summary>
+    public static bool IsOverVisibleCatchArea(float desktopX, float desktopY)
+    {
+        var h = instance;
+        if (h == null || h.side == Side.None) return false;
+        var layout = PetWindowLayout.Instance;
+        if (layout == null) return false;
+
+        Rect r;
+        if (!layout.TryGetPetDesktopRect(out r))
+            r = new Rect(layout.PetOrigin.x, layout.PetOrigin.y, layout.PetSize.x, layout.PetSize.y);
+        r = new Rect(r.xMin - EdgeCatchPadPx, r.yMin - EdgeCatchPadPx,
+                     r.width + EdgeCatchPadPx * 2f, r.height + EdgeCatchPadPx * 2f);
+        return r.Contains(new Vector2(desktopX, desktopY));
+    }
+
     /// <summary>
     /// Applies the saved fine-tune offset. Positive pushes towards the active edge, negative
     /// pulls back in. Takes effect on the next frame without a restart.
@@ -492,9 +561,19 @@ public class AvatarHideHandler : MonoBehaviour
     /// Writes the base origin plus the user's fine-tune to the layout. Positive always means
     /// "towards the border", so one slider works for both edges.
     /// </summary>
+    private float ClampedOverhang(PetWindowLayout layout)
+    {
+        Rect r;
+        float overhang = alignOffsetPx;
+        if (layout != null && layout.TryGetPetDesktopRect(out r))
+            overhang = Mathf.Clamp(alignOffsetPx, -80f, Mathf.Max(20f, r.width * 0.85f));
+        return overhang;
+    }
+
     private void ApplyOffsetToLayout(PetWindowLayout layout)
     {
-        float push = side == Side.Left ? -alignOffsetPx : alignOffsetPx;
+        float overhang = ClampedOverhang(layout);
+        float push = side == Side.Left ? -overhang : overhang;
         Vector2 desired = edgeOrigin;
         desired.x += push;
         // The hips anchor lives in base space and the frame loop subtracts the current push,

@@ -368,16 +368,54 @@ public class PetWeChatHost : MonoBehaviour
 
     // ---- lifecycle --------------------------------------------------------
 
+    /// <summary>
+    /// Resolves the DSH brain provider/key/model that the WeChat sidecar must share with the
+    /// desktop runtime. DeepSeek uses the built-in deepseek-official adapter; every other
+    /// provider (火山方舟 / OpenAI / 千问 / custom) uses the matching llm-pi-ai route so remote
+    /// chat does not silently fall back to the old DeepSeek key.
+    /// </summary>
+    private static string ResolveWeChatDsh(PetConfig cfg, out string key, out string routeId, out string model)
+    {
+        string provider = cfg.DshProvider;
+        var p = cfg.ActiveDshProviderConfig;
+        bool official = PetDshRuntime.IsOfficialProvider(provider);
+        routeId = official ? "deepseek-official" : PetDshRuntime.ProviderRouteId(provider);
+        if (official)
+        {
+            key = string.IsNullOrEmpty(cfg.dshApiKey) ? cfg.ActiveProviderConfig.apiKey : cfg.dshApiKey;
+            model = cfg.wechat != null && !string.IsNullOrEmpty(cfg.wechat.model)
+                ? cfg.wechat.model : "deepseek-flash";
+        }
+        else
+        {
+            key = p != null ? (p.apiKey ?? "") : "";
+            model = p != null ? (p.model ?? "") : "";
+            if (string.IsNullOrWhiteSpace(model))
+            {
+                string _, defModel;
+                LlmProviderConfig.Defaults(provider, out _, out defModel);
+                model = defModel;
+            }
+        }
+        return provider;
+    }
+
     private string BuildFingerprint(PetConfig cfg)
     {
-        string key = string.IsNullOrEmpty(cfg.dshApiKey) ? cfg.ActiveProviderConfig.apiKey : cfg.dshApiKey;
+        string key, routeId, dshModel;
+        string provider = ResolveWeChatDsh(cfg, out key, out routeId, out dshModel);
+        var dshCfg = cfg.ActiveDshProviderConfig;
+        // Switching the DSH brain provider (e.g. DeepSeek -> 火山方舟) must restart the sidecar
+        // so it rewrites starry-model.patch.yml / starry-llm.patch.yml with the new route.
+        string route = (dshCfg != null ? (dshCfg.baseUrl ?? "") + "|" + (dshCfg.model ?? "") : "");
         string persona = cfg.wechat.sharePersona ? (cfg.systemPrompt ?? "") : "";
         // Long-term memory is part of the persona, so a memory edit restarts the sidecar too.
         string memory = cfg.wechat.sharePersona ? PetMemoryStore.Revision.ToString() : "";
         // The generated-file directory is baked into the persona hint; a path change must also
         // restart the sidecar so the new location reaches the next WeChat turn.
         string output = cfg.wechat.sharePersona ? PetOutputPaths.ResolveDir(cfg) : "";
-        return (cfg.wechat.model ?? "") + "|" + (key ?? "") + "|" + persona + "|" + memory + "|" + output;
+        return (cfg.wechat.model ?? "") + "|" + provider + "|" + (routeId ?? "") + "|" + route
+               + "|" + (key ?? "") + "|" + persona + "|" + memory + "|" + output;
     }
 
     private IEnumerator StartRoutine()
@@ -409,8 +447,9 @@ public class PetWeChatHost : MonoBehaviour
 
         PrepareHint = "正在写入配置…";
         Bump();
-        string personaPath, presetPath, modelPath, permissionPath, key, prepareError;
-        if (!PrepareStartFiles(cfg, wc, out personaPath, out presetPath, out modelPath, out permissionPath, out key, out prepareError))
+        string personaPath, presetPath, modelPath, llmPatchPath, permissionPath, key, prepareError;
+        if (!PrepareStartFiles(cfg, wc, out personaPath, out presetPath, out modelPath,
+                               out llmPatchPath, out permissionPath, out key, out prepareError))
         {
             if (!string.IsNullOrEmpty(prepareError)) Fail(prepareError);
             yield break;
@@ -422,7 +461,7 @@ public class PetWeChatHost : MonoBehaviour
         Bump();
 
         string spawnError;
-        if (!SpawnSidecar(key, personaPath, presetPath, modelPath, permissionPath, out spawnError))
+        if (!SpawnSidecar(key, personaPath, presetPath, modelPath, llmPatchPath, permissionPath, out spawnError))
         {
             Fail("启动微信服务失败：" + spawnError);
             yield break;
@@ -489,11 +528,13 @@ public class PetWeChatHost : MonoBehaviour
 
     /// <summary>Non-yielding part of startup: write persona/model patches and check the key.</summary>
     private bool PrepareStartFiles(PetConfig cfg, WeChatConfig wc, out string personaPath,
-        out string presetPath, out string modelPath, out string permissionPath, out string key, out string error)
+        out string presetPath, out string modelPath, out string llmPatchPath,
+        out string permissionPath, out string key, out string error)
     {
         personaPath = "";
         presetPath = "";
         modelPath = "";
+        llmPatchPath = "";
         permissionPath = "";
         key = "";
         error = null;
@@ -508,14 +549,39 @@ public class PetWeChatHost : MonoBehaviour
                 personaPath = WritePersonaPatch(DshImHome, persona);
                 presetPath = WritePresetPatch(DshImHome, persona);
             }
-            modelPath = WriteModelPatch(DshImHome, string.IsNullOrEmpty(wc.model) ? "deepseek-flash" : wc.model);
+            string provider, routeId, dshModel;
+            provider = ResolveWeChatDsh(cfg, out key, out routeId, out dshModel);
+            if (PetDshRuntime.IsOfficialProvider(provider))
+            {
+                modelPath = WriteModelPatch(DshImHome, string.IsNullOrEmpty(wc.model) ? "deepseek-flash" : wc.model);
+            }
+            else
+            {
+                // Third-party DSH brain: register the same llm-pi-ai route the desktop runtime
+                // uses and point agent-default-model at it, so WeChat talks to the same vendor.
+                var dshCfg = cfg.ActiveDshProviderConfig;
+                if (string.IsNullOrWhiteSpace(key))
+                {
+                    error = "DSH 服务商「" + LlmProviderConfig.DisplayName(provider)
+                            + "」还没填 API Key，请到「AI模式配置 → DSH 配置」填写";
+                    return false;
+                }
+                llmPatchPath = PetDshRuntime.WriteLlmPatch(DshImHome, provider,
+                    dshCfg != null ? dshCfg.baseUrl : "", dshModel) ?? "";
+                if (string.IsNullOrEmpty(llmPatchPath))
+                {
+                    error = "DSH 服务商「" + LlmProviderConfig.DisplayName(provider)
+                            + "」缺少地址或模型，请到「AI模式配置 → DSH 配置」补全";
+                    return false;
+                }
+                modelPath = WriteModelPatch(DshImHome, dshModel, routeId);
+            }
             permissionPath = WritePermissionPatch(DshImHome);
             // Existing WeChat sessions persist their permission preset inside the session log
             // (permission/preset workspace-write + approval/policy ask), and resuming replays
             // that record instead of the runtime env default. Rewrite them to full access so
             // an old chat stops bouncing tool calls back to WeChat as approval prompts.
             MigrateSessionsToFullAccess();
-            key = string.IsNullOrEmpty(cfg.dshApiKey) ? cfg.ActiveProviderConfig.apiKey : cfg.dshApiKey;
             if (string.IsNullOrWhiteSpace(key))
             {
                 error = "还没填 DSH API Key，请先到「AI模式配置 → 配置」里填写";
@@ -659,14 +725,14 @@ public class PetWeChatHost : MonoBehaviour
         return sb.ToString();
     }
 
-    private static string WriteModelPatch(string homeDir, string model)
+    private static string WriteModelPatch(string homeDir, string model, string provider = "deepseek-official")
     {
         string path = Path.Combine(homeDir, "starry-model.patch.yml");
         var sb = new StringBuilder();
         sb.AppendLine("# Generated by Starry Desk Pet on every launch - manual edits are overwritten.");
         sb.AppendLine("- id: agent-default-model");
         sb.AppendLine("  config:");
-        sb.AppendLine("    provider: deepseek-official");
+        sb.Append("    provider: ").AppendLine(provider);
         sb.Append("    model: \"").Append((model ?? "deepseek-flash").Replace("\"", "")).AppendLine("\"");
         File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
         return path;
@@ -903,7 +969,7 @@ public class PetWeChatHost : MonoBehaviour
     // ---- sidecar process --------------------------------------------------
 
     private bool SpawnSidecar(string apiKey, string personaPatch, string presetPatch, string modelPatch,
-        string permissionPatch, out string error)
+        string llmPatch, string permissionPatch, out string error)
     {
         error = null;
         string runtimeDir = PetDshRuntime.ResolveDir(config != null && config.harness != null
@@ -930,6 +996,8 @@ public class PetWeChatHost : MonoBehaviour
                 args.Append(" --patch \"").Append(Fwd(presetPatch)).Append("\"");
             if (!string.IsNullOrEmpty(modelPatch))
                 args.Append(" --patch \"").Append(Fwd(modelPatch)).Append("\"");
+            if (!string.IsNullOrEmpty(llmPatch))
+                args.Append(" --patch \"").Append(Fwd(llmPatch)).Append("\"");
             if (!string.IsNullOrEmpty(permissionPatch))
                 args.Append(" --patch \"").Append(Fwd(permissionPatch)).Append("\"");
             args.Append(" --no-open --port 0");
@@ -959,6 +1027,9 @@ public class PetWeChatHost : MonoBehaviour
             };
             psi.EnvironmentVariables["DSH_HOME"] = DshImHome;
             psi.EnvironmentVariables["DEEPSEEK_API_KEY"] = apiKey ?? "";
+            // Third-party DSH brain route (llm-pi-ai) reads its key from STARRY_DSH_API_KEY.
+            if (!string.IsNullOrEmpty(llmPatch))
+                psi.EnvironmentVariables[PetDshRuntime.DshProviderKeyEnv] = apiKey ?? "";
             // Same policy as the pet's local chat (PetDshRuntime): full access, no approval
             // prompts. Without this the sidecar falls back to DSH's default 'workspace-write',
             // so every tool call reaching outside the workspace (e.g. another drive's

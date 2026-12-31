@@ -325,6 +325,9 @@ public class PetDshSessionBridge
         if (!string.IsNullOrEmpty(reason)) detail = reason + (detail.Length > 0 ? " · " + detail : "");
         EmitTrace(failed ? HarnessTraceKind.Error : HarnessTraceKind.ToolResult,
             failed ? "工具执行失败" : "工具返回结果", Compact(detail, 800));
+        // The MCP Python server writes memories.jsonl during tool execution; the tool-call
+        // notification above fires before that write, so refresh the UI from disk now.
+        PetMemoryStore.NotifyExternalChange();
     }
 
     private void EmitTrace(HarnessTraceKind kind, string title, string detail)
@@ -398,6 +401,7 @@ public class PetDshSessionBridge
         }
         string clean = MoodTag.Replace(raw, "").Trim();
 
+        PetMemoryStore.NotifyExternalChange();
         emit?.Invoke(new StatusChangedEvent(HarnessStatus.Idle));
 
         if (string.IsNullOrEmpty(clean))

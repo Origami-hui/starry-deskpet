@@ -137,10 +137,10 @@ public static class ToolRegistry
             Effect.Memory),
         new Definition(
             "forget_memory",
-            "用户明确说忘掉、不再成立或不再需要时，把一条记忆归档（不再注入，也不参与检索，历史仍可追溯）。",
+            "用户明确说忘掉、不再成立或不再需要时，删除一条记忆（不再注入，也不再保留在 memories.jsonl）。",
             @"{
               ""type"": ""object"",
-              ""properties"": { ""id"": { ""type"": ""string"", ""description"": ""要归档的记忆 id"" } },
+              ""properties"": { ""id"": { ""type"": ""string"", ""description"": ""要删除的记忆 id"" } },
               ""required"": [""id""]
             }",
             Effect.Memory),
@@ -399,7 +399,7 @@ public static class ToolRegistry
         {
             string error;
             bool ok = PetMemoryStore.Forget(PetJson.StrStrict(args["id"]) ?? "", out error);
-            return new JObject { ["ok"] = ok, ["note"] = ok ? "记忆已归档，不再使用" : (error ?? "归档失败") }
+            return new JObject { ["ok"] = ok, ["note"] = ok ? "记忆已删除" : (error ?? "删除失败") }
                 .ToString(Formatting.None);
         }
         if (n == "pin_memory")

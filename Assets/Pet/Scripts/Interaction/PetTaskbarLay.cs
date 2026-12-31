@@ -245,6 +245,16 @@ public sealed class PetTaskbarLay : MonoBehaviour
         CacheParameters();
     }
 
+    /// <summary>
+    /// Called by PetRagdollController when a drag starts from a taskbar-lay pose: exit the lay
+    /// state in this same frame so the Animator plays its natural lay -> Idle stand-up blend and
+    /// the camera's roll / seat offset ease back to zero, instead of snapping the view away.
+    /// </summary>
+    public void ReleaseLayForDrag()
+    {
+        if (laid) SetLaid(false);
+    }
+
     void OnDisable()
     {
         SetLaid(false);
@@ -257,6 +267,14 @@ public sealed class PetTaskbarLay : MonoBehaviour
 
     void Update()
     {
+        // P0 active-ragdoll drag owns the pose (Animator suspended, bones physics-driven):
+        // drop the lay seat once on entry and stay hands-off until the drag ends. The normal
+        // contact check resumes on the first frame after release and re-lays if still on a bar.
+        if (PetRagdollController.Active)
+        {
+            if (laid) SetLaid(false);
+            return;
+        }
         if (!enable) { if (laid) SetLaid(false); return; }
         // Resolve the animator that actually drives the visible character, not just whatever
         // sits next to this component: the injected copy can end up on the template object,

@@ -30,8 +30,8 @@ public class EmotionMotionPlayer : MonoBehaviour
     private const string BundleSubfolder = "pet-animations";
     private const float MinVisibleSeconds = 0.45f;
     // Swapping runtimeAnimatorController resets the Animator to the controller's default state
-    // (now "Idle"; it used to be "Intro"). Jumping directly to the target state after the swap
-    // keeps the pose stable when a mood motion starts or ends.
+    // ("Intro" on startup, the greeting animation). Jumping directly to the target state after
+    // the swap keeps the pose stable and prevents the greeting from replaying on a mood motion.
     private static readonly int IdleStateHash = Animator.StringToHash("Idle");
     private static readonly int DanceStateHash = Animator.StringToHash("Custom Dance");
     // Base-action flags/states that own the pose: a chat mood motion must not replace them.
@@ -300,11 +300,32 @@ public class EmotionMotionPlayer : MonoBehaviour
         }
         catch { }
 
-        string pick = candidates[UnityEngine.Random.Range(0, candidates.Length)];
-        var clip = GetClip(pick);
+        // Try every configured candidate, then the shipped defaults for this mood. A stale
+        // or renamed bundle in the user's library must not silently cancel the whole mood.
+        AnimationClip clip = null;
+        string pick = null;
+        var tried = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int start = UnityEngine.Random.Range(0, candidates.Length);
+        for (int k = 0; k < candidates.Length; k++)
+        {
+            string stem = candidates[(start + k) % candidates.Length];
+            if (string.IsNullOrEmpty(stem) || !tried.Add(stem)) continue;
+            var found = GetClip(stem);
+            if (found != null) { clip = found; pick = stem; break; }
+            Debug.LogWarning("[EmotionMotion] bundle/clip not found for mood '" + mood + "': " + stem);
+        }
+        if (clip == null && DefaultMotions.TryGetValue(mood.ToLowerInvariant(), out var fallbacks))
+        {
+            foreach (var stem in fallbacks)
+            {
+                if (string.IsNullOrEmpty(stem) || !tried.Add(stem)) continue;
+                var found = GetClip(stem);
+                if (found != null) { clip = found; pick = stem; break; }
+            }
+        }
         if (clip == null)
         {
-            Debug.LogWarning("[EmotionMotion] bundle/clip not found for mood '" + mood + "': " + pick);
+            Debug.LogWarning("[EmotionMotion] no playable clip for mood '" + mood + "'");
             return;
         }
 
@@ -312,6 +333,8 @@ public class EmotionMotionPlayer : MonoBehaviour
         if (playing) StopMotion();
         followVoice = expectSpeech;
         StartMotion(clip, 0f, true, pick);
+        if (playing) Debug.Log("[EmotionMotion] mood=" + mood + " -> " + pick +
+                               " (" + clip.length.ToString("0.0") + "s) followVoice=" + followVoice);
     }
 
     private AnimationClip GetClip(string bundleStem)
@@ -549,8 +572,11 @@ public class EmotionMotionPlayer : MonoBehaviour
 
     private void EndThinkingMotion()
     {
+        // Only stop a clip the thinking loop itself started. PlayMood shares the same override
+        // slot (playing == true), so an unconditional StopMotion here kills the reply's mood
+        // motion on the next frame after TurnDoneEvent clears awaitingAnswer.
+        if (thinkingPlaying) StopMotion();
         thinkingPlaying = false;
-        if (playing) StopMotion();
     }
 
     private bool ExternalMotionActive()

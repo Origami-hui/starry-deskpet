@@ -86,7 +86,16 @@ public class PetHistoryPanel
         {
             if (renamingId != null) CommitRename(false);
             confirmDeleteId = null;
-            PetPanelChrome.Show(root, false, null);
+            // The list is a satellite of the chat card: while the chat card is still open the
+            // host must stay expanded. Collapsing it here made the host shrink and then
+            // re-expand on the next HUD frame, which flashed the chat card several times.
+            bool chatOpen = anchor != null && anchor.gameObject.activeSelf;
+            if (chatOpen)
+            {
+                var at = anchor.GetComponent<PetPanelTransition>();
+                if (at != null && at.IsClosing) chatOpen = false;
+            }
+            PetPanelChrome.Show(root, false, null, chatOpen);
             return;
         }
         Rebuild();

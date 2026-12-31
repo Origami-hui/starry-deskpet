@@ -81,12 +81,19 @@ public class PetHUD : MonoBehaviour
     {
         config = PetConfig.Load();
         handTracking = config.interaction == null || config.interaction.handTracking;
+        // Developer → 拖拽布娃娃 settings are process-wide statics; seed them from the saved
+        // config before the first frame so a disabled ragdoll / custom tuning survives restarts.
+        PetRagdollSettings.Apply(config.devRagdoll);
         PetAutoStart.RepairIfNeeded();
         PetAudio.Apply(config);
         PetAudio.Preload();
 
         chat = GetComponent<ChatController>();
         if (chat == null) chat = gameObject.AddComponent<ChatController>();
+        // Share one PetConfig with the chat controller (and therefore the settings panel,
+        // speak-up agent, voice hotkey, etc.) so any edit made in the settings card reaches
+        // the running backend immediately, instead of waiting for 保存设置 to swap instances.
+        chat.config = config;
 
         // Remote chat over WeChat: hidden IM host sidecar + transcript mirror into chats.json.
         // Created before the panels so the settings card can bind to its Changed event.
@@ -247,6 +254,10 @@ public class PetHUD : MonoBehaviour
         {
             StartCoroutine(SelfTestUi());
         }
+        if (PetLaunchArgs.Has("-selftest-ragdoll"))
+        {
+            StartCoroutine(SelfTestRagdoll());
+        }
         else
         {
             // Diagnostic only: opens the settings card so an external screenshot can check
@@ -277,6 +288,492 @@ public class PetHUD : MonoBehaviour
         yield return new WaitForSeconds(3f);
         Debug.Log("[Diag] panel still visible=" + settingsPanel.IsVisible +
                   " expanded=" + (layout != null && layout.IsExpanded));
+    }
+
+    /// <summary>
+    /// P0 drag-ragdoll check: run with `StarryDeskPet.exe -selftest-ragdoll`. Grabs the chest
+    /// through the same hit test the drag handle uses, drags the cursor target ~120 px sideways
+    /// for 0.7 s, releases, then logs whether the Animator came back in Idle with no ragdoll
+    /// components left behind.
+    /// </summary>
+    /// <summary>Airborne/dangle diagnostic: limb offsets from the hips in ruler units.</summary>
+    private static string RagdollPoseDiag(Animator rig, string tag)
+    {
+        var hips = rig.GetBoneTransform(HumanBodyBones.Hips);
+        var head = rig.GetBoneTransform(HumanBodyBones.Head);
+        if (hips == null || head == null) return tag + "=null";
+        float r = Mathf.Max(0.05f, Vector3.Distance(head.position, hips.position));
+        Vector3 lf = rig.GetBoneTransform(HumanBodyBones.LeftFoot).position - hips.position;
+        Vector3 rf = rig.GetBoneTransform(HumanBodyBones.RightFoot).position - hips.position;
+        Vector3 lh = rig.GetBoneTransform(HumanBodyBones.LeftHand).position - hips.position;
+        Vector3 rh = rig.GetBoneTransform(HumanBodyBones.RightHand).position - hips.position;
+        var lfoot = rig.GetBoneTransform(HumanBodyBones.LeftFoot);
+        var lknee = rig.GetBoneTransform(HumanBodyBones.LeftLowerLeg);
+        return tag + " footL=(" + (lf.x / r).ToString("0.00") + "," + (lf.y / r).ToString("0.00") + ")" +
+               " footR=(" + (rf.x / r).ToString("0.00") + "," + (rf.y / r).ToString("0.00") + ")" +
+               " handL=(" + (lh.x / r).ToString("0.00") + "," + (lh.y / r).ToString("0.00") + ")" +
+               " handR=(" + (rh.x / r).ToString("0.00") + "," + (rh.y / r).ToString("0.00") + ")" +
+               " r=" + r.ToString("0.000") + " hipFoot=" + Vector3.Distance(hips.position, lfoot.position).ToString("0.000") +
+               " kneeFoot=" + Vector3.Distance(lknee.position, lfoot.position).ToString("0.000") +
+               " hipHead=" + Vector3.Distance(hips.position, head.position).ToString("0.000");
+    }
+
+    private IEnumerator SelfTestRagdoll()
+    {
+        yield return new WaitForSeconds(1.5f);
+        Animator rigS = GetPetAnimator();
+        Camera camS = Camera.main != null ? Camera.main : FindObjectOfType<Camera>();
+        var layoutS = PetWindowLayout.Instance;
+        Debug.Log("[SelfTestRagdoll] start rig=" + (rigS != null ? rigS.name : "null") +
+                  " humanoid=" + (rigS != null && rigS.isHuman) + " cam=" + (camS != null) +
+                  " enabled=" + PetRagdollSettings.Enabled + " layout=" + (layoutS != null));
+        if (rigS == null || camS == null || layoutS == null || !rigS.isHuman)
+        {
+            Debug.LogWarning("[SelfTestRagdoll] skipped: missing rig/camera/layout");
+            yield break;
+        }
+        // Deterministic standing baseline: the playlist contains seated/crouched clips, so
+        // every run used to start from a random pose. Pick an idle clip whose legs are straight
+        // and below the hips, so drag tests always start from a normal standing idle.
+        var idleAcS = rigS.GetComponent<AvatarAnimatorController>();
+        if (idleAcS != null)
+        {
+            // Drive the idle rotation quickly until a clip whose legs stand straight is on
+            // screen, then freeze it. Some playlist clips are seated/crouched, which used to
+            // make every test run start from a different (sometimes folded) pose.
+            idleAcS.IDLE_SWITCH_TIME = 0.16f;
+            idleAcS.IDLE_TRANSITION_TIME = 0.06f;
+            idleAcS.autoIdleSwitch = true;
+            string pickedIdle = "";
+            for (int attempt = 0; attempt < 80; attempt++)
+            {
+                yield return new WaitForSeconds(0.22f);
+                var hB = rigS.GetBoneTransform(HumanBodyBones.Hips);
+                var lfB = rigS.GetBoneTransform(HumanBodyBones.LeftFoot);
+                var rfB = rigS.GetBoneTransform(HumanBodyBones.RightFoot);
+                var hdB = rigS.GetBoneTransform(HumanBodyBones.Head);
+                if (hB == null || lfB == null || rfB == null || hdB == null) continue;
+                float rr = Mathf.Max(0.05f, Vector3.Distance(hdB.position, hB.position));
+                float belowL = (hB.position.y - lfB.position.y) / rr;
+                float belowR = (hB.position.y - rfB.position.y) / rr;
+                float upDot = Vector3.Dot((hdB.position - hB.position).normalized, Vector3.up);
+                bool standing = belowL > 1.25f && belowR > 1.25f && upDot > 0.85f;
+                if (standing)
+                {
+                    pickedIdle = "attempt" + attempt + " belowL=" + belowL.ToString("0.00") +
+                                 " belowR=" + belowR.ToString("0.00") + " up=" + upDot.ToString("0.00");
+                    break;
+                }
+            }
+            idleAcS.autoIdleSwitch = false;
+            Debug.Log("[SelfTestRagdoll] standing idle " + (pickedIdle.Length > 0 ? pickedIdle : "not found") +
+                      " state=" + rigS.GetCurrentAnimatorStateInfo(0).IsName("Idle"));
+            yield return new WaitForSeconds(0.25f);
+        }
+        Transform chestS = rigS.GetBoneTransform(HumanBodyBones.Chest);
+        if (chestS == null) chestS = rigS.GetBoneTransform(HumanBodyBones.Spine);
+        if (chestS == null)
+        {
+            Debug.LogWarning("[SelfTestRagdoll] skipped: no chest bone");
+            yield break;
+        }
+        Vector3 spS = camS.WorldToScreenPoint(chestS.position);
+        Vector2 cursorS = new Vector2(spS.x, spS.y);
+        PetBodyPart partS;
+        Transform boneS;
+        Vector3 worldS;
+        bool hitS = PetHitTest.TryHitPart(camS, rigS, cursorS, out partS, out boneS, out worldS);
+        Debug.Log("[SelfTestRagdoll] hit=" + hitS + " part=" + PetBodyPartUtil.AsciiName(partS) +
+                  " bone=" + (boneS != null ? boneS.name : "null"));
+        if (!hitS) yield break;
+
+        var ctrlS = PetRagdollController.Ensure(rigS);
+        string errS = "";
+        bool beganS = ctrlS.Begin(rigS, camS, layoutS, partS, boneS, worldS, cursorS, out errS);
+        Debug.Log("[SelfTestRagdoll] begin=" + beganS + " err=" + errS + " animatorEnabled=" + rigS.enabled);
+        if (!beganS) yield break;
+
+        Vector2 originS0 = layoutS.PetOrigin;
+        Vector2 hostS0 = layoutS.HostPosition;
+        var diagHips = rigS.GetBoneTransform(HumanBodyBones.Hips);
+        var diagHead = rigS.GetBoneTransform(HumanBodyBones.Head);
+        var diagLFoot = rigS.GetBoneTransform(HumanBodyBones.LeftFoot);
+        var diagRFoot = rigS.GetBoneTransform(HumanBodyBones.RightFoot);
+        var diagLHand = rigS.GetBoneTransform(HumanBodyBones.LeftHand);
+        float minFootLY = 999f, maxFootLY = -999f, minHandLY = 999f, maxHandLY = -999f;
+        float swingMinS = 999f, swingMaxS = -999f;
+        Quaternion hipsRot0S = diagHips != null ? diagHips.rotation : Quaternion.identity;
+        var diagChestS = rigS.GetBoneTransform(HumanBodyBones.Chest);
+        var diagHeadS = rigS.GetBoneTransform(HumanBodyBones.Head);
+        Vector3 torsoUp0S = diagChestS != null && diagHips != null
+            ? (diagChestS.position - diagHips.position).normalized : Vector3.up;
+        Quaternion chestRot0S = diagChestS != null ? diagChestS.rotation : Quaternion.identity;
+        Quaternion headRot0S = diagHeadS != null ? diagHeadS.rotation : Quaternion.identity;
+        float maxTorsoBendS = 0f, maxChestRotS = 0f, maxHeadRotS = 0f;
+        float maxTiltS = 0f, maxAngVelS = 0f, maxLinVelS = 0f, maxTiltAtS = 0f;
+        float maxHipsFromRootS = 0f, maxDesiredAngleS = 0f, maxGrabAccelS = 0f;
+        float maxLookYawS = 0f, maxLookPitchS = 0f, maxKneeS = 0f, maxLeanS = 0f;
+        string poseStartS = RagdollPoseDiag(rigS, "start");
+        float tS = 0f, durS = 1.25f, worstErrS = 0f, maxWalkS = 0f;
+        string poseGroundS = "", poseAirS = "";
+        while (tS < durS)
+        {
+            tS += Time.deltaTime;
+            Vector2 offS;
+            if (tS < 0.7f)
+                offS = new Vector2(120f * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(tS / 0.7f)), 0f);
+            else
+                offS = new Vector2(120f, 90f * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((tS - 0.7f) / 0.55f)));
+            // Closed-loop cursor: the OS cursor moves by offS on the DESKTOP; its window-local
+            // screen position therefore moves opposite to the host window travel.
+            Vector2 hostDeltaS = layoutS.HostPosition - hostS0;
+            Vector2 screenNow = cursorS + offS - new Vector2(hostDeltaS.x, -hostDeltaS.y);
+            ctrlS.Tick(screenNow);
+            worstErrS = Mathf.Max(worstErrS, ctrlS.LastGrabError);
+            maxWalkS = Mathf.Max(maxWalkS, ctrlS.WalkBlend);
+            if (tS < 0.68f && diagHips != null && diagHead != null && diagLFoot != null && diagRFoot != null)
+            {
+                float rrS = Mathf.Max(0.05f, Vector3.Distance(diagHead.position, diagHips.position));
+                float spreadS = (diagLFoot.position.x - diagRFoot.position.x) / rrS;
+                swingMinS = Mathf.Min(swingMinS, spreadS);
+                swingMaxS = Mathf.Max(swingMaxS, spreadS);
+            }
+            if (poseGroundS.Length == 0 && tS >= 0.62f) poseGroundS = RagdollPoseDiag(rigS, "ground");
+            if (poseAirS.Length == 0 && tS >= 1.18f) poseAirS = RagdollPoseDiag(rigS, "air");
+            if (diagHips != null && diagLFoot != null)
+            {
+                float fyS = diagLFoot.position.y - diagHips.position.y;
+                if (fyS < minFootLY) minFootLY = fyS;
+                if (fyS > maxFootLY) maxFootLY = fyS;
+            }
+            if (diagHips != null && diagLHand != null)
+            {
+                float hyS = diagLHand.position.y - diagHips.position.y;
+                if (hyS < minHandLY) minHandLY = hyS;
+                if (hyS > maxHandLY) maxHandLY = hyS;
+            }
+            if (diagHips != null)
+            {
+                float tiltNowS = Quaternion.Angle(hipsRot0S, diagHips.rotation);
+                if (tiltNowS > maxTiltS) { maxTiltS = tiltNowS; maxTiltAtS = tS; }
+                var hrbS = diagHips.GetComponent<Rigidbody>();
+                if (hrbS != null)
+                {
+                    maxAngVelS = Mathf.Max(maxAngVelS, hrbS.angularVelocity.magnitude);
+                    maxLinVelS = Mathf.Max(maxLinVelS, hrbS.velocity.magnitude);
+                }
+            }
+            if (diagHead != null && diagHips != null && diagChestS != null)
+                maxTorsoBendS = Mathf.Max(maxTorsoBendS, Vector3.Angle(torsoUp0S, diagChestS.position - diagHips.position));
+            if (diagChestS != null)
+                maxChestRotS = Mathf.Max(maxChestRotS, Quaternion.Angle(chestRot0S, diagChestS.rotation));
+            if (diagHeadS != null)
+            {
+                // Head transform carries the visual gaze turn between physics steps; measure
+                // the physics pose from its Rigidbody so headRot reflects real torso lean only.
+                var hrS = diagHeadS.GetComponent<Rigidbody>();
+                Quaternion headNowS = hrS != null ? hrS.rotation : diagHeadS.rotation;
+                maxHeadRotS = Mathf.Max(maxHeadRotS, Quaternion.Angle(headRot0S, headNowS));
+            }
+            maxHipsFromRootS = Mathf.Max(maxHipsFromRootS, ctrlS.HipsTiltFromRoot);
+            maxDesiredAngleS = Mathf.Max(maxDesiredAngleS, ctrlS.DesiredHipsAngle);
+            maxGrabAccelS = Mathf.Max(maxGrabAccelS, ctrlS.GrabSpringAccel);
+            maxLookYawS = Mathf.Max(maxLookYawS, Mathf.Abs(ctrlS.LookYawDeg));
+            maxLookPitchS = Mathf.Max(maxLookPitchS, Mathf.Abs(ctrlS.LookPitchDeg));
+            maxKneeS = Mathf.Max(maxKneeS, ctrlS.KneeBendDeg);
+            maxLeanS = Mathf.Max(maxLeanS, Mathf.Abs(ctrlS.LeanRollDeg));
+            yield return null;
+        }
+        Debug.Log("[SelfTestRagdoll] pose " + poseStartS + " | " + poseGroundS + " | " + poseAirS +
+                  " | footSpread " + swingMinS.ToString("0.00") + ".." + swingMaxS.ToString("0.00"));
+        Vector2 originS1 = layoutS.PetOrigin;
+        string statusS = PetRagdollController.LastStatus;
+        Debug.Log("[SelfTestRagdoll] torsoS " + ctrlS.DiagnoseTorso());
+        ctrlS.End();
+        bool recoverStartS = ctrlS.Recovering;
+        yield return new WaitForSecondsRealtime(Mathf.Max(0.1f, PetRagdollSettings.RecoverTime) + 0.15f);
+        int leftoversS = rigS.GetComponentsInChildren<Rigidbody>(true).Length;
+        bool idleS = rigS.enabled && rigS.GetCurrentAnimatorStateInfo(0).IsName("Idle");
+        var acS = rigS.GetComponent<AvatarAnimatorController>();
+        Debug.Log("[SelfTestRagdoll] end animatorEnabled=" + rigS.enabled + " stateIdle=" + idleS +
+                  " originDelta=" + (originS1 - originS0).ToString("0.0") +
+                  " worstGrabError=" + worstErrS.ToString("0.000") + "m" +
+                  " maxWalk=" + maxWalkS.ToString("0.00") +
+                  " recoverStart=" + recoverStartS +
+                  " recovering=" + ctrlS.Recovering +
+                  " leftovers=" + leftoversS +
+                  " controllerDragging=" + (acS != null && acS.isDragging) +
+                  " maxTilt=" + maxTiltS.ToString("0.0") + "@" + maxTiltAtS.ToString("0.00") + "s" +
+                  " maxAngVel=" + maxAngVelS.ToString("0.0") +
+                  " maxLinVel=" + maxLinVelS.ToString("0.0") +
+                  " torsoBend=" + maxTorsoBendS.ToString("0.0") +
+                  " chestRot=" + maxChestRotS.ToString("0.0") +
+                  " headRot=" + maxHeadRotS.ToString("0.0") +
+                  " hipsFromRoot=" + maxHipsFromRootS.ToString("0.0") +
+                  " desiredAngle=" + maxDesiredAngleS.ToString("0.0") +
+                  " maxGrabAccel=" + maxGrabAccelS.ToString("0.0") +
+                  " lookYaw=" + maxLookYawS.ToString("0.0") +
+                  " lookPitch=" + maxLookPitchS.ToString("0.0") +
+                  " kneeBend=" + maxKneeS.ToString("0.0") +
+                  " lean=" + maxLeanS.ToString("0.0") +
+                  " footLift=" + Mathf.Max(0f, maxFootLY - minFootLY).ToString("0.000") +
+                  " handLift=" + Mathf.Max(0f, maxHandLY - minHandLY).ToString("0.000") +
+                  " walkSpeed=" + ctrlS.WalkSpeedNorm.ToString("0.00") +
+                  " gaitAmp=" + ctrlS.WalkAmpDeg.ToString("0.0") +
+                  " thigh=" + ctrlS.ThighSwingMinDeg.ToString("0.0") + ".." + ctrlS.ThighSwingMaxDeg.ToString("0.0") +
+                  " status=" + statusS);
+
+        // Scenario 2: drag by the left hand horizontally (the thrash case).
+        yield return new WaitForSeconds(0.5f);
+        Transform handS = rigS.GetBoneTransform(HumanBodyBones.LeftHand);
+        if (handS != null)
+        {
+            Vector3 hsp = camS.WorldToScreenPoint(handS.position);
+            Vector2 hcur = new Vector2(hsp.x, hsp.y);
+            PetBodyPart hpart; Transform hbone; Vector3 hworld;
+            if (PetHitTest.TryHitPart(camS, rigS, hcur, out hpart, out hbone, out hworld))
+            {
+                string herr = "";
+                bool hbegan = ctrlS.Begin(rigS, camS, layoutS, hpart, hbone, hworld, hcur, out herr);
+                Debug.Log("[SelfTestRagdoll] handhit part=" + PetBodyPartUtil.AsciiName(hpart) + " bone=" +
+                          (hbone != null ? hbone.name : "null") + " begin=" + hbegan + " err=" + herr);
+                if (hbegan)
+                {
+                    Vector2 hhost0 = layoutS.HostPosition;
+                    Debug.Log("[SelfTestRagdoll] handpose " + RagdollPoseDiag(rigS, "hstart"));
+                    var hHips = rigS.GetBoneTransform(HumanBodyBones.Hips);
+                    Quaternion hRot0 = hHips.rotation;
+                    var hHeadT = rigS.GetBoneTransform(HumanBodyBones.Head);
+                    var hChestT = rigS.GetBoneTransform(HumanBodyBones.Chest);
+                    Vector3 hTorso0 = hChestT != null ? (hChestT.position - hHips.position).normalized : Vector3.up;
+                    Quaternion hChest0 = hChestT != null ? hChestT.rotation : Quaternion.identity;
+                    Quaternion hHead0 = hHeadT != null ? hHeadT.rotation : Quaternion.identity;
+                    float hT = 0f, hDur = 0.75f, hWorst = 0f, hTilt = 0f, hAng = 0f, hLin = 0f;
+                    float hTorsoBend = 0f, hChestRot = 0f, hHeadRot = 0f;
+                    float hLookYaw = 0f, hLookPitch = 0f, hKnee = 0f;
+                    while (hT < hDur)
+                    {
+                        hT += Time.deltaTime;
+                        Vector2 hoff = new Vector2(100f * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(hT / 0.6f)), 0f);
+                        Vector2 hhostD = layoutS.HostPosition - hhost0;
+                        Vector2 hscreen = hcur + hoff - new Vector2(hhostD.x, -hhostD.y);
+                        ctrlS.Tick(hscreen);
+                        hWorst = Mathf.Max(hWorst, ctrlS.LastGrabError);
+                        if (hHips != null)
+                        {
+                            hTilt = Mathf.Max(hTilt, Quaternion.Angle(hRot0, hHips.rotation));
+                            var hrb = hHips.GetComponent<Rigidbody>();
+                            if (hrb != null)
+                            {
+                                hAng = Mathf.Max(hAng, hrb.angularVelocity.magnitude);
+                                hLin = Mathf.Max(hLin, hrb.velocity.magnitude);
+                            }
+                        }
+                        if (hChestT != null && hHips != null)
+                            hTorsoBend = Mathf.Max(hTorsoBend, Vector3.Angle(hTorso0, hChestT.position - hHips.position));
+                        if (hChestT != null)
+                            hChestRot = Mathf.Max(hChestRot, Quaternion.Angle(hChest0, hChestT.rotation));
+                        if (hHeadT != null)
+                        {
+                            var hhr = hHeadT.GetComponent<Rigidbody>();
+                            Quaternion hNow = hhr != null ? hhr.rotation : hHeadT.rotation;
+                            hHeadRot = Mathf.Max(hHeadRot, Quaternion.Angle(hHead0, hNow));
+                        }
+                        hLookYaw = Mathf.Max(hLookYaw, Mathf.Abs(ctrlS.LookYawDeg));
+                        hLookPitch = Mathf.Max(hLookPitch, Mathf.Abs(ctrlS.LookPitchDeg));
+                        hKnee = Mathf.Max(hKnee, ctrlS.KneeBendDeg);
+                        yield return null;
+                    }
+                    string hpose = RagdollPoseDiag(rigS, "handend");
+                    Debug.Log("[SelfTestRagdoll] torsoH " + ctrlS.DiagnoseTorso());
+                    ctrlS.End();
+                    bool hRecoverStart = ctrlS.Recovering;
+                    yield return new WaitForSecondsRealtime(Mathf.Max(0.1f, PetRagdollSettings.RecoverTime) + 0.15f);
+                    Debug.Log("[SelfTestRagdoll] hand err=" + hWorst.ToString("0.000") + "m tilt=" +
+                              hTilt.ToString("0.0") + " maxAngVel=" + hAng.ToString("0.0") +
+                              " maxLinVel=" + hLin.ToString("0.0") +
+                              " torsoBend=" + hTorsoBend.ToString("0.0") +
+                              " chestRot=" + hChestRot.ToString("0.0") +
+                              " headRot=" + hHeadRot.ToString("0.0") +
+                              " lookYaw=" + hLookYaw.ToString("0.0") +
+                              " lookPitch=" + hLookPitch.ToString("0.0") +
+                              " kneeBend=" + hKnee.ToString("0.0") + " pose=" + hpose +
+                              " recoverStart=" + hRecoverStart + " recovering=" + ctrlS.Recovering +
+                              " animatorEnabled=" + rigS.enabled + " stateIdle=" +
+                              rigS.GetCurrentAnimatorStateInfo(0).IsName("Idle") + " leftovers=" +
+                              rigS.GetComponentsInChildren<Rigidbody>(true).Length);
+                }
+            }
+        }
+        // Scenario 3: drag by the left foot (foot/hand drags used to pitch the head back).
+        yield return new WaitForSeconds(0.5f);
+        Transform footS = rigS.GetBoneTransform(HumanBodyBones.LeftFoot);
+        if (footS != null)
+        {
+            Vector3 fsp = camS.WorldToScreenPoint(footS.position);
+            Vector2 fcur = new Vector2(fsp.x, fsp.y);
+            PetBodyPart fpart; Transform fbone; Vector3 fworld;
+            if (PetHitTest.TryHitPart(camS, rigS, fcur, out fpart, out fbone, out fworld))
+            {
+                string ferr = "";
+                bool fbegan = ctrlS.Begin(rigS, camS, layoutS, fpart, fbone, fworld, fcur, out ferr);
+                Debug.Log("[SelfTestRagdoll] foothit part=" + PetBodyPartUtil.AsciiName(fpart) + " bone=" +
+                          (fbone != null ? fbone.name : "null") + " begin=" + fbegan + " err=" + ferr);
+                if (fbegan)
+                {
+                    Vector2 fhost0 = layoutS.HostPosition;
+                    Debug.Log("[SelfTestRagdoll] footpose " + RagdollPoseDiag(rigS, "fstart"));
+                    var fHips = rigS.GetBoneTransform(HumanBodyBones.Hips);
+                    var fHead = rigS.GetBoneTransform(HumanBodyBones.Head);
+                    var fChest = rigS.GetBoneTransform(HumanBodyBones.Chest);
+                    Quaternion fRot0 = fHips.rotation;
+                    Vector3 fTorso0 = fChest != null ? (fChest.position - fHips.position).normalized : Vector3.up;
+                    Quaternion fChest0 = fChest != null ? fChest.rotation : Quaternion.identity;
+                    Quaternion fHead0 = fHead != null ? fHead.rotation : Quaternion.identity;
+                    float fT = 0f, fDur = 1.1f, fWorst = 0f, fTilt = 0f, fAng = 0f, fLin = 0f;
+                    float fTorsoBend = 0f, fChestRot = 0f, fHeadRot = 0f;
+                    float fLookYaw = 0f, fLookPitch = 0f, fKneeBend = 0f, fKneeActual = 0f;
+                    float fHipFlex = 0f, fKneeFlexSigned = 0f;
+                    var fUpper = rigS.GetBoneTransform(HumanBodyBones.LeftUpperLeg);
+                    var fLower = rigS.GetBoneTransform(HumanBodyBones.LeftLowerLeg);
+                    Quaternion fLowerRel0 = fUpper != null && fLower != null
+                        ? Quaternion.Inverse(fUpper.rotation) * fLower.rotation : Quaternion.identity;
+                    while (fT < fDur)
+                    {
+                        fT += Time.deltaTime;
+                        Vector2 foff;
+                        if (fT < 0.6f)
+                            foff = new Vector2(100f * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(fT / 0.6f)), 0f);
+                        else
+                            foff = new Vector2(100f, 110f * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((fT - 0.6f) / 0.5f)));
+                        Vector2 fhostD = layoutS.HostPosition - fhost0;
+                        Vector2 fscreen = fcur + foff - new Vector2(fhostD.x, -fhostD.y);
+                        ctrlS.Tick(fscreen);
+                        fWorst = Mathf.Max(fWorst, ctrlS.LastGrabError);
+                        if (fHips != null)
+                        {
+                            fTilt = Mathf.Max(fTilt, Quaternion.Angle(fRot0, fHips.rotation));
+                            var frb = fHips.GetComponent<Rigidbody>();
+                            if (frb != null)
+                            {
+                                fAng = Mathf.Max(fAng, frb.angularVelocity.magnitude);
+                                fLin = Mathf.Max(fLin, frb.velocity.magnitude);
+                            }
+                        }
+                        if (fChest != null && fHips != null)
+                            fTorsoBend = Mathf.Max(fTorsoBend, Vector3.Angle(fTorso0, fChest.position - fHips.position));
+                        if (fChest != null)
+                            fChestRot = Mathf.Max(fChestRot, Quaternion.Angle(fChest0, fChest.rotation));
+                        if (fHead != null)
+                        {
+                            var fhr = fHead.GetComponent<Rigidbody>();
+                            Quaternion fNow = fhr != null ? fhr.rotation : fHead.rotation;
+                            fHeadRot = Mathf.Max(fHeadRot, Quaternion.Angle(fHead0, fNow));
+                        }
+                        fLookYaw = Mathf.Max(fLookYaw, Mathf.Abs(ctrlS.LookYawDeg));
+                        fLookPitch = Mathf.Max(fLookPitch, Mathf.Abs(ctrlS.LookPitchDeg));
+                        fKneeBend = Mathf.Max(fKneeBend, ctrlS.KneeBendDeg);
+                        fHipFlex = Mathf.Max(fHipFlex, ctrlS.LegHipFlexDeg);
+                        fKneeFlexSigned = Mathf.Max(fKneeFlexSigned, ctrlS.LegKneeFlexDeg);
+                        if (fUpper != null && fLower != null)
+                        {
+                            Quaternion rel = Quaternion.Inverse(fUpper.rotation) * fLower.rotation;
+                            fKneeActual = Mathf.Max(fKneeActual, Quaternion.Angle(fLowerRel0, rel));
+                        }
+                        yield return null;
+                    }
+                    string fpose = RagdollPoseDiag(rigS, "footend");
+                    Debug.Log("[SelfTestRagdoll] torsoF " + ctrlS.DiagnoseTorso());
+                    Debug.Log("[SelfTestRagdoll] legF " + ctrlS.DiagnoseLeg(0));
+                    Debug.Log("[SelfTestRagdoll] gazeF " + ctrlS.DiagnoseGaze());
+                    ctrlS.End();
+                    bool fRecoverStart = ctrlS.Recovering;
+                    yield return new WaitForSecondsRealtime(Mathf.Max(0.1f, PetRagdollSettings.RecoverTime) + 0.15f);
+                    Debug.Log("[SelfTestRagdoll] foot err=" + fWorst.ToString("0.000") + "m tilt=" +
+                              fTilt.ToString("0.0") + " maxAngVel=" + fAng.ToString("0.0") +
+                              " maxLinVel=" + fLin.ToString("0.0") +
+                              " torsoBend=" + fTorsoBend.ToString("0.0") +
+                              " chestRot=" + fChestRot.ToString("0.0") +
+                              " headRot=" + fHeadRot.ToString("0.0") +
+                              " lookYaw=" + fLookYaw.ToString("0.0") +
+                              " lookPitch=" + fLookPitch.ToString("0.0") +
+                              " kneeBend=" + fKneeBend.ToString("0.0") +
+                              " kneeActual=" + fKneeActual.ToString("0.0") +
+                              " hipFlex=" + fHipFlex.ToString("0.0") +
+                              " kneeFlex=" + fKneeFlexSigned.ToString("0.0") + " pose=" + fpose +
+                              " recoverStart=" + fRecoverStart + " recovering=" + ctrlS.Recovering +
+                              " animatorEnabled=" + rigS.enabled + " stateIdle=" +
+                              rigS.GetCurrentAnimatorStateInfo(0).IsName("Idle") + " leftovers=" +
+                              rigS.GetComponentsInChildren<Rigidbody>(true).Length);
+                }
+            }
+        }
+        // Scenario 4: hand drag with the "手部追踪" reach IK switched OFF. The drag ragdoll must
+        // still raise the grabbed arm toward the pointer on its own side (the reach IK only
+        // handles passive proximity reaching, not grabbing).
+        yield return new WaitForSeconds(0.4f);
+        var reachS = rigS.GetComponent<PetReachIK>();
+        bool savedReach = reachS != null && reachS.enableReach;
+        if (reachS != null) reachS.enableReach = false;
+        Transform rhHand = rigS.GetBoneTransform(HumanBodyBones.RightHand);
+        if (rhHand != null)
+        {
+            Vector3 hp = camS.WorldToScreenPoint(rhHand.position);
+            Vector2 hcur = new Vector2(hp.x, hp.y);
+            PetBodyPart rpart; Transform rbone; Vector3 rworld;
+            if (PetHitTest.TryHitPart(camS, rigS, hcur, out rpart, out rbone, out rworld))
+            {
+                string rerr = "";
+                bool rbeg = ctrlS.Begin(rigS, camS, layoutS, rpart, rbone, rworld, hcur, out rerr);
+                Debug.Log("[SelfTestRagdoll] noIK hit part=" + PetBodyPartUtil.AsciiName(rpart) +
+                          " bone=" + (rbone != null ? rbone.name : "null") + " begin=" + rbeg + " err=" + rerr);
+                if (rbeg)
+                {
+                    Vector2 rhost0 = layoutS.HostPosition;
+                    var rHips = rigS.GetBoneTransform(HumanBodyBones.Hips);
+                    var rShoulder = rigS.GetBoneTransform(HumanBodyBones.RightUpperArm);
+                    float rT = 0f, rDur = 0.9f, rWorst = 0f, rAboveStart = 0f, rAboveMax = -999f;
+                    float rSideMax = -999f, rSideMin = 999f;
+                    Transform rHead = rigS.GetBoneTransform(HumanBodyBones.Head);
+                    while (rT < rDur)
+                    {
+                        rT += Time.deltaTime;
+                        Vector2 roff = new Vector2(55f * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(rT / 0.85f)),
+                                                   -140f * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(rT / 0.85f)));
+                        Vector2 rhostD = layoutS.HostPosition - rhost0;
+                        // roff is desktop Y-down; client cursor is Y-up, so the desktop up
+                        // travel (-roff.y) maps to +client y and host travel cancels it.
+                        Vector2 rscreen = hcur + new Vector2(roff.x - rhostD.x, -roff.y + rhostD.y);
+                        ctrlS.Tick(rscreen);
+                        rWorst = Mathf.Max(rWorst, ctrlS.LastGrabError);
+                        if (rHips != null && rShoulder != null)
+                        {
+                            float rr = Mathf.Max(0.05f, Vector3.Distance(rHips.position,
+                                rHead != null ? rHead.position : rHips.position + Vector3.up));
+                            float above = (rhHand.position.y - rShoulder.position.y) / rr;
+                            if (rT < 0.05f) rAboveStart = above;
+                            rAboveMax = Mathf.Max(rAboveMax, above);
+                            Vector3 hs = camS.WorldToScreenPoint(rhHand.position);
+                            Vector3 ss = camS.WorldToScreenPoint(rShoulder.position);
+                            float sideDx = (hs.x - ss.x) / Mathf.Max(1f, rr * 120f);
+                            rSideMax = Mathf.Max(rSideMax, sideDx);
+                            rSideMin = Mathf.Min(rSideMin, sideDx);
+                        }
+                        yield return null;
+                    }
+                    Debug.Log("[SelfTestRagdoll] noIK arm err=" + rWorst.ToString("0.000") + "m" +
+                              " handAboveShoulder=" + rAboveStart.ToString("0.00") + "->" + rAboveMax.ToString("0.00") +
+                              " handSideDx=" + rSideMin.ToString("0.00") + ".." + rSideMax.ToString("0.00") +
+                              " pose=" + RagdollPoseDiag(rigS, "noikend") + " arm=" + ctrlS.DiagnoseArm() +
+                              " status=" + PetRagdollController.LastStatus);
+                    ctrlS.End();
+                    yield return new WaitForSecondsRealtime(Mathf.Max(0.1f, PetRagdollSettings.RecoverTime) + 0.15f);
+                }
+            }
+        }
+        if (reachS != null) reachS.enableReach = savedReach;
+        yield return new WaitForSeconds(0.2f);
+        Application.Quit(0);
     }
 
     /// <summary>
@@ -1658,6 +2155,8 @@ public class PetHUD : MonoBehaviour
         // 手部追踪总开关（设置 → 其他）：立即作用到已挂好的伸手 IK，无需重启。
         handTracking = cfg == null || cfg.interaction == null || cfg.interaction.handTracking;
         if (reach != null) reach.enableReach = handTracking;
+        // 开发者选项 → 拖拽布娃娃：保存设置时立即应用开关与参数（无需重启）。
+        if (cfg != null) PetRagdollSettings.Apply(cfg.devRagdoll);
         if (skillsPanel != null) skillsPanel.SetConfig(cfg);
     }
 

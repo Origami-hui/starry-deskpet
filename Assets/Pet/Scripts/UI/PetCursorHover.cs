@@ -1,5 +1,6 @@
 using UnityEngine;
 using UnityEngine.EventSystems;
+using UnityEngine.UI;
 
 /// <summary>
 /// Changes the OS pointer while the mouse is over this UI element: hand for buttons,
@@ -15,6 +16,8 @@ public class PetCursorHover : MonoBehaviour, IPointerEnterHandler, IPointerExitH
     public void OnPointerEnter(PointerEventData eventData)
     {
         if (!isActiveAndEnabled) return;
+        var selectable = GetComponent<Selectable>();
+        if (selectable != null && !selectable.interactable) return;
         hovered = true;
         PetCursor.Hover(this, kind);
     }
@@ -27,7 +30,15 @@ public class PetCursorHover : MonoBehaviour, IPointerEnterHandler, IPointerExitH
 
     private void Update()
     {
-        if (hovered) PetCursor.Hover(this, kind);
+        if (!hovered) return;
+        var selectable = GetComponent<Selectable>();
+        if (selectable != null && !selectable.interactable)
+        {
+            hovered = false;
+            PetCursor.Release(this);
+            return;
+        }
+        PetCursor.Hover(this, kind);
     }
 
     private void OnDisable()

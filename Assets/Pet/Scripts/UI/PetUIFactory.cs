@@ -605,6 +605,19 @@ public static class PetUIFactory
         return t;
     }
 
+    /// <summary>
+    /// Shows the OS hand pointer while hovered over any clickable widget. Every panel button
+    /// goes through the factories here, so attaching the cursor hook once at creation covers
+    /// all of them (including dynamically rebuilt rows and dropdown options).
+    /// </summary>
+    public static void HandCursor(GameObject go)
+    {
+        if (go == null) return;
+        var hover = go.GetComponent<PetCursorHover>();
+        if (hover == null) hover = go.AddComponent<PetCursorHover>();
+        hover.kind = PetCursor.Kind.Hand;
+    }
+
     public static Button Btn(Transform parent, string label, UnityAction onClick,
         int fontSize = 13, Color? bg = null, Color? textColor = null, int radius = 9, Color? border = null)
     {
@@ -614,6 +627,7 @@ public static class PetUIFactory
         var img = RoundedGraphic(go, radius, Color.white);   // tinted by the ColorBlock below
 
         var btn = go.AddComponent<Button>();
+        HandCursor(go);
         btn.targetGraphic = img;
         var colors = btn.colors;
         colors.normalColor = baseColor;
@@ -674,6 +688,7 @@ public static class PetUIFactory
         var img = RoundedGraphic(go, radius, Color.white);   // tinted by the ColorBlock
 
         var btn = go.AddComponent<Button>();
+        HandCursor(go);
         btn.targetGraphic = img;
         var colors = btn.colors;
         colors.normalColor = new Color(1f, 1f, 1f, 0f);
@@ -958,6 +973,7 @@ public static class PetUIFactory
         knobRt.sizeDelta = new Vector2(height - 6f, height - 6f);
 
         var btn = go.GetComponent<Button>();
+        HandCursor(go);
         btn.targetGraphic = track;
 
         var toggle = go.AddComponent<PetToggle>();
@@ -1005,19 +1021,23 @@ public static class PetUIFactory
         var handleArea = new GameObject("Handle Slide Area", typeof(RectTransform));
         handleArea.transform.SetParent(go.transform, false);
         var handleAreaRt = (RectTransform)handleArea.transform;
-        handleAreaRt.anchorMin = Vector2.zero;
-        handleAreaRt.anchorMax = Vector2.one;
-        handleAreaRt.offsetMin = new Vector2(7f, 0f);
-        handleAreaRt.offsetMax = new Vector2(-7f, 0f);
+        // Slider drives the handle's vertical anchors to 0..1, so the handle is as tall as
+        // this container (plus its own sizeDelta.y). Stretching the container over the whole
+        // row made a 40px-tall thumb that overlapped the slider above/below; keep the container
+        // a slim band centred in the row so the thumb stays a compact pill.
+        handleAreaRt.anchorMin = new Vector2(0f, 0.5f);
+        handleAreaRt.anchorMax = new Vector2(1f, 0.5f);
+        handleAreaRt.offsetMin = new Vector2(7f, -7f);
+        handleAreaRt.offsetMax = new Vector2(-7f, 7f);
 
         var handleGo = new GameObject("Handle", typeof(RectTransform));
         handleGo.transform.SetParent(handleArea.transform, false);
-        var handleImg = RoundedGraphic(handleGo, 8, Color.white);
+        var handleImg = RoundedGraphic(handleGo, 5, Color.white);
         AddShadow(handleImg, 0.22f, -2f);
         var handleRt = (RectTransform)handleGo.transform;
         handleRt.anchorMin = new Vector2(0f, 0.5f);
         handleRt.anchorMax = new Vector2(0f, 0.5f);
-        handleRt.sizeDelta = new Vector2(16f, 16f);
+        handleRt.sizeDelta = new Vector2(14f, 0f);
 
         var slider = go.GetComponent<Slider>();
         slider.fillRect = fillRt;

@@ -69,8 +69,10 @@ public class PetVoicePlayer : MonoBehaviour
     {
         config = cfg;
         if (cfg == null) return;
-        enabled = cfg.tts.enabled;
         provider = string.IsNullOrEmpty(cfg.tts.provider) ? "deepseek" : cfg.tts.provider;
+        // 语音输出由设置面板的独立开关控制；关闭时立即中止正在进行的合成或播放。
+        enabled = cfg.tts.enabled && provider != "off";
+        if (!enabled) Cancel();
         localBaseUrl = string.IsNullOrEmpty(cfg.tts.localBaseUrl) ? "http://127.0.0.1:8765" : cfg.tts.localBaseUrl;
         deepseekVoice = string.IsNullOrEmpty(cfg.tts.voice) ? "stella" : cfg.tts.voice;
         ttsApiKey = cfg.tts.apiKey;
@@ -119,6 +121,7 @@ public class PetVoicePlayer : MonoBehaviour
         {
             speechInFlight = false;
             speechAudioStarted = false;
+            Debug.Log("[Voice] disabled (enabled=" + enabled + " provider=" + provider + ")");
             return;
         }
         // Provider may be built lazily if Configure was not called yet.

@@ -41,6 +41,16 @@ public class AvatarGravityController : MonoBehaviour
 
     void Update()
     {
+        // P0 active-ragdoll drag: PetOrigin is rebased every frame by the drag controller, so
+        // the large host-window travel would otherwise slam a huge fake impact into the
+        // SpringBones. Keep the window baseline fresh and apply no impact while dragging.
+        if (PetRagdollController.Active)
+        {
+            currentForce = Vector3.zero;
+            previousWindowPos = GetWindowPosition();
+            return;
+        }
+
         Vector2Int currentWindowPos = GetWindowPosition();
         Vector2Int delta = currentWindowPos - previousWindowPos;
 

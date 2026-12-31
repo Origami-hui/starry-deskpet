@@ -250,6 +250,11 @@ def load_memories():
     entries = read_jsonl()
     if entries is None:
         entries = []
+    # Old soft-delete left archived lines after the user deleted them; purge once.
+    kept = [e for e in entries if e.get("status") != "archived"]
+    if len(kept) != len(entries):
+        entries = kept
+        save_memories(entries)
     extra = read_markdown()
     if extra:
         keys = set(memory_key(e.get("text", "")) for e in entries)
@@ -318,7 +323,7 @@ BUILTIN_TOOLS = [
     },
     {
         "name": "forget_memory",
-        "description": "把一条记忆归档，不再注入或检索。",
+        "description": "删除一条记忆，不再注入或检索，也不再保留在 memories.jsonl。",
         "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]},
     },
     {
@@ -665,7 +670,7 @@ def handle(msg):
             items.append(entry)
             rows = active(items)
             while len(rows) > MEMORY_MAX_ENTRIES:
-                rows[0]["status"] = "archived"
+                items.remove(rows[0])
                 rows.pop(0)
             saved = save_memories(items)
             memory_text_result(idv, json.dumps({
@@ -727,10 +732,9 @@ def handle(msg):
                 memory_text_result(idv, json.dumps(
                     {"ok": False, "error": "找不到这条记忆（id 不对）"}, ensure_ascii=False))
                 return
-            entry["status"] = "archived"
-            entry["updated_at"] = now_iso()
+            items.remove(entry)
             memory_text_result(idv, json.dumps(
-                {"ok": save_memories(items), "note": "记忆已归档，不再使用"}, ensure_ascii=False))
+                {"ok": save_memories(items), "note": "记忆已删除"}, ensure_ascii=False))
             return
         if short == "pin_memory":
             items = load_memories()

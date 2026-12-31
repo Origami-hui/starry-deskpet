@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -137,9 +138,9 @@ public class PetSpeakUpAgent : MonoBehaviour
             return;
         }
 
-        if (!HasAgentSession())
+        if (!CanUseAgentBrain())
         {
-            Record("AI模式配置未设为 DSH 智能体，或尚无对话，本次不触发");
+            Record("AI模式配置未设为 DSH 智能体，本次不触发");
             return;
         }
 
@@ -208,8 +209,7 @@ public class PetSpeakUpAgent : MonoBehaviour
         var s = SpeakUpSettings();
         if (chat == null) { Record("对话组件尚未就绪"); return; }
         if (chat.IsStreaming) { Record("对话进行中，本次不触发"); return; }
-        if (chat.config == null || !chat.config.BrainEnabled) { Record("AI模式配置未设为 DSH 智能体，无法主动搭话"); return; }
-        if (!HasAgentSession()) { Record("尚无 DSH 会话，请先完成一次对话"); return; }
+        if (!CanUseAgentBrain()) { Record("AI模式配置未设为 DSH 智能体，无法主动搭话"); return; }
         string contextNote = PickContextNote(s);
         string prompt = BuildPrompt(s.triggerText, now, contextNote);
         if (!chat.SendProactive(prompt))
@@ -318,17 +318,15 @@ public class PetSpeakUpAgent : MonoBehaviour
     }
 
     /// <summary>
-    /// The proactive turn needs a session to talk in. The pet keeps exactly one resumable DSH
-    /// session (config.harness.sessionId); without it there is nobody to speak to yet.
-    /// The brain must also be the DSH agent — the local API backend has no agent session to
-    /// hold a spontaneous turn.
+    /// 主动搭话只需要 DSH 智能体大脑处于启用状态，不要求事先存在 config.harness.sessionId：
+    /// DSH 运行时在首次 session/prompt 时会自动建会话并落盘（懒启动也适用）。
+    /// 本地 API 后端没有完整智能体循环，不能承载主动回合，所以这里必须检查 AgentTools 能力。
     /// </summary>
-    private bool HasAgentSession()
+    private bool CanUseAgentBrain()
     {
         var cfg = chat != null ? chat.config : null;
         if (cfg == null || !cfg.BrainEnabled) return false;
-        if (cfg.harness == null) return false;
-        return !string.IsNullOrEmpty(cfg.harness.sessionId);
+        return (chat.ActiveCapabilities & HarnessCapability.AgentTools) != 0;
     }
 
     // ---- manual triggers (settings card) ----------------------------------
@@ -347,14 +345,26 @@ public class PetSpeakUpAgent : MonoBehaviour
     }
 
     /// <summary>
-    /// 真发一次：跳过等待与试运行，立刻把念头送进桌宠自己的会话（当场验证用）。
+    /// 真发一次：跳过等待、试运行以及「启用」开关，立刻把念头送进桌宠自己的会话（当场验证用）。
+    /// 返回具体失败原因，供设置浮层显示准确的 Toast，而不是笼统提示「切到 DSH」。
     /// </summary>
-    public void ForceSpeak()
+    public bool ForceSpeak(out string reason)
     {
-        var s = SpeakUpSettings();
-        if (!s.enabled) { Record("主动搭话已关闭，请先在设置中启用"); return; }
-        if (!HasAgentSession()) { Record("AI模式配置未设为 DSH 智能体，或尚无对话"); return; }
+        reason = null;
+        if (chat == null) { reason = "主动搭话尚未就绪，请重启桌宠"; return false; }
+        if (chat.config == null || !chat.config.BrainEnabled)
+        {
+            reason = "请先在「AI模式配置」中启用 DSH 智能体";
+            return false;
+        }
+        if ((chat.ActiveCapabilities & HarnessCapability.AgentTools) == 0)
+        {
+            reason = "DSH 智能体暂不可用（运行时未就绪或已降级到本地 API），请稍后再试";
+            return false;
+        }
+        if (chat.IsStreaming) { reason = "对话进行中，请等这一轮结束再试"; return false; }
         Speak(DateTime.Now);
+        return true;
     }
 
     // ---- reply handling ---------------------------------------------------
@@ -385,28 +395,56 @@ public class PetSpeakUpAgent : MonoBehaviour
         Record("主动回复：" + (text.Length > 40 ? text.Substring(0, 40) + "…" : text));
 
         // 推送到用户的微信聊天（IM host 的主动投递通道）。
+        // 刚开启微信 / 刚切回 DSH 时 sidecar 可能还在启动，等它就绪后再推，避免这一轮白丢。
+        var cfg = chat != null ? chat.config : null;
         var host = PetWeChatHost.Instance;
-        if (host != null && host.CanPushToWeChat)
-        {
-            // Arm the WeChat sidecar's private-chat guidance BEFORE pushing so even an instant
-            // answer sees what the pet just asked (the sidecar's own DSH session never receives
-            // proactive lines sent through the iLink delivery channel).
-            host.SetProactiveContext(text, (ctxOk, ctxErr) =>
-            {
-                if (!ctxOk) Debug.LogWarning("[SpeakUp] 主动搭话上下文注入失败：" + ctxErr);
-            });
-            host.PushProactiveText(text, (ok, err) =>
-            {
-                Record(ok ? "已推送到微信聊天" : "微信推送失败：" + err);
-                if (!ok) host.ClearProactiveContext();
-            });
-        }
+        if (cfg == null || cfg.wechat == null || !cfg.wechat.enabled)
+            Record("微信远程聊天未开启，未推送到微信（可在设置中打开）");
+        else if (host == null || !host.CanPushToWeChat)
+            StartCoroutine(PushToWeChatWhenReady(text));
         else
-        {
-            Record("微信未连接，未推送到微信");
-        }
+            PushToWeChatNow(host, text);
 
         OnReply?.Invoke(text);
+    }
+
+    /// <summary>等微信 sidecar 连上后补推这一条主动回复（最多等 45 秒）。</summary>
+    private IEnumerator PushToWeChatWhenReady(string text)
+    {
+        float deadline = Time.unscaledTime + 45f;
+        while (Time.unscaledTime < deadline)
+        {
+            var host = PetWeChatHost.Instance;
+            if (host != null && host.CanPushToWeChat)
+            {
+                PushToWeChatNow(host, text);
+                yield break;
+            }
+            var cfg = chat != null ? chat.config : null;
+            if (cfg == null || cfg.wechat == null || !cfg.wechat.enabled)
+            {
+                Record("微信远程聊天已关闭，未推送到微信");
+                yield break;
+            }
+            yield return new WaitForSecondsRealtime(0.5f);
+        }
+        Record("微信服务始终未连接，未推送到微信（请检查设置里的微信连接状态）");
+    }
+
+    private void PushToWeChatNow(PetWeChatHost host, string text)
+    {
+        // Arm the WeChat sidecar's private-chat guidance BEFORE pushing so even an instant
+        // answer sees what the pet just asked (the sidecar's own DSH session never receives
+        // proactive lines sent through the iLink delivery channel).
+        host.SetProactiveContext(text, (ctxOk, ctxErr) =>
+        {
+            if (!ctxOk) Debug.LogWarning("[SpeakUp] 主动搭话上下文注入失败：" + ctxErr);
+        });
+        host.PushProactiveText(text, (ok, err) =>
+        {
+            Record(ok ? "已推送到微信聊天" : "微信推送失败：" + err);
+            if (!ok) host.ClearProactiveContext();
+        });
     }
 
     /// <summary>这一轮没能说出口（后端不可用 / 超时 / 没有正文）。</summary>
@@ -492,15 +530,21 @@ public class PetSpeakUpAgent : MonoBehaviour
         return "下次触发 " + next + " · " + last;
     }
 
-    /// <summary>True when the pet has a DSH agent session to speak into.</summary>
-    public bool Ready
+    /// <summary>具体不可发送原因（Ready 为 true 时返回 null）。</summary>
+    public string ReadyReason
     {
         get
         {
-            if (chat == null || chat.config == null || !chat.config.BrainEnabled) return false;
+            if (chat == null || chat.config == null) return "主动搭话尚未就绪，请重启桌宠";
+            if (!chat.config.BrainEnabled) return "请先在「AI模式配置」中启用 DSH 智能体";
             // 只有完整智能体循环的后端才认主动回合（降级到本地 API 时主动搭话会被拒）。
-            if ((chat.ActiveCapabilities & HarnessCapability.AgentTools) == 0) return false;
-            return HasAgentSession();
+            if ((chat.ActiveCapabilities & HarnessCapability.AgentTools) == 0)
+                return "DSH 智能体暂不可用（运行时未就绪或已降级到本地 API），请稍后再试";
+            if (chat.IsStreaming) return "对话进行中，请等这一轮结束再试";
+            return null;
         }
     }
+
+    /// <summary>True when the DSH agent brain is active and can take a proactive turn.</summary>
+    public bool Ready { get { return ReadyReason == null; } }
 }

@@ -160,6 +160,13 @@ public class PetConfig
     [Header("Motion library (emotion → bundles)")]
     public MotionLibraryConfig motionLibrary = new MotionLibraryConfig();
 
+    /// <summary>
+    /// P0 drag-ragdoll debug knobs (设置 → 开发者选项 → 拖拽布娃娃). Persisted with the rest of
+    /// the config; PetHUD applies it to PetRagdollSettings on startup and on every save.
+    /// </summary>
+    [Header("Developer: drag ragdoll (P0)")]
+    public RagdollConfig devRagdoll = new RagdollConfig();
+
     [Header("Tools (function calling / MCP)")]
     public ToolsConfig tools = new ToolsConfig();
 
@@ -453,6 +460,31 @@ public class PetConfig
         bool skillsChanged = NormalizeSkills();
         if (harness.idleStopMinutes < 0) harness.idleStopMinutes = 0;
         if (harness.idleStopMinutes > 1440) harness.idleStopMinutes = 1440;
+        if (devRagdoll == null) devRagdoll = new RagdollConfig();
+        bool ragdollAdded = false;
+        if (devRagdoll.tuneVersion < PetRagdollSettings.TuneVersion)
+        {
+            // Mechanics/defaults changed (tune v2: limb stiffness split, airborne hanging, drag
+            // walk). Reset the tuning numbers once, keeping the user's on/off + overlay choices.
+            bool keepEnabled = devRagdoll.enabled;
+            bool keepOverlay = devRagdoll.showDebugOverlay;
+            PetRagdollSettings.ResetToDefaults(devRagdoll);
+            devRagdoll.enabled = keepEnabled;
+            devRagdoll.showDebugOverlay = keepOverlay;
+            ragdollAdded = true;
+        }
+        if (devRagdoll.jointSpring <= 0f) { devRagdoll.jointSpring = PetRagdollSettings.DefaultJointSpring; ragdollAdded = true; }
+        if (devRagdoll.grabSpring <= 0f) { devRagdoll.grabSpring = PetRagdollSettings.DefaultGrabSpring; ragdollAdded = true; }
+        if (devRagdoll.grabDamping < 0f) { devRagdoll.grabDamping = PetRagdollSettings.DefaultGrabDamping; ragdollAdded = true; }
+        if (devRagdoll.rootSpring < 0f) { devRagdoll.rootSpring = PetRagdollSettings.DefaultRootSpring; ragdollAdded = true; }
+        if (devRagdoll.uprightSpring < 0f) { devRagdoll.uprightSpring = PetRagdollSettings.DefaultUprightSpring; ragdollAdded = true; }
+        if (devRagdoll.gravityScale < 0f) { devRagdoll.gravityScale = PetRagdollSettings.DefaultGravityScale; ragdollAdded = true; }
+        if (devRagdoll.stepStrength < 0f) { devRagdoll.stepStrength = PetRagdollSettings.DefaultStepStrength; ragdollAdded = true; }
+        if (devRagdoll.recoverTime <= 0f || devRagdoll.recoverTime > 1.5f)
+        {
+            devRagdoll.recoverTime = PetRagdollSettings.DefaultRecoverTime;
+            ragdollAdded = true;
+        }
         int contextClean = (contextLimitK == 128 || contextLimitK == 1000) ? contextLimitK : 300;
         bool contextChanged = contextClean != contextLimitK;
         contextLimitK = contextClean;
@@ -493,7 +525,16 @@ public class PetConfig
         }
         harness.backendOrder = clean;
         bool motionChanged = NormalizeMotionLibrary();
-        return changed || motionChanged || wechatChanged || speakUpChanged || contextChanged || skillsChanged;
+        // 语音输出由 tts.enabled 单独控制（默认 true）；旧配置用 provider=="off" 表示关闭，
+        // 这里迁移成 enabled=false 并恢复引擎名，这样重新打开开关时仍沿用原来的引擎设置。
+        if (tts == null) { tts = new TTSConfig(); changed = true; }
+        if (tts.provider == "off")
+        {
+            tts.provider = "volcengine";
+            tts.enabled = false;
+            changed = true;
+        }
+        return changed || motionChanged || wechatChanged || speakUpChanged || contextChanged || skillsChanged || ragdollAdded;
     }
 
     private bool NormalizeSkills()

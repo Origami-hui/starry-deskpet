@@ -238,6 +238,9 @@ public class AvatarAnimatorController : MonoBehaviour
 
     void Update()
     {
+        // P0 active-ragdoll drag suspends the Animator. Skip all state writes / idle rotation /
+        // sound-dance probes while it owns the body, so re-enabling does not resume a stale drag.
+        if (PetRagdollController.Active) return;
         if (animator == null) animator = GetComponent<Animator>();
         if (animator == null) return;
         animator.SetFloat(isFemaleParam, enableHusbandoMode ? 0f : 1f);
@@ -293,6 +296,37 @@ public class AvatarAnimatorController : MonoBehaviour
             }
         }
     }
+    /// <summary>
+    /// Called by PetRagdollController.End once the Animator is re-enabled after a ragdoll drag:
+    /// clears every carried/dance flag the drag may have left behind and hard-plays Idle so the
+    /// character blends straight back into its normal idle state machine instead of resuming the
+    /// old Drag pose.
+    /// </summary>
+    public void ReturnToIdleAfterRagdoll()
+    {
+        if (animator == null) animator = GetComponent<Animator>();
+        externalDragging = false;
+        mouseHeld = false;
+        dragLockTimer = 0f;
+        if (animator == null)
+        {
+            isDragging = false;
+            isDancing = false;
+            return;
+        }
+        isDragging = false;
+        isDancing = false;
+        danceTimer = 0f;
+        animator.SetBool(isDraggingParam, false);
+        animator.SetBool(isDancingParam, false);
+        animator.SetFloat(danceIndexParam, 0f);
+        // The ragdoll left the bones wherever the physics stopped; Idle overwrites them on the
+        // next evaluation. Play (not CrossFade) is deterministic with the override controller.
+        animator.Play(idleStateHash, 0, 0f);
+        animator.SetBool(isIdleParam, true);
+        isIdle = true;
+    }
+
     void SetDragging(bool value)
     {
         isDragging = value;
@@ -309,7 +343,12 @@ public class AvatarAnimatorController : MonoBehaviour
     /// </summary>
     public void SetDraggingExternal(bool value)
     {
-        if (BlockDraggingOverride || MenuActions.IsMovementBlocked()) value = false;
+        // During a ragdoll drag (including the pre-physics prone rise) the ragdoll owns the pose
+        // and the Animator is used only for its lay -> Idle stand-up blend. Forcing isDragging
+        // false here prevents the normal Drag clip from overriding that blend with its tilted
+        // carried pose, which previously left BuildRagdoll snapping the skeleton upright by ~60deg.
+        if (PetRagdollController.Active || BlockDraggingOverride || MenuActions.IsMovementBlocked())
+            value = false;
         externalDragging = value;
         if (isDragging != value) SetDragging(value);
     }

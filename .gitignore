@@ -84,6 +84,10 @@ api-keys*.txt
 # WorkBuddy local memory (may contain personal notes / API keys)
 /.workbuddy/
 
+# Auto-generated WorkBuddy / media-tool side artifacts (not project files)
+*.miora
+.qwenwork-media-result-*.json
+
 # OS / editors
 .DS_Store
 Thumbs.db

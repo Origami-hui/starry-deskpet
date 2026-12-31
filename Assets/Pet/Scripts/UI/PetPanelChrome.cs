@@ -92,7 +92,7 @@ public static class PetPanelChrome
     /// Shared show/close sequence. Returns true when the visibility actually changed so the
     /// caller can play its open/close sound exactly once.
     /// </summary>
-    public static bool Show(RectTransform root, bool visible, Action onShow)
+    public static bool Show(RectTransform root, bool visible, Action onShow, bool keepExpanded = false)
     {
         if (root == null) return false;
         var transition = root.GetComponent<PetPanelTransition>();
@@ -110,13 +110,13 @@ public static class PetPanelChrome
             {
                 transition.Close(() =>
                 {
-                    if (layout != null) layout.SetExpanded(false);
+                    if (!keepExpanded && layout != null) layout.SetExpanded(false);
                     root.gameObject.SetActive(false);
                 });
             }
             else
             {
-                layout.SetExpanded(false);
+                if (!keepExpanded && layout != null) layout.SetExpanded(false);
                 root.gameObject.SetActive(false);
             }
         }

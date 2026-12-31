@@ -30,6 +30,7 @@ public class VRMLoader : MonoBehaviour
 
     private GameObject currentModel;
     private bool isLoading = false;
+    private bool introPlayedOnce;
     private const string LegacyModelPathKey = "SavedPathModel";
     private RuntimeGltfInstance currentGltf;
     private AssetBundle currentBundle;
@@ -335,6 +336,17 @@ public class VRMLoader : MonoBehaviour
                   " same=" + (loadedModel != null && loadedModel == componentTemplatePrefab) +
                   " mainModel='" + (mainModel != null ? mainModel.name : "null") + "'" +
                   " modelChildrenbefore=[" + ChildNames(customModelOutput) + "]");
+        // A model switch can happen while a ragdoll drag / post-drag blend is still in flight.
+        // End it BEFORE Destroy()ing the old rig: otherwise the static activeInstance can stay
+        // pointing at a dying controller (or be aborted mid-cleanup), leaving
+        // PetRagdollController.Active true, AvatarAnimatorController frozen and the pet stuck
+        // in a mid-air pose until the next drag happens to reset it.
+        var dragHandle = FindObjectOfType<PetBodyDragHandle>();
+        if (dragHandle != null && (PetBodyDragHandle.IsDragActive || PetRagdollController.Active))
+            dragHandle.CancelDrag();
+        if (PetRagdollController.ActiveInstance != null)
+            PetRagdollController.ActiveInstance.Abort();
+
         DisableMainModel();
         ClearPreviousCustomModel();
 
@@ -355,6 +367,7 @@ public class VRMLoader : MonoBehaviour
         EnableSkinnedMeshRenderers(currentModel);
         PrepareAnimator(currentModel);
         InjectComponentsFromPrefab(GetTemplateSource(), currentModel);
+        EnsureEyeGazeLock(currentModel);
         Debug.Log("[VRMLoader] finalize done: current='" + currentModel.name + "'#" + currentModel.GetInstanceID() +
                   " modelChildren=[" + ChildNames(customModelOutput) + "]");
         PetVisualTweaks.SetTarget(currentModel.transform.parent != null ? currentModel.transform.parent : currentModel.transform);
@@ -407,6 +420,16 @@ public class VRMLoader : MonoBehaviour
 
         StartCoroutine(DelayedRefreshStats());
 
+
+        // Re-measure the camera from the new avatar's own renderers. The old model's Destroy is
+        // deferred to end of frame, so without this the renderer cache / measured height can
+        // belong to the previous avatar and shrink the pet when the settings panel closes.
+        var layout = PetWindowLayout.Instance;
+        if (layout != null)
+        {
+            layout.ResetPoseForRagdoll();
+            layout.InvalidateModelBounds();
+        }
 
         StartCoroutine(ReleaseRamAndUnloadAssetsCo());
         SettingsHandlerUtility.ReloadAllSettingsHandlers();
@@ -479,6 +502,8 @@ public class VRMLoader : MonoBehaviour
         InjectBakedModelComponents(mainModel);
         PetVisualTweaks.SetTarget(mainModel.transform.parent != null ? mainModel.transform.parent : mainModel.transform);
         PetVisualTweaks.Reapply(); // freshly activated model materials need the current brightness
+        var layout = PetWindowLayout.Instance;
+        if (layout != null) layout.InvalidateModelBounds();
     }
 
     /// <summary>
@@ -519,6 +544,7 @@ public class VRMLoader : MonoBehaviour
             if (host.GetComponent(type) != null) continue;
             InjectOne(templateComp, type, host, animator);
         }
+        EnsureEyeGazeLock(model);
     }
 
     /// <summary>
@@ -592,6 +618,17 @@ public class VRMLoader : MonoBehaviour
         if (animatorController != null) animator.runtimeAnimatorController = animatorController;
         animator.applyRootMotion = false;
         animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+
+        // The controller's default state is "Intro" (the startup wavehands greeting). Let it
+        // play on the first avatar only; switching models later must resume Idle directly.
+        if (introPlayedOnce)
+        {
+            int idle = Animator.StringToHash("Idle");
+            animator.Play(idle, 0, 0f);
+            int loco = animator.GetLayerIndex("Locomotion Layer");
+            if (loco > 0 && animator.HasState(loco, idle)) animator.Play(idle, loco, 0f);
+        }
+        introPlayedOnce = true;
     }
 
     private void ClearPreviousCustomModel(bool skipRawImageCleanup = false)
@@ -715,6 +752,24 @@ public class VRMLoader : MonoBehaviour
             var lay = host.AddComponent<PetTaskbarLay>();
             lay.SetAnimator(animator);
         }
+    }
+
+    /// <summary>
+    /// Attaches the model-agnostic eye lock to every avatar (baked or imported VRM0/VRM1),
+    /// so each model captures and keeps its own eye rest angle and pupils follow the head only.
+    /// </summary>
+    private static void EnsureEyeGazeLock(GameObject model)
+    {
+        if (model == null) return;
+        var host = ResolveAvatarHost(model, out var animator);
+        if (host == null) return;
+        var eyeLock = host.GetComponent<PetEyeGazeLock>();
+        if (eyeLock == null)
+        {
+            eyeLock = host.AddComponent<PetEyeGazeLock>();
+            eyeLock.SetAnimator(animator);
+        }
+        eyeLock.Bind();
     }
 
     private void CopyComponentValues(Component source, Component destination)

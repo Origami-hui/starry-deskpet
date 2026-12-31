@@ -414,12 +414,8 @@ public class PetSpeakUpEditor : MonoBehaviour
     {
         var agent = PetSpeakUpAgent.Instance;
         if (agent == null) { Notify("主动搭话尚未就绪，请重启桌宠"); return; }
-        if (!agent.Ready)
-        {
-            Notify("暂时无法发送：需先将AI模式配置设为 DSH 智能体，并先完成一次对话");
-            return;
-        }
-        agent.ForceSpeak();
+        string reason;
+        if (!agent.ForceSpeak(out reason)) { Notify(reason); RefreshStatus(); return; }
         RefreshStatus();
         Notify("已发送，等待回复…");
     }

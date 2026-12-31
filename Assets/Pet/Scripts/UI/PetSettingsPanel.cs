@@ -82,6 +82,7 @@ public class PetSettingsPanel : MonoBehaviour
     private Text micLabel;              // capture device
     private float diagTimer;
     private float speakTimer;
+    private float nextMemoryCheckAt;
     private static KeyCode[] allKeyCodes;
     // Three rows, relabelled depending on the selected engine (surfcore-style cloud credentials).
     private InputField ttsFieldA, ttsFieldB, ttsFieldC;
@@ -910,6 +911,14 @@ public class PetSettingsPanel : MonoBehaviour
     {
         PollPathMigrations();
         if (liveSavePending && Time.unscaledTime >= liveSaveDueAt) FlushLiveSave();
+
+        // A conversation tool (DSH MCP server / WeChat sidecar) can write memories.jsonl
+        // while this card is open; check its cheap file revision so the count updates live.
+        if (IsVisible && Time.unscaledTime >= nextMemoryCheckAt)
+        {
+            nextMemoryCheckAt = Time.unscaledTime + 0.5f;
+            PetMemoryStore.NotifyExternalChange();
+        }
 
         // Poll the last recognition result while the card is open: the hotkey keeps working
         // with the panel on screen, so the user can watch the engine switch live.

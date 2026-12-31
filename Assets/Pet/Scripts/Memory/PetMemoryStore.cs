@@ -237,11 +237,16 @@ public static class PetMemoryStore
         return (persona ?? "") + PromptBlock();
     }
 
-    /// <summary>Notification from the MCP bridge after it wrote the store from the Python side.</summary>
+    /// <summary>
+    /// Notification from the MCP bridge after it wrote the store from the Python side.
+    /// Only raises <see cref="Changed"/> when the file revision actually changed, so a tool-call
+    /// event fired before the Python write does not notify with stale data.
+    /// </summary>
     public static void NotifyExternalChange()
     {
+        long before = cacheRevision;
         ReloadFromDiskIfNeeded();
-        Changed?.Invoke();
+        if (cacheRevision != before || cache == null) Changed?.Invoke();
     }
 
     // ---- on-demand retrieval ---------------------------------------------
@@ -398,14 +403,17 @@ public static class PetMemoryStore
         return true;
     }
 
+    /// <summary>
+    /// Delete one entry outright. Archiving used to keep the text in memories.jsonl, so a
+    /// user who deleted a memory from the manager still saw it in the file.
+    /// </summary>
     public static bool Forget(string id, out string error)
     {
         error = null;
         var all = Entries();
         var e = all.FirstOrDefault(x => x.id == id);
         if (e == null) { error = "找不到这条记忆（id 不对）"; return false; }
-        e.status = "archived";
-        e.updated_at = Now;
+        all.Remove(e);
         ReplaceAll(all);
         Changed?.Invoke();
         return true;
@@ -451,7 +459,6 @@ public static class PetMemoryStore
 
     private static List<MemoryEntry> Entries()
     {
-        if (cache != null) return CloneAll(cache);
         ReloadFromDiskIfNeeded();
         return cache == null ? new List<MemoryEntry>() : CloneAll(cache);
     }
@@ -462,7 +469,7 @@ public static class PetMemoryStore
         long rev = Revision;
         if (cache != null && cacheRevision == rev) return;
         cache = LoadEntries();
-        cacheRevision = Revision;
+        cacheRevision = rev;
     }
 
     private static List<MemoryEntry> LoadEntries()
@@ -489,6 +496,11 @@ public static class PetMemoryStore
                 catch (Exception e) { Debug.LogWarning("[Memory] jsonl read failed: " + e.Message); }
             }
         }
+
+        // Old soft-delete left archived lines in memories.jsonl even after the user deleted
+        // them; purge them once so the file reflects the manager's actual state.
+        if (result.RemoveAll(e => e.status == "archived") > 0)
+            ReplaceAll(result);
 
         result = ImportLegacyMirror(result);
         return result;
@@ -616,7 +628,7 @@ public static class PetMemoryStore
         var active = all.Where(e => e.IsActive).OrderBy(e => ParseDate(e.updated_at)).ToList();
         while (active.Count > MaxEntries)
         {
-            active[0].status = "archived";
+            all.Remove(active[0]);
             active.RemoveAt(0);
         }
     }
